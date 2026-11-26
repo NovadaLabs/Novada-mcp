@@ -6,6 +6,9 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+### Changed
+- **`novada_extract` batch mode (2+ URLs) no longer auto-escalates** (issue #42). With `render="auto"` (the default), each URL in a batch is fetched once at its starting tier (a plain fetch, or the tier the site is registered/remembered to need (render when that is browser and no browser is configured)) and never switches tiers on its own — one JS-heavy page used to spend its whole 50s per-URL ceiling escalating and come back as `Request exceeded the 50s total ceiling and was aborted` while the rest of the batch succeeded. A page that needed another tier (JS shell, bot challenge, little/no content, an empty JS-filled table, a blocked static fetch, requested fields all unresolved, a failed render/browser fetch, or a bot challenge on the JS render) is now marked `escalation_skipped:true` on its batch entry, with an `agent_instruction` naming the follow-up call for that reason (`novada_extract` on that single URL, `render="render"` with the same `fields`, or `render="browser"` after a JS-render bot challenge). The batch-level render retry for unresolved fields is removed for the same reason. An explicit `render="render"`/`"js"`/`"browser"` still renders every URL as requested, and single-URL calls are unchanged. A ceiling abort inside such a batch now says the ceiling is per-URL and no longer suggests `render="static"` (the time went to the one starting-tier fetch).
+
 ---
 
 ## [0.9.52] — 2026-11-19

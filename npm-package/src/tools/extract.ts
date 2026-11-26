@@ -5,7 +5,7 @@ import type { FieldResult } from "../utils/index.js";
 import { matchHeadingSectionWithReason } from "../utils/fields.js";
 import { saveOutput } from "../utils/output.js";
 import type { ExtractParams } from "./types.js";
-import { makeNovadaError, NovadaErrorCode, redactSecrets, summarizeAggregateError, isBlockClassFetchFailure, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
+import { makeNovadaError, NovadaErrorCode, redactSecrets, summarizeAggregateError, isBlockClassFetchFailure, toolFailure, isToolFailure, stripToolFailureMark, getToolFailureReason } from "../_core/errors.js";
 import { getCached, setCached } from "../_core/session-cache.js";
 import { getRouteHint, recordRouteSuccess } from "../_core/route-memory.js";
 import { TIMEOUTS } from "../config.js";
@@ -86,6 +86,123 @@ function buildEscalationFailedInstruction(escalationError: string | null, browse
     ? `use render="browser" (Browser API via NOVADA_BROWSER_WS)`
     : `set NOVADA_BROWSER_WS and use render="browser", verify the Web Unblocker is activated for this key (https://dashboard.novada.com/overview/web-unblocker/), or use format="html" to inspect the raw response`;
   return `status:failed | auto-escalation to render FAILED${err} — the page needs JS rendering and the static content above is an empty shell, not the real page. render="render" was just attempted automatically and failed; do not send it again. Instead: ${alternatives}`;
+}
+
+// ─── Issue #42 (owner decisions 2026-11-26): batch mode never switches tiers ──────
+//
+// In batch mode (2+ URLs), render="auto" fetches each URL ONCE at its starting tier —
+// static, or the tier a DOMAIN_REGISTRY pin / session route hint names (a browser pin
+// starts at render when no browser is configured) — and never switches tiers on its
+// own: no static → render → browser climb, no render → browser step inside the render
+// tier, no browser → render fallback. One JS-heavy URL used to spend its whole 50s
+// per-URL ceiling on that climb and come back as a ceiling abort. Where the single-URL
+// path WOULD have switched tiers, the reason is recorded at the source and the batch
+// entry tells the agent the exact follow-up call. One ROW per reason below (text, the
+// tier it would have switched to, the follow-up call); extending = a new row, never a
+// new branch. Single-URL calls and explicit render modes never set this.
+
+type EscalationSkipReason =
+  | "js_heavy"
+  | "bot_challenge"
+  | "low_content"
+  | "hydration_suspect"
+  | "static_blocked"
+  | "fields_unresolved"
+  | "render_bot_challenge"
+  | "render_failed"
+  | "browser_failed";
+
+type SkippedTier = "render" | "browser";
+
+interface EscalationSkipRow {
+  /** What the starting tier returned — first clause of the agent-facing sentence. */
+  text: string;
+  /** The tier the single-URL path would have switched to (drives status:needs_<tier>). */
+  nextTier: SkippedTier;
+  /** The exact follow-up call that gets the missing content. */
+  followUp: (url: string, fields: readonly string[] | undefined) => string;
+}
+
+/** Single-URL auto calls do switch tiers for these reasons, so "call it alone" works. */
+const followUpAloneOrRender = (url: string): string =>
+  `call novada_extract(url="${url}") on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly`;
+const followUpWithRender = (mode: SkippedTier) => (url: string): string =>
+  `call novada_extract(url="${url}", render="${mode}")`;
+
+const ESCALATION_SKIP_REASONS: Record<EscalationSkipReason, EscalationSkipRow> = {
+  js_heavy: {
+    text: "the static HTML needs JavaScript to show its content (an app shell or a 'checking your browser' interstitial)",
+    nextTier: "render",
+    followUp: followUpAloneOrRender,
+  },
+  bot_challenge: { text: "the static fetch returned a bot-challenge page", nextTier: "render", followUp: followUpAloneOrRender },
+  low_content: { text: "the static fetch returned little or no usable content", nextTier: "render", followUp: followUpAloneOrRender },
+  hydration_suspect: { text: "a data table on the page is empty until JavaScript fills it in", nextTier: "render", followUp: followUpAloneOrRender },
+  static_blocked: {
+    text: "the static fetch was blocked (an anti-bot, rate-limit or edge-error response)",
+    nextTier: "render",
+    followUp: followUpAloneOrRender,
+  },
+  // A single-URL auto call never re-fetches because fields are missing, so "call it
+  // alone" would return the same static result — the follow-up must render AND keep fields.
+  fields_unresolved: {
+    text: "none of the requested fields were found in the static HTML (the values may be JavaScript-rendered)",
+    nextTier: "render",
+    followUp: (url, fields) =>
+      `call novada_extract(url="${url}", render="render", fields=${JSON.stringify(fields ?? [])}) — a call without render="render" does not re-fetch for missing fields`,
+  },
+  render_bot_challenge: { text: "the JS-render fetch returned a bot-challenge page", nextTier: "browser", followUp: followUpWithRender("browser") },
+  render_failed: { text: "the JS-render fetch failed (error, timeout or block)", nextTier: "browser", followUp: followUpWithRender("browser") },
+  browser_failed: { text: "the browser fetch failed", nextTier: "render", followUp: followUpWithRender("render") },
+};
+
+/** Batch mode: the skip reason for a start tier that FAILED (its row's nextTier is the
+ *  tier AUTO_LADDER_FROM would have tried next from it). */
+const TIER_FAILURE_SKIP_REASON: Record<"static" | "render" | "browser", EscalationSkipReason> = {
+  static: "static_blocked",
+  render: "render_failed",
+  browser: "browser_failed",
+};
+
+/** Which tier switch batch mode skipped. The row in ESCALATION_SKIP_REASONS holds the rest. */
+interface EscalationSkip {
+  reason: EscalationSkipReason;
+}
+
+/** Per-call options the batch wrapper passes to extractSingle; never part of the public schema. */
+interface ExtractRunOptions {
+  /** false → render="auto" fetches at its starting tier only and never switches tiers. */
+  autoEscalate: boolean;
+  /** Written by extractSingleInner at the source; read by the batch wrapper once the call settles. */
+  outcome: {
+    escalationSkipped: EscalationSkip | null;
+    /** The mode this fetch would pin in session route memory — pinned by the batch wrapper
+     *  only after EVERY skip check has run (some run after the single-URL pin point). */
+    routeToPin: { url: string; mode: string } | null;
+  };
+}
+
+const newRunOutcome = (): ExtractRunOptions["outcome"] => ({ escalationSkipped: null, routeToPin: null });
+
+/** The one agent-facing sentence for a skipped tier switch — shared by the batch entry, JSON and markdown. */
+function buildEscalationSkippedInstruction(url: string, skip: EscalationSkip, fields: readonly string[] | undefined): string {
+  const row = ESCALATION_SKIP_REASONS[skip.reason];
+  const retriedWith = row.nextTier === "browser" ? "a full browser" : "JS rendering";
+  return `status:needs_${row.nextTier} | ${row.text}. Batch mode (2+ URLs) fetches each URL once at its starting tier and never switches tiers on its own, so this URL was NOT retried with ${retriedWith}. Next: ${row.followUp(url, fields)}.`;
+}
+
+/**
+ * The agent_instruction for a per-URL TOTAL_REQUEST_CEILING abort. Issue #42: a
+ * batch-default call fetched the URL once at its starting tier (static, or a pinned
+ * render/browser tier) and never switched, so "try render=static to skip escalation"
+ * is wrong there — the whole budget went to that one fetch. Kept neutral about which
+ * tier that was. Single-URL (and explicit-render) text is unchanged.
+ */
+function buildCeilingInstruction(url: string, noEscalationBatch: boolean): string {
+  const ceilingS = TIMEOUTS.TOTAL_REQUEST_CEILING / 1000;
+  return noEscalationBatch
+    ? `This URL took too long (>${ceilingS}s; the ceiling is per-URL — the other URLs in this batch are unaffected). Batch mode fetched it once at its starting tier and never switched tiers, so the whole budget went to that single fetch — the host is slow or unresponsive to it. Retry it later on its own with novada_extract(url="${url}"), or use novada_scrape for platform-specific data.`
+    : `This URL took too long (>${ceilingS}s). Try render="static" to skip escalation, or novada_scrape for platform-specific data.`;
 }
 
 /**
@@ -268,10 +385,33 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
   // Batch mode: array of URLs (via urls param or url array)
   if (isBatch) {
     const urls = urlList;
+
+    // Issue #42: a batch-default call (render omitted/"auto") never auto-escalates.
+    const noEscalationBatch = (params.render ?? "auto") === "auto";
+
+    /** Error body for a failed batch entry. When the entry carries its own header-level
+     *  agent_instruction (a skipped escalation, or a ceiling abort), a regex-derived
+     *  generic suggested_fix here would only contradict it (e.g. "retry with
+     *  render=render" for a host that simply never answered) — so it is omitted. */
+    const batchErrorContent = (url: string, message: string, rawMessage: string, hasOwnInstruction: boolean): string => {
+      // FIX-B: PMC mirror hint — null (no-op) for every other host.
+      const pmcHint = getPmcMirrorHint(url);
+      if (hasOwnInstruction) return `Error: ${message}${pmcHint ? `\n${pmcHint}` : ""}`;
+      const fix = getSuggestedFix(url, rawMessage, params.render);
+      return `Error: ${message}\n${pmcHint ? `${fix} | ${pmcHint}` : fix}`;
+    };
+
     const results = await Promise.all(
-      urls.map((url, i) =>
-        extractSingle({ ...params, url }, apiKey)
+      urls.map((url, i) => {
+        // Issue #42: batch mode never auto-escalates render="auto" (explicit render
+        // modes are untouched — they never climb the ladder anyway). extractSingleInner
+        // records, at the source, any escalation the single-URL ladder would have made.
+        const runOpts: ExtractRunOptions = { autoEscalate: false, outcome: newRunOutcome() };
+        const skipInstruction = (skip: EscalationSkip | null): string | null =>
+          skip ? buildEscalationSkippedInstruction(url, skip, params.fields) : null;
+        return extractSingle({ ...params, url }, apiKey, runOpts)
           .then(content => {
+            const skip = runOpts.outcome.escalationSkipped;
             // Round 7 (review HIGH, class fix): extractSingle can RESOLVE
             // (not reject) with a toolFailure()-marked string — e.g. the
             // browser-tier-unavailable-and-render-fallback-also-failed path
@@ -281,82 +421,36 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
             // the .catch() branch below uses for a thrown error.
             if (isToolFailure(content)) {
               const message = stripToolFailureMark(content);
-              const fix = getSuggestedFix(url, message, params.render);
-              const pmcHint = getPmcMirrorHint(url);
-              const fullFix = pmcHint ? `${fix} | ${pmcHint}` : fix;
-              return { i, url, content: `Error: ${message}\n${fullFix}`, ok: false, renderRetried: false };
+              // Structured reason tag (never the message text) identifies a ceiling abort.
+              const instruction = skip
+                ? skipInstruction(skip)
+                : getToolFailureReason(content) === "ceiling_timeout"
+                  ? buildCeilingInstruction(url, noEscalationBatch)
+                  : null;
+              return { i, url, content: batchErrorContent(url, message, message, instruction !== null), ok: false, skip, instruction };
             }
-            return { i, url, content, ok: true, renderRetried: false };
+            // Fix 3 (round 2): route memory is pinned HERE, once every skip check in
+            // extractSingleInner has run — several (hydration/low-content/fields) run after
+            // the single-URL pin point. A skipped result is not a verified win for its mode.
+            const route = runOpts.outcome.routeToPin;
+            if (!skip && route) recordRouteSuccess(route.url, route.mode);
+            return { i, url, content, ok: true, skip, instruction: skipInstruction(skip) };
           })
           .catch(err => {
             const rawMessage = err instanceof Error ? err.message : String(err);
             const message = redactSecrets(rawMessage);
-            const fix = getSuggestedFix(url, rawMessage, params.render);
-            // FIX-B: PMC mirror hint — null (no-op) for every other host.
-            const pmcHint = getPmcMirrorHint(url);
-            const fullFix = pmcHint ? `${fix} | ${pmcHint}` : fix;
-            return { i, url, content: `Error: ${message}\n${fullFix}`, ok: false, renderRetried: false };
-          })
-      )
+            const skip = runOpts.outcome.escalationSkipped;
+            const instruction = skipInstruction(skip);
+            return { i, url, content: batchErrorContent(url, message, rawMessage, instruction !== null), ok: false, skip, instruction };
+          });
+      })
     );
 
-    // F2: Per-URL render escalation for all-unresolved fields on static fetch.
-    // Trigger: ok=true AND extraction_quality:none AND mode:static AND fields were requested.
-    // Cost control: cap concurrent retries at 3; never retry if HTTP error or render was explicit.
-    // Guard requires render to be unset/auto (review MEDIUM-1): an explicit render:"render"
-    // already rendered, so a retry would be an identical duplicate charge.
-    if (params.fields && params.fields.length > 0 && (!params.render || params.render === "auto")) {
-      // Detect which results qualify for a render retry
-      const retryQueue = results.filter(r =>
-        r.ok &&
-        /\bextraction_quality:\s*none\b/.test(r.content) &&
-        /\bmode:\s*static\b/.test(r.content)
-      );
-      if (retryQueue.length > 0) {
-        // Cap: at most 3 retries per batch call to bound added latency (~10-15s each)
-        const RETRY_CAP = 3;
-        const toRetry = retryQueue.slice(0, RETRY_CAP);
-        const retried = await Promise.all(
-          toRetry.map(r =>
-            extractSingle({ ...params, url: r.url, render: "render" }, apiKey)
-              .then(content => {
-                // Round 7 (review HIGH, class fix): same isToolFailure() check
-                // as the main batch .then() above — extractSingle can resolve
-                // with a toolFailure()-marked string instead of rejecting.
-                // The ORIGINAL item was already ok:true (this is a bonus
-                // retry for unresolved fields); a failed retry attempt must
-                // not retroactively downgrade it — mirrors the .catch() branch
-                // below exactly.
-                if (isToolFailure(content)) {
-                  return { i: r.i, url: r.url, content: r.content + "\n\n*render retry attempted: failed*", ok: true, renderRetried: true };
-                }
-                return { i: r.i, url: r.url, content, ok: true, renderRetried: true };
-              })
-              .catch(() => {
-                // Retry failed — keep original + note the attempt
-                return { i: r.i, url: r.url, content: r.content + "\n\n*render retry attempted: failed*", ok: true, renderRetried: true };
-              })
-          )
-        );
-        // Replace original results only when retry resolved at least one field
-        for (const rr of retried) {
-          const resolved = !/\bextraction_quality:\s*none\b/.test(rr.content);
-          const idx = results.findIndex(r => r.i === rr.i);
-          if (idx !== -1) {
-            if (resolved) {
-              results[idx] = rr;
-            } else {
-              // Retry didn't resolve fields — keep original + note the attempt
-              results[idx] = {
-                ...results[idx],
-                content: results[idx].content + "\n\n*render retry attempted: fields still unresolved*",
-                renderRetried: true,
-              };
-            }
-          }
-        }
-      }
-    }
+    // Issue #42: the former F2 batch-level render retry (re-fetch up to 3 URLs whose
+    // requested fields all came back unresolved on a static fetch, with render="render")
+    // was an automatic escalation in batch mode and is gone. extractSingleInner now
+    // flags those URLs as escalation_skipped (reason fields_unresolved) instead, and
+    // their entry below names the follow-up call.
 
     const successful = results.filter(r => r.ok).length;
     const failed = results.length - successful;
@@ -494,8 +588,12 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
       const countryNotAppliedForItem = Boolean(params.country) && r.ok && extractCountryNotAppliedFromBlock(r.content);
       if (countryNotAppliedForItem) countryNotAppliedCount++;
       const countryPart = countryNotAppliedForItem ? ` | country_not_applied:true` : "";
+      // Issue #42: same never-truncated header placement as country_not_applied — the
+      // skip flag and its follow-up call sit ABOVE the snippet budget slice.
+      const skipPart = r.skip ? ` | escalation_skipped:true` : "";
 
-      summaryLines.push(`### [${r.i + 1}/${urls.length}] ${statusPart.toUpperCase()}: ${r.url}${countryPart}`);
+      summaryLines.push(`### [${r.i + 1}/${urls.length}] ${statusPart.toUpperCase()}: ${r.url}${countryPart}${skipPart}`);
+      if (r.instruction) summaryLines.push(`agent_instruction: ${r.instruction}`);
       summaryLines.push(`title: ${itemTitle}`);
       summaryLines.push(`chars:${stats.returnedChars} | content_truncated:${stats.truncated}${totalPart}${availPart}`);
 
@@ -526,6 +624,15 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
     if (countryNotAppliedCount > 0) {
       summaryLines.push(`- country="${params.country}" was accepted but NOT applied on ${countryNotAppliedCount} of ${urls.length} URL(s) above (see their header line) — do not rely on it for geo-restricted content there. Retry those URLs individually with render="render" (or render="js") and country="${params.country}" to have it actually honored; the default auto/static path drops it.`);
     }
+    // Issue #42: batch-level count of entries the single-URL path would have switched
+    // tiers on, each with its per-reason follow-up (the same row as its entry's line).
+    const skipped = results.filter(r => r.skip);
+    if (skipped.length > 0) {
+      summaryLines.push(`- ${skipped.length} of ${urls.length} URL(s) were not escalated (see escalation_skipped:true on their header line) — batch mode fetches each URL once at its starting tier and never switches tiers on its own. Next, per URL:`);
+      for (const r of skipped) {
+        if (r.skip) summaryLines.push(`  - [${r.i + 1}/${urls.length}] ${ESCALATION_SKIP_REASONS[r.skip.reason].followUp(r.url, params.fields)}`);
+      }
+    }
     summaryLines.push(`- Inline content is a compact snippet (${perItemBudget} chars/item). Full content per page is saved to disk — see path: line below.`);
     summaryLines.push(`- To get full content for a specific URL, call novada_extract with that single URL.`);
     summaryLines.push(`- Use novada_map to discover additional pages on any of these domains.`);
@@ -541,6 +648,8 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
     for (const r of results) {
       fullLines.push(`### [${r.i + 1}/${urls.length}] ${r.url}`);
       if (!r.ok) fullLines.push(`status: FAILED`);
+      if (r.skip) fullLines.push(`escalation_skipped: true`);
+      if (r.instruction) fullLines.push(`agent_instruction: ${r.instruction}`);
       const stats = parseItemStats(r.content);
       const totalPart = stats.totalChars !== null ? ` | total_chars:${stats.totalChars}` : "";
       fullLines.push(`returned_chars:${stats.returnedChars} | content_truncated:${stats.truncated}${totalPart}`);
@@ -643,8 +752,10 @@ function buildContextualAgentInstruction(ctx: {
   /** F14: the escalation fetch itself failed/was unverifiable (throw, 401, challenge). */
   escalationError: string | null;
   browserConfigured: boolean;
+  /** Issue #42: batch mode skipped an escalation the single-URL ladder would have made (null otherwise). */
+  escalationSkippedInstruction: string | null;
 }): string {
-  const { contentOk, qualityScore, contentPresent, shortButComplete, usedMode, renderMode, fieldResults, contentTruncated, maxChars, totalChars, mainContent, params, escalationAttempted, escalationFailed, escalationError, browserConfigured } = ctx;
+  const { contentOk, qualityScore, contentPresent, shortButComplete, usedMode, renderMode, fieldResults, contentTruncated, maxChars, totalChars, mainContent, params, escalationAttempted, escalationFailed, escalationError, browserConfigured, escalationSkippedInstruction } = ctx;
 
   // FIX-B (2026-07-30): pmc.ncbi.nlm.nih.gov hard-blocks automated extraction — surface
   // the free official mirror on every no-content/blocked outcome below. Hint-only:
@@ -670,6 +781,13 @@ function buildContextualAgentInstruction(ctx: {
       ? `use render="browser" (Browser API via NOVADA_BROWSER_WS)`
       : `set NOVADA_BROWSER_WS and use render="browser", or use format="html" to inspect the raw response`;
     return withPmcHint(`status:no_content | auto-escalation to render was attempted and returned no better content — do not send render="render" again. Instead: ${alternatives}`);
+  }
+
+  // 0b. Issue #42: batch mode skipped the escalation this page needed — the next action
+  // is the follow-up call, ahead of every generic rule below. Never set on single-URL
+  // calls, and mutually exclusive with rule 0 (nothing was escalated).
+  if (escalationSkippedInstruction) {
+    return withPmcHint(escalationSkippedInstruction);
   }
 
   // 1. Fields requested with ≥ half null → JS-rendered values likely missing
@@ -1429,7 +1547,8 @@ type TierAttemptLog = string[];
 async function extractSingleInner(
   params: ExtractParams & { url: string },
   apiKey?: string,
-  tierAttemptLog: TierAttemptLog = []
+  tierAttemptLog: TierAttemptLog = [],
+  runOpts?: ExtractRunOptions
 ): Promise<string> {
   // #41 Round 2: wall-clock origin for this request, shared by the auto-ladder's
   // budget calculation below (how much of TOTAL_REQUEST_CEILING is already spent)
@@ -1440,8 +1559,23 @@ async function extractSingleInner(
     params = { ...params, render: "render" };
   }
 
+  // Issue #42: batch mode asked for no automatic escalation. Only meaningful for
+  // render="auto" (explicit modes never climb the ladder). Its results live under their
+  // own cache key so a static-only batch result can never be served to a later
+  // single-URL "auto" call (which would have escalated) — and results that skipped an
+  // escalation are not cached at all (see the setCached guards below), so a cache hit
+  // here never needs to re-report a skip.
+  const noAutoEscalationRequested = runOpts?.autoEscalate === false && (params.render ?? "auto") === "auto";
+  // Read through an object property (not a closure-assigned `let`) so TS's control-flow
+  // narrowing can't freeze it at its initial null — same reason as isRenderFailed below.
+  const escalationOutcome: ExtractRunOptions["outcome"] = runOpts?.outcome ?? newRunOutcome();
+  /** Record the FIRST (root-cause) tier switch the single-URL path would have made here. */
+  const recordEscalationSkip = (reason: EscalationSkipReason): void => {
+    if (!escalationOutcome.escalationSkipped) escalationOutcome.escalationSkipped = { reason };
+  };
+
   // Phase 3: Session dedup cache — skip fetch if same URL+mode+format+fields was extracted recently
-  const cacheRenderMode = params.render ?? "auto";
+  const cacheRenderMode = noAutoEscalationRequested ? "auto:no-escalation" : (params.render ?? "auto");
   const cacheFormat = params.format ?? "markdown";
   const cached = getCached(params.url, cacheRenderMode, cacheFormat, params.fields);
   if (cached) {
@@ -1457,6 +1591,8 @@ async function extractSingleInner(
 
   const renderMode = params.render ?? "auto";
   const fetchedAt = new Date().toISOString();
+  // Issue #42: the effective gate (the Reddit rewrite above can force "static").
+  const batchNoEscalation = noAutoEscalationRequested && renderMode === "auto";
 
   // F2 (2026-11-18): initialized (was declared-but-unassigned) — each ladder
   // tier function (runStaticTier/runRenderTier/runBrowserTier) assigns `html`
@@ -1614,6 +1750,18 @@ async function extractSingleInner(
     }
     // F2 / QW-4: Detect bot-challenge pages returned by the Web Unblocker (any size).
     if (gitbookMdContent === null && typeof html === "string" && detectBotChallenge(html)) {
+      // Issue #42 (owner decision B): batch mode never steps render → browser here.
+      // Record the skipped switch (only when a browser could actually have run) and fail
+      // this URL exactly like the no-browser branch below; the batch entry carries the
+      // render="browser" follow-up. Single-URL / explicit render: unchanged.
+      if (batchNoEscalation && isBrowserConfigured()) {
+        recordEscalationSkip("render_bot_challenge");
+        throw makeNovadaError(
+          NovadaErrorCode.URL_UNREACHABLE,
+          "Render returned a bot challenge page",
+          `url:${params.url} render=render returned a bot challenge page; batch mode did not switch to the browser tier`
+        );
+      }
       if (isBrowserConfigured()) {
         const browserHtml = await fetchViaBrowser(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => null);
         const best = pickBetterHtml(
@@ -1798,6 +1946,16 @@ async function extractSingleInner(
       // Identify anti-bot provider from the static HTML before escalation
       detectedAntiBot = identifyAntiBot(html);
 
+      // Issue #42: batch mode keeps the static result and records why it would have
+      // escalated; the static-only continuation below (stillJsHeavy hints, quality
+      // framing) then describes the page exactly as an explicit render="static" would.
+      if (batchNoEscalation) {
+        // A named anti-bot provider is the challenge signal; a bare "enable JavaScript"
+        // noscript or app-shell root also trips detectBotChallenge, so it is not used here.
+        recordEscalationSkip(detectedAntiBot ? "bot_challenge" : "js_heavy");
+        return { terminal: false };
+      }
+
       // Escalate to render mode (JS-heavy OR bot challenge on static fetch)
       try {
         const renderResponse = await fetchWithRender(params.url, apiKey, { tool: "extract", ...(params.country ? { country: params.country } : {}) });
@@ -1898,10 +2056,15 @@ async function extractSingleInner(
   // caller's own render value (defaulting to "static" when it's "auto" — i.e.
   // unpinned auto mode starts the ladder at the bottom, same as always).
   const startTier: LadderTier = (domainHint?.method ?? routeHint ?? (renderMode === "auto" ? "static" : renderMode)) as LadderTier;
+  // Issue #42: batch mode walks ONLY its start tier (a pin/route hint still picks that
+  // start tier — routing, not escalation). Unlike an explicit render="browser", a
+  // browser start has no render fallback: batch mode never switches tiers on its own.
   const isExplicitCaller = renderMode !== "auto";
-  let ladderPath: LadderTier[] = isExplicitCaller
-    ? (startTier === "browser" ? ["browser", "render"] : [startTier])
-    : AUTO_LADDER_FROM[startTier];
+  let ladderPath: LadderTier[] = batchNoEscalation
+    ? [startTier]
+    : isExplicitCaller
+      ? (startTier === "browser" ? ["browser", "render"] : [startTier])
+      : AUTO_LADDER_FROM[startTier];
 
   // Transport gate (#41 Round 3, preserved): a genuinely transport-incapable
   // runtime never attempts browser at all, not even to fail honestly — but when
@@ -1926,6 +2089,13 @@ async function extractSingleInner(
       }
     }
     ladderPath = ladderPath.filter(t => t !== "browser");
+  }
+  // Issue #42: a batch browser start on a runtime with no usable browser (no transport,
+  // or no NOVADA_BROWSER_WS) STARTS at render instead — decided before any fetch, the
+  // same tier the auto path would have ended up serving from; not a switch after failure.
+  if (batchNoEscalation && !gitbookPreProbeResolved && startTier === "browser" &&
+      (ladderPath.length === 0 || !isBrowserConfigured())) {
+    ladderPath = ["render"];
   }
 
   if (!gitbookPreProbeResolved) {
@@ -1973,6 +2143,25 @@ async function extractSingleInner(
         }
         tierErrors.push(`${tier}: ${summarizeAggregateError(err)?.causes.join(", ") ?? oneLineErr(err)} (${Date.now() - tierStartMs}ms)`);
         if (!hasNextTier) {
+          // Issue #42: batch mode walked only its start tier. If the single-URL auto path
+          // would have switched to another tier that could actually run here (a browser
+          // only when one is configured), record which — one reason per failed tier — and
+          // fail this URL with that said plainly. Checked before the browser-start shape
+          // below, since a batch browser start has no render fallback to report. A static
+          // failure only gets here when block-class (the not-escalate class threw above).
+          if (batchNoEscalation) {
+            const autoPath = AUTO_LADDER_FROM[startTier].filter(t => t !== "browser" || isBrowserConfigured());
+            const skippedTier = autoPath[autoPath.indexOf(tier) + 1];
+            if (skippedTier) {
+              recordEscalationSkip(TIER_FAILURE_SKIP_REASON[tier]);
+              const cause = (tier === "static" ? summarizeAggregateError(err)?.message : undefined) ?? oneLineErr(err, 300);
+              throw makeNovadaError(
+                NovadaErrorCode.URL_UNREACHABLE,
+                `${cause} — the ${skippedTier} tier was not tried (batch mode never switches tiers on its own)`,
+                `url:${params.url} ${tier} tier failed; batch mode skipped the ${skippedTier} tier`
+              );
+            }
+          }
           // Ladder exhausted. A request whose ORIGINAL intent started at
           // "browser" (pin or explicit) ALWAYS keeps the existing
           // getBrowserUnavailableError() shape every F1-wave test asserts on —
@@ -2030,8 +2219,12 @@ async function extractSingleInner(
   // via a plain static fetch (it needed the .md special-path). Pinning "static" here would
   // misclassify the host for subsequent pages. The GitBook .md probe runs on all branches
   // anyway, so skipping the pin loses nothing.
+  // Issue #42 (round 2 fix 3): in batch mode the pin is handed to the batch wrapper,
+  // which records it only once the call settled with no skip — several skip checks
+  // (hydration/low-content/fields) run AFTER this point. Single-URL: unchanged, here.
   if (gitbookMdContent === null) {
-    recordRouteSuccess(params.url, usedMode);
+    if (batchNoEscalation) escalationOutcome.routeToPin = { url: params.url, mode: usedMode };
+    else recordRouteSuccess(params.url, usedMode);
   }
   // NOV-334: request logging now happens centrally in the fetch helpers (fetchViaProxy /
   // fetchWithRender / fetchWithRetry), so every tool — not just extract — emits one
@@ -2183,8 +2376,13 @@ async function extractSingleInner(
   // block today for any reason, not just a low score — kept consistent rather than
   // carving a one-off exception for this new trigger).
   const hydrationSuspectPreEscalation = $doc !== null && detectHydrationSuspect($doc);
-  if (renderMode === "auto" && usedMode === "static" && !html.startsWith("pdf_pages:") && !domainHint &&
-      (hydrationSuspectPreEscalation || (quality.score < 40 && !quality.content_present))) {
+  const qualityEscalationWarranted = renderMode === "auto" && usedMode === "static" && !html.startsWith("pdf_pages:") && !domainHint &&
+      (hydrationSuspectPreEscalation || (quality.score < 40 && !quality.content_present));
+  // Issue #42: batch mode records the re-fetch it would have made instead of making it.
+  if (qualityEscalationWarranted && batchNoEscalation) {
+    recordEscalationSkip(hydrationSuspectPreEscalation ? "hydration_suspect" : "low_content");
+  }
+  if (qualityEscalationWarranted && !batchNoEscalation) {
     escalationAttempted = true;
     try {
       // PARAM-HONESTY: this call deliberately does NOT forward params.country (pre-existing
@@ -2495,6 +2693,14 @@ async function extractSingleInner(
     }
   }
 
+  // Issue #42: replaces the former batch-level F2 render retry (same trigger: every
+  // requested field unresolved on a static fetch) with a recorded skip + follow-up.
+  if (batchNoEscalation && extractionQuality === "none" && usedMode === "static") {
+    recordEscalationSkip("fields_unresolved");
+  }
+  const escalationSkip = escalationOutcome.escalationSkipped;
+  const escalationSkipInstruction = escalationSkip ? buildEscalationSkippedInstruction(params.url, escalationSkip, params.fields) : null;
+
   // F14: the honest escalation-failed instruction, shared verbatim by the JSON path and
   // (via buildContextualAgentInstruction rule 0) the markdown path. Null unless the
   // escalation fetch genuinely failed.
@@ -2567,6 +2773,8 @@ async function extractSingleInner(
       // F14: when the escalation FETCH failed, the failure is front-and-center — a
       // top-level agent_instruction (status:failed), not only the buried hints entry.
       ...(escalationFailed ? { escalation_attempted: true, escalation_failed: true, ...(escalationError ? { escalation_error: escalationError } : {}), ...(escalationInstruction ? { agent_instruction: escalationInstruction } : {}) } : {}),
+      // Issue #42: batch mode skipped an escalation this page needed (never on single-URL calls).
+      ...(escalationSkip && escalationSkipInstruction ? { escalation_skipped: true, escalation_skipped_reason: escalationSkip.reason, agent_instruction: escalationSkipInstruction } : {}),
       ...(detectedAntiBot ? { anti_bot: detectedAntiBot, escalated: usedMode, resolved: antiBotResolved } : {}),
       // B4 (wave B/C, 2026-11-18, issue #46): a table/widget whose header cells are
       // populated but whose data cells are empty/placeholder — see detectHydrationSuspect.
@@ -2580,7 +2788,7 @@ async function extractSingleInner(
         // F14 invariant: never recommend a render retry when the render escalation just
         // failed on this very URL — point at the failure instead. When both disclosures
         // apply, carry both (this spread would otherwise override the escalation one).
-        agent_instruction: `${escalationInstruction ? `${escalationInstruction} | ` : ""}country="${params.country}" was accepted but NOT applied to this extraction (resolved mode: "${usedMode}") — do not rely on it for geo-restricted content.${escalationFetchFailed ? ` A render fetch just failed on this URL (see escalation_error) — resolve that before retrying with country.` : ` Retry with render="render" (or render="js") and country="${params.country}" to have it actually honored; the default auto/static path drops it.`}`,
+        agent_instruction: `${escalationInstruction ? `${escalationInstruction} | ` : ""}${escalationSkipInstruction ? `${escalationSkipInstruction} | ` : ""}country="${params.country}" was accepted but NOT applied to this extraction (resolved mode: "${usedMode}") — do not rely on it for geo-restricted content.${escalationFetchFailed ? ` A render fetch just failed on this URL (see escalation_error) — resolve that before retrying with country.` : ` Retry with render="render" (or render="js") and country="${params.country}" to have it actually honored; the default auto/static path drops it.`}`,
       } : {}),
       // NOV-668: Kufer availability data
       ...(kuferResult ? {
@@ -2651,7 +2859,8 @@ async function extractSingleInner(
     } catch { /* best-effort */ }
 
     const jsonOutput = JSON.stringify(jsonResult, null, 2);
-    setCached(params.url, cacheRenderMode, "json", jsonOutput, params.fields);
+    // Issue #42: a result that skipped an escalation is incomplete by definition — never cache it.
+    if (!escalationSkip) setCached(params.url, cacheRenderMode, "json", jsonOutput, params.fields);
 
     return jsonOutput;
   }
@@ -2682,6 +2891,8 @@ async function extractSingleInner(
     // F14: a failed escalation fetch is FRONT-AND-CENTER — a header line, not only a
     // buried Agent Hints entry (the eval's exact complaint on quotes.toscrape.com/js/).
     ...(escalationFetchFailed ? [`escalation_failed: true — auto-escalation to render failed: ${headerLine(redactSecrets(escalationError ?? ""))}`] : []),
+    // Issue #42: front-and-center like escalation_failed; the next action is in agent_instruction.
+    ...(escalationSkip ? [`escalation_skipped: true — ${ESCALATION_SKIP_REASONS[escalationSkip.reason].text}; batch mode does not switch to ${ESCALATION_SKIP_REASONS[escalationSkip.reason].nextTier} (see agent_instruction)`] : []),
     ...(qualityDetailLine ? [qualityDetailLine] : []),
     `fetched_at: ${fetchedAt}`,
     // #22: omit extraction_quality when no fields were requested (n/a is noise).
@@ -2913,6 +3124,7 @@ async function extractSingleInner(
     escalationFailed,
     escalationError,
     browserConfigured: isBrowserConfigured(),
+    escalationSkippedInstruction: escalationSkipInstruction,
   });
   lines.push(``);
   lines.push(`## Agent Action`);
@@ -2949,7 +3161,8 @@ async function extractSingleInner(
   } catch { /* best-effort */ }
 
   const finalOutput = savePrefix + mdOutput;
-  setCached(params.url, cacheRenderMode, cacheFormat, finalOutput, params.fields);
+  // Issue #42: a result that skipped an escalation is incomplete by definition — never cache it.
+  if (!escalationSkip) setCached(params.url, cacheRenderMode, cacheFormat, finalOutput, params.fields);
 
   return finalOutput;
 }
@@ -2975,7 +3188,8 @@ const CEILING_ABORT_HEADROOM_MS = 1_000;
  */
 async function extractSingle(
   params: ExtractParams & { url: string },
-  apiKey?: string
+  apiKey?: string,
+  runOpts?: ExtractRunOptions
 ): Promise<string> {
   // Runtime SSRF guard for SDK direct callers (MCP path already has Zod validation)
   const blocked = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/i;
@@ -3000,7 +3214,7 @@ async function extractSingle(
   });
   try {
     const result = await Promise.race([
-      extractSingleInner(params, apiKey, tierAttemptLog),
+      extractSingleInner(params, apiKey, tierAttemptLog, runOpts),
       ceiling,
     ]);
     return result;
@@ -3018,6 +3232,9 @@ async function extractSingle(
       const tiersLine = tierAttemptLog.length > 0
         ? `Tiers attempted before abort: ${tierAttemptLog.join("; ")}`
         : `Tiers attempted before abort: none completed — the ceiling fired mid-way through the first tier.`;
+      // Issue #42: the error line itself stays byte-identical (telemetry groups on it);
+      // only the instruction differs for a no-escalation batch (see buildCeilingInstruction).
+      const noEscalationBatch = runOpts?.autoEscalate === false && (params.render ?? "auto") === "auto";
       // Round 7 (review HIGH): tagged "ceiling_timeout" so a telemetry/outcome
       // consumer (hosted-server/vercel/api/mcp.ts) reads getToolFailureReason()
       // instead of re-deriving "was this a timeout?" from the "## Extraction
@@ -3030,7 +3247,7 @@ async function extractSingle(
         tiersLine,
         ``,
         `## Agent Action`,
-        `agent_instruction: This URL took too long (>${ceiling_s}s). Try render="static" to skip escalation, or novada_scrape for platform-specific data.`,
+        `agent_instruction: ${buildCeilingInstruction(params.url, noEscalationBatch)}`,
       ].join("\n"), "ceiling_timeout");
     }
     throw err;

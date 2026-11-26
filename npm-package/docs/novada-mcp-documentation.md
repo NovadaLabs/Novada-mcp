@@ -677,7 +677,9 @@ The two tools you will use most often. `novada_extract` reads a page; `novada_se
 
 ## `novada_extract`
 
-Extract clean, readable content from any URL. Handles Cloudflare, DataDome, and Kasada automatically via auto-escalation (static -> JS render -> Browser CDP). Pass an array of URLs (up to 10) for parallel batch extraction.
+Extract clean, readable content from any URL. Handles Cloudflare, DataDome, and Kasada automatically via auto-escalation (static -> JS render -> Browser CDP) on single-URL calls. Pass an array of URLs (up to 10) for parallel batch extraction.
+
+**Batch mode does not auto-escalate.** With 2+ URLs and `render="auto"` (the default), each URL is fetched once at its starting tier (a plain fetch, or the tier the site is registered/remembered to need (render when that is browser and no browser is configured)) and never switches tiers on its own, so one JS-heavy page can no longer spend its whole 50s per-URL ceiling escalating. A page that needed another tier is marked `escalation_skipped:true` on its result header, with an `agent_instruction` naming the exact follow-up for that reason: e.g. call `novada_extract` with that single URL (single-URL calls escalate automatically), `render="render"` with the same `fields` when requested fields were missing, or `render="browser"` when the JS render hit a bot challenge. Passing `render="render"`/`"js"`/`"browser"` explicitly renders every URL in the batch as requested.
 
 ### When to use
 
@@ -710,7 +712,7 @@ Extract clean, readable content from any URL. Handles Cloudflare, DataDome, and 
 
 | Mode | Speed | Use when |
 |------|-------|----------|
-| `"auto"` | Fastest | Default. Tries static first, escalates automatically if JS is detected. |
+| `"auto"` | Fastest | Default. Tries static first, escalates automatically if JS is detected (single URL). In batch mode it does not escalate — see above. |
 | `"static"` | Fastest | You know the page is plain HTML (blogs, docs, wikis). |
 | `"render"` / `"js"` | ~3-5s | Known JS-heavy SPAs (React, Vue, Angular). Forces Web Unblocker. |
 | `"browser"` | ~8-12s | Full Chromium CDP. Last resort for complex SPAs. Requires `NOVADA_BROWSER_WS`. |
