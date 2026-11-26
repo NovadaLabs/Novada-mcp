@@ -1452,3 +1452,223 @@ describe("novadaScrape — C1 fix: friendly operation name on no-data return pat
     expect(result).not.toContain("operation: amazon_product_asin");
   });
 });
+
+// ─── 2026-11-26: upstream business code 11007 ("Scene error") ────────────────
+// Live evidence (2026-11-25, direct POST https://scraper.novada.com/request):
+// youtube_product-videoid, perplexity_answer_searchterm and yandex
+// (yandex_domain=yandex.ru) return HTTP 400 with body
+// {"code":11007,"data":null,"msg":"Scene error"} in ~0.5s. The dedicated tools
+// surfaced the generic `Error [UNKNOWN]: Request failed with status code 400`
+// because the 400 body's envelope code was never read. The meaning of 11007 is
+// NOT yet confirmed by the backend team — it is either "scene not enabled for
+// this account" or "scraper_id changed/retired" — so the MESSAGE names both
+// causes and the AGENT_INSTRUCTION says what to do (no retry; another
+// operation/tool; support). 11007 is SCRAPE-LOCAL (like 11008): it is not in the
+// global BUSINESS_CODE_MAP — see business-code-classification.test.ts for the
+// search/browser_flow "unchanged" guards.
+// Rows = every scrape entry point; wire shapes = the observed HTTP-400 body plus
+// the same code inside an HTTP-200 envelope (both must classify identically).
+describe("novadaScrape — upstream business code 11007 ('Scene error')", () => {
+  const SCENE_ERROR_ROWS: Array<{ tool: string; run: () => Promise<unknown> }> = [
+    {
+      tool: "novada_scrape_youtube (video_by_id → youtube_product-videoid)",
+      run: async () => {
+        const m = await import("../../src/tools/scrape_youtube.js");
+        return m.novadaScrapeYoutube(
+          m.validateScrapeYoutubeParams({ operation: "video_by_id", params: { video_id: "HAwTwmzgNc4" } }),
+          "test-key",
+        );
+      },
+    },
+    {
+      tool: "novada_scrape_perplexity (answer_by_search_term → perplexity_answer_searchterm)",
+      run: async () => {
+        const m = await import("../../src/tools/scrape_perplexity.js");
+        return m.novadaScrapePerplexity(
+          m.validateScrapePerplexityParams({ operation: "answer_by_search_term", params: { search_terms: "Today's weather" } }),
+          "test-key",
+        );
+      },
+    },
+    {
+      tool: "novada_scrape_yandex (web_search → yandex, yandex_domain=yandex.ru)",
+      run: async () => {
+        const m = await import("../../src/tools/scrape_yandex.js");
+        return m.novadaScrapeYandex(
+          m.validateScrapeYandexParams({ operation: "web_search", params: { q: "apple", yandex_domain: "yandex.ru" } }),
+          "test-key",
+        );
+      },
+    },
+    {
+      // The MCP tool name novada_scraper_submit is a hidden alias that core.ts
+      // dispatches to novadaScrape — exercised through the real dispatch() here.
+      tool: "novada_scraper_submit MCP alias (core.ts dispatch → novadaScrape)",
+      run: async () => {
+        const { dispatch } = await import("../../src/core.js");
+        return dispatch(
+          "novada_scraper_submit",
+          { platform: "youtube.com", operation: "youtube_product-videoid", params: { video_id: "HAwTwmzgNc4" } },
+          "test-key",
+        );
+      },
+    },
+    {
+      // The exported LIBRARY function (src/tools/index.ts) — not reached by any
+      // MCP tool name; it re-threw the raw AxiosError before this fix.
+      tool: "novadaScraperSubmit() library export (youtube.com / youtube_product-videoid)",
+      run: async () => {
+        const m = await import("../../src/tools/scraper_submit.js");
+        return m.novadaScraperSubmit(
+          m.validateScraperSubmitParams({ platform: "youtube.com", operation: "youtube_product-videoid", params: { video_id: "HAwTwmzgNc4" } }),
+          "test-key",
+        );
+      },
+    },
+  ];
+
+  /** The exact live shape: axios rejects on HTTP 4xx; the envelope (if any) lives on error.response.data. */
+  function makeHttpError(data: unknown, status = 400): AxiosError {
+    // Under vi.mock("axios") automock the AxiosError constructor body is
+    // replaced — set .message/.response directly (same pattern as the 429 test above).
+    const err = new AxiosError("orig", "ERR_BAD_REQUEST");
+    err.message = `Request failed with status code ${status}`;
+    Object.defineProperty(err, "response", { value: { status, data } });
+    return err;
+  }
+  function mockHttpError(data: unknown, status = 400): AxiosError {
+    const err = makeHttpError(data, status);
+    mockedAxios.post.mockRejectedValue(err);
+    return err;
+  }
+
+  const WIRE_SHAPES: Array<{ name: string; mock: () => void }> = [
+    { name: "HTTP 400 + envelope body (live-observed)", mock: () => { mockHttpError({ code: 11007, data: null, msg: "Scene error" }); } },
+    { name: "HTTP 200 + envelope code", mock: () => mockApiError(11007, "Scene error") },
+  ];
+
+  async function captureThrown(run: () => Promise<unknown>): Promise<unknown> {
+    try {
+      await run();
+    } catch (e) {
+      return e;
+    }
+    return undefined;
+  }
+
+  for (const row of SCENE_ERROR_ROWS) {
+    for (const shape of WIRE_SHAPES) {
+      it(`${row.tool} — ${shape.name}: PRODUCT_UNAVAILABLE, non-retryable; message = cause, instruction = action`, async () => {
+        shape.mock();
+        const thrown = await captureThrown(row.run);
+
+        expect(thrown).toBeInstanceOf(NovadaError);
+        const err = thrown as NovadaError;
+        expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+        expect(err.retryable).toBe(false);
+        expect(err.businessCode).toBe(11007);
+        // Non-retryable in fact, not just in prose: exactly one submit.
+        expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+
+        // MESSAGE — what happened: the code, upstream msg, and BOTH unconfirmed
+        // causes (never collapsed into one guess). Asserted on err.message itself.
+        const msg = err.message;
+        expect(msg).toContain("code 11007");
+        expect(msg).toContain("Scene error");
+        expect(msg).toMatch(/not enabled for this account/i);
+        expect(msg).toMatch(/changed or retired/i);
+        expect(msg).not.toContain("Request failed with status code 400");
+        // …and it does not repeat the instruction's action text.
+        expect(msg).not.toMatch(/do not retry/i);
+        expect(msg).not.toContain("support@novada.com");
+
+        // AGENT_INSTRUCTION — what to do. Asserted on err.agent_instruction itself.
+        const instr = err.agent_instruction;
+        expect(instr).toMatch(/do not retry the same call/i);
+        expect(instr).toContain("novada_extract");
+        expect(instr).toContain("novada_search");
+        expect(instr).toContain("support@novada.com");
+        expect(instr).toContain("11007");
+        // Never the shared PRODUCT_UNAVAILABLE template ("enable … then retry").
+        expect(instr).not.toContain("Enable the required product");
+        // No retry encouragement once the explicit prohibition is removed.
+        expect(instr.replace(/do not retry the same call/gi, "")).not.toMatch(/retr(y|ies|ying)|try again/i);
+        // …and it does not repeat the message's cause text.
+        expect(instr).not.toMatch(/changed or retired/i);
+
+        const s = err.toAgentString();
+        expect(s).toContain("Error [PRODUCT_UNAVAILABLE]");
+        expect(s).toContain("failure_class: permanent");
+        expect(s).toContain("retry_recommended: false");
+        expect(s).not.toContain("Error [UNKNOWN]");
+        // novadaScrape's 11006 "not_activated … then retry" rewrite must not clobber it.
+        expect(s).not.toContain("not_activated");
+      });
+    }
+  }
+
+  // ── Regression guards: everything except the scrape-local 11007 keeps base behavior ──
+
+  it("guard: HTTP 400 with a non-envelope body still classifies as UNKNOWN (unchanged)", async () => {
+    mockHttpError("Bad Request");
+    const err = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.UNKNOWN);
+    expect(err.message).toContain("Request failed with status code 400");
+  });
+
+  it("guard: HTTP 400 with an UNMAPPED envelope code still classifies as UNKNOWN (unchanged)", async () => {
+    mockHttpError({ code: 77777, data: null, msg: "mystery condition" });
+    const err = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.UNKNOWN);
+  });
+
+  // The non-2xx BODY lookup is scrape-local (11007 only): it must NOT start
+  // mapping other global-table codes from an HTTP-error body in this change.
+  for (const code of [11006, 11009, 11004, 11000, 500]) {
+    it(`guard: HTTP 400 with body {code:${code}} keeps base behavior (UNKNOWN, "Request failed with status code 400")`, async () => {
+      mockHttpError({ code, data: null, msg: `upstream ${code}` });
+      const err = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+      expect(err).toBeInstanceOf(NovadaError);
+      expect(err.code).toBe(NovadaErrorCode.UNKNOWN);
+      expect(err.message).toContain("Request failed with status code 400");
+      expect(err.businessCode).toBeUndefined();
+    });
+  }
+
+  it("guard: HTTP 429 carrying {code:11007} stays RATE_LIMITED — the status-based classification wins", async () => {
+    mockHttpError({ code: 11007, data: null, msg: "Scene error" }, 429);
+    const err = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.RATE_LIMITED);
+  });
+
+  it("guard: HTTP-200 code 11009 for a catalog op is still rewritten to detail 'not_activated'", async () => {
+    mockApiError(11009, "Failed to obtain user information");
+    const err = (await captureThrown(() =>
+      novadaScrape(
+        { platform: "amazon.com", operation: "amazon_product_by-keywords", params: { keyword: "iphone" }, format: "markdown", limit: 20 },
+        "test-key",
+      ),
+    )) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.detail).toBe("not_activated");
+  });
+
+  // novadaScraperSubmit() library export: every non-11007 HTTP error is
+  // re-thrown as the SAME raw AxiosError object, exactly as before this change.
+  for (const [label, data, status] of [
+    ["401", { code: 11007, msg: "Scene error" }, 401],
+    ["403", { code: 11007, msg: "Scene error" }, 403],
+    ["429", { code: 11007, msg: "Scene error" }, 429],
+    ["non-envelope 400", "Bad Request", 400],
+  ] as const) {
+    it(`guard: novadaScraperSubmit() re-throws the raw AxiosError unchanged for HTTP ${label}`, async () => {
+      const axiosErr = mockHttpError(data, status);
+      const thrown = await captureThrown(SCENE_ERROR_ROWS[4].run);
+      expect(thrown).toBe(axiosErr);
+    });
+  }
+});
