@@ -1713,6 +1713,32 @@ function textBindingExpr(attribs: Record<string, string>): string | null {
   return null;
 }
 
+/** HTML/JS whitespace (the same class the pass treats as blank). */
+function isWsCode(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11 || c === 160 || c === 0xfeff ||
+    (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0x1680;
+}
+
+/** Index of the first non-whitespace char, or -1 — a char scan, never a regex, so no
+ *  regex in the pass ever sees an uncapped page string (round 3d invariant). */
+function firstNonSpace(data: string): number {
+  for (let i = 0; i < data.length; i++) if (!isWsCode(data.charCodeAt(i))) return i;
+  return -1;
+}
+
+/** Whitespace-separated tokens of `s`, at most `max` of them — a char scan (an
+ *  aria-controls value can be page-controlled and arbitrarily long). */
+function whitespaceTokens(s: string, max: number): string[] {
+  const out: string[] = [];
+  let start = -1;
+  for (let i = 0; i <= s.length && out.length < max; i++) {
+    const ws = i === s.length || isWsCode(s.charCodeAt(i));
+    if (ws) { if (start >= 0) { out.push(s.slice(start, i)); start = -1; } }
+    else if (start < 0) start = i;
+  }
+  return out;
+}
+
 /** The first SUMMARY_CAP+1 chars of `data` with whitespace runs collapsed to one
  *  space. Regexes only ever see a head of ≤ SUMMARY_CAP*4 chars (linear, bounded);
  *  a whitespace-only string yields " ", an empty one "". */
@@ -1720,9 +1746,9 @@ const NORMALIZE_HEAD = SUMMARY_CAP * 4;
 function normalizedHead(data: string): string {
   if (data.length === 0) return "";
   let head = data.length > NORMALIZE_HEAD ? data.slice(0, NORMALIZE_HEAD) : data;
-  if (!/\S/.test(head)) {
+  if (firstNonSpace(head) < 0) {
     if (head.length === data.length) return " ";
-    const first = data.search(/\S/); // long leading whitespace: skip it (single linear scan)
+    const first = firstNonSpace(data); // long leading whitespace: skip it (single char scan)
     if (first < 0) return " ";
     head = " " + data.slice(first, first + NORMALIZE_HEAD);
   }
@@ -1923,7 +1949,7 @@ function runCompletenessPass($doc: CheerioAPI): { result: CompletenessAnalysis; 
             // the 0.9.50 table rule tests ALL table text for "loading", not just the
             // 64-char summary: a per-node bit, case-insensitive scan of a capped head
             if ((bits & 16) === 0 && data.length > 0 && LOADING_WORD.test(data.length > LOADING_SCAN_MAX ? data.slice(0, LOADING_SCAN_MAX) : data)) childBits |= 16;
-          } else if (((bits & 8) === 0 || (isClosedDetails && !bodyHas)) && data.length > 0 && /\S/.test(data)) {
+          } else if (((bits & 8) === 0 || (isClosedDetails && !bodyHas)) && data.length > 0 && firstNonSpace(data) >= 0) {
             childBits = 8;
           }
         } else {
@@ -2062,7 +2088,7 @@ function runCompletenessPass($doc: CheerioAPI): { result: CompletenessAnalysis; 
     // (toggle inside a heading, or a data-state disclosure); elsewhere it is a popover
     // rendered on click (share/menu buttons) — not a collapsed section.
     const accordionPattern = (flagsOf[c] & F_IN_HEADING) !== 0 || a["data-state"] !== undefined;
-    for (const id of new Set((a["aria-controls"] ?? "").split(/\s+/).filter(Boolean))) {
+    for (const id of new Set(whitespaceTokens(a["aria-controls"] ?? "", idBudget))) {
       if (idBudget-- <= 0) break;
       const target = byId.get(id);
       // a missing-id token touches no node (bounded by COLLAPSED_MAX_CONTROL_IDS instead)
@@ -3843,7 +3869,11 @@ async function extractSingleInner(
   const countryInstruction = countryNotApplied
     ? ` country="${params.country}" was accepted but NOT applied (resolved mode: "${usedMode}") — do not rely on it for geo-restricted content.${escalationFetchFailed ? ` A render fetch just failed on this URL (see escalation_failed above) — resolve that before retrying with country.` : ` Retry with render="render" (or render="js") and country="${params.country}" to have it actually honored; the default auto/static path drops it.`}`
     : "";
-  lines.push(`agent_instruction: ${agentInstruction}${countryInstruction}`);
+  // I46 3d: agents act on this line — a failed completeness check must be visible here too.
+  const checkFailedInstruction = completenessFailed
+    ? ` | completeness_check:failed — gap detection did not run; treat missing values as unknown`
+    : "";
+  lines.push(`agent_instruction: ${agentInstruction}${checkFailedInstruction}${countryInstruction}`);
   const mdOutput = lines.join("\n");
 
   // Wire output save — best-effort, never breaks the tool.

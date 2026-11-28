@@ -712,6 +712,9 @@ describe("round 3c — wiring", () => {
       expect(md).toContain("completeness_check:failed");
       expect(md).toContain("[CHECK FAILED]");
       expect(md).not.toContain("hydration_suspect:true"); // signals unknown, not invented
+      // round 3d: agents act on agent_instruction — the failed check is on that line too
+      const instruction = md.split("\n").find((l) => l.startsWith("agent_instruction:")) ?? "";
+      expect(instruction).toContain("completeness_check:failed — gap detection did not run; treat missing values as unknown");
       const lines = stderr.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("completeness check failed"));
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain("injected fault"); // one line, no raw newline

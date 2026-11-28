@@ -32,6 +32,9 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # I46 3d: a synchronous hang (e.g. a backtracking-regex regression in a test) cannot be
+    # interrupted by vitest's testTimeout — fail the job in 30 min, not GitHub's 6 h default.
+    timeout-minutes: 30
 
     strategy:
       matrix:
