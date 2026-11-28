@@ -979,27 +979,111 @@ async function preAuthRateLimitExceeded(ip: string, env: Env): Promise<boolean> 
 }
 
 /**
- * Per-IP rate limit using Vercel KV. Returns true if rate exceeded → 429.
- * Keyed by IP + current minute bucket. TTL 2 min for KV GC headroom.
- * Defaults to 60 calls/min/IP (generous — legitimate agents won't hit).
+ * #43 (2026-11-28): what the post-auth limiter charges, as a class table — a
+ * new billable JSON-RPC method is a new ROW here, never a new branch.
+ * `tools/call` is the only method that does upstream (billable) work; every
+ * other method (initialize, notifications/*, tools/list, prompts/*,
+ * resources/*, ping) and every non-POST request (GET SSE probe) is protocol
+ * overhead. Before #43 every request was charged against the one 60/min
+ * budget, so a session's handshake ate into it and parallel sessions behind
+ * one IP got 429 on a handful of tool calls.
+ */
+const RATE_LIMITED_TOOL_METHODS: ReadonlySet<string> = new Set(["tools/call"]);
+
+/** Protocol requests from a verified key get their own ceiling of
+ *  RATE_LIMIT_PER_MIN × this factor per IP per minute — larger than the
+ *  tool-call budget (a handshake is ~5 requests, and several sessions can share
+ *  an IP) but still bounded, so a valid key cannot loop initialize/tools/list
+ *  without limit. Never charged against the tool-call budget. */
+const RATE_LIMIT_PROTOCOL_FACTOR = 4;
+
+/** Number of tool calls a parsed JSON-RPC body carries (a batch counts each). */
+function countRateLimitedToolCalls(body: unknown): number {
+  const messages = Array.isArray(body) ? body : [body];
+  let n = 0;
+  for (const m of messages) {
+    const method = m && typeof m === "object" ? (m as { method?: unknown }).method : undefined;
+    if (typeof method === "string" && RATE_LIMITED_TOOL_METHODS.has(method)) n++;
+  }
+  return n;
+}
+
+/** The two post-auth buckets, as rows: tool calls (THE budget) and protocol. */
+const RATE_LIMIT_CLASSES = {
+  tool_call: { prefix: "rl", factor: 1 },
+  protocol: { prefix: "rlp", factor: RATE_LIMIT_PROTOCOL_FACTOR },
+} as const;
+type RateLimitClass = keyof typeof RATE_LIMIT_CLASSES;
+
+/**
+ * Per-IP post-auth rate limit. Returns the class whose ceiling was exceeded
+ * (→ 429), or null. Keyed by class + IP + current minute bucket; TTL 2 min for
+ * KV GC headroom.
+ *   - toolCalls > 0 → charged `toolCalls` against the tool-call budget
+ *     (`rl:`, RATE_LIMIT_PER_MIN, default 60). A batch is charged per message.
+ *   - toolCalls = 0 → charged 1 against the protocol ceiling (`rlp:`,
+ *     RATE_LIMIT_PER_MIN × RATE_LIMIT_PROTOCOL_FACTOR). Never touches `rl:`.
+ * No separate burst allowance: the calendar-minute window already lets the
+ * whole budget be spent at once (a burst of N ≤ limit parallel calls passes).
  * Runs AFTER auth (validateToken) — see preAuthRateLimitExceeded above for
  * the cheap gate that runs BEFORE auth to bound unmetered pre-auth cost.
  */
-async function rateLimitExceeded(ip: string, env: Env): Promise<boolean> {
-  if (!ip || ip === "unknown") return false;
+async function rateLimitExceeded(ip: string, env: Env, toolCalls: number): Promise<RateLimitClass | null> {
+  if (!ip || ip === "unknown") return null;
   const limit = parseInt(env.RATE_LIMIT_PER_MIN || "60", 10);
+  const cls = toolCalls > 0 ? "tool_call" : "protocol";
+  const { prefix, factor } = RATE_LIMIT_CLASSES[cls];
+  const ceiling = limit * factor;
+  // A batch bigger than the ceiling can never pass — stop incrementing there so
+  // a huge batch costs at most ceiling+1 KV ops.
+  const cost = cls === "tool_call" ? Math.min(toolCalls, ceiling + 1) : 1;
   const bucket = Math.floor(Date.now() / 60_000);
-  const key = `rl:${ip}:${bucket}`;
+  const key = `${prefix}:${ip}:${bucket}`;
   // Fail-open (kvFailOpen, see its doc comment): a KV outage must never turn
   // into every caller being falsely rate-limited (or worse, crashing — see C1).
-  return kvFailOpen("rate_limit_kv_failed", false, async () => {
+  const exceeded = await kvFailOpen("rate_limit_kv_failed", false, async () => {
     // Atomic increment — read-modify-write would let concurrent requests in the
     // same minute bucket each read a stale count and all slip past the limit.
-    const count = await kv.incr(key);
-    // Set the bucket TTL once, on the first hit (count === 1 means we just created it).
-    if (count === 1) await kv.expire(key, 120);
-    return count > limit;
+    let count = 0;
+    for (let i = 0; i < cost; i++) {
+      count = await kv.incr(key);
+      // Set the bucket TTL once, on the first hit (count === 1 means we just created it).
+      if (count === 1) await kv.expire(key, 120);
+    }
+    return count > ceiling;
   });
+  return exceeded ? cls : null;
+}
+
+/**
+ * #43: true iff this key's last explicit upstream verdict (validateToken's
+ * 90s cache) was a pass. Such a caller is not charged by the pre-auth gate —
+ * that gate bounds UNVERIFIED work (upstream probe + rejection telemetry), and
+ * a cached-valid key does neither. KV read only; any failure → false (the
+ * caller is then charged as before, never waved through).
+ */
+async function hasCachedPositiveVerdict(token: string): Promise<boolean> {
+  if (!token || token.length < 16 || !/^[a-zA-Z0-9_\-]+$/.test(token)) return false;
+  try {
+    const cached = await kv.get<CachedTokenVerify>(`tokver:${await tokenKvHash(token)}`);
+    return cached?.valid === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * #43: the rate-limit text agents read in initialize `instructions` (surfaces
+ * with rateLimitNotice). Built from the SAME env value the limiter enforces,
+ * so the documented number can never drift from the enforced one.
+ */
+function rateLimitInstructions(env: Env): string {
+  const limit = parseInt(env.RATE_LIMIT_PER_MIN || "60", 10);
+  return [
+    `Rate limit: ${limit} tool calls per minute per client IP (all keys and sessions behind one IP share it; the window resets each calendar minute).`,
+    `Only tools/call requests count — initialize, notifications, tools/list, prompts and resources do not. A JSON-RPC batch counts each tool call in it.`,
+    `Parallel calls are fine up to that budget. Over it, the call fails with HTTP 429 and error code RATE_LIMITED; wait error.data.retry_after_seconds before retrying.`,
+  ].join(" ");
 }
 
 /** Short stable identifier for a token, safe to log (SHA-256 first 12 hex chars). */
@@ -1479,11 +1563,14 @@ function applyHonestFailureFlag<T extends { content?: Array<{ type: string; text
 // ─── MCP server factory ──────────────────────────────────────────────────────
 function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: string; allowedTools?: Set<string> | null; requestId: string; authMethod: AuthMethod | null; userAgent: string | null; surface: HostedSurface }): Server {
   const policy = SURFACE_POLICIES[ctx.surface];
+  const instructions = [policy.instructions, policy.rateLimitNotice ? rateLimitInstructions(env) : undefined]
+    .filter((s): s is string => !!s)
+    .join("\n\n");
   const server = new Server(
     { name: "novada", version: HOSTED_VERSION },
     {
       capabilities: policy.promptsAndResources ? { tools: {}, prompts: {}, resources: {} } : { tools: {} },
-      ...(policy.instructions ? { instructions: policy.instructions } : {}),
+      ...(instructions ? { instructions } : {}),
     },
   );
   // Backward-compat aliases (novada_health, novada_unblock, …) are callable by
@@ -2369,9 +2456,45 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // specifically so this gate can run first; the post-auth limiter reuses the
   // same value further down instead of re-resolving it.
   const ip = getClientIp(request);
-  if (await preAuthRateLimitExceeded(ip, env)) {
+  // `token` is `let`-bound and REBOUND (never renamed) once an OAuth access
+  // token resolves to the caller's real Novada key below — every downstream
+  // consumer (validateToken, tokenHash, buildServer, the `apiKey` trim further
+  // down) must see that real key, and caller-key.test.mjs's
+  // `const apiKey = token?.trim()` fence depends on this same carrier.
+  let token = extractToken(request)?.token ?? null;
+  const authMethod = extractToken(request)?.authMethod ?? null;
+
+  // OAuth access tokens (nvo_at_*, minted by POST /token) are opaque handles —
+  // resolved to the underlying Novada API key here (one KV read, no upstream
+  // call, no telemetry), so the pre-auth gate below can see whether the REAL
+  // key is already verified (#43). A miss is only acted on (401 + telemetry)
+  // AFTER the pre-auth gate. undefined = not an OAuth token.
+  let oauthRecord: Awaited<ReturnType<typeof resolveAccessTokenRecord>> | undefined;
+  if (token?.startsWith("nvo_at_")) {
+    try {
+      oauthRecord = await resolveAccessTokenRecord(token, buildOAuthDeps(env));
+    } catch (err) {
+      if (!(err instanceof KvUnavailableError)) throw err;
+      // KV ERROR (not a miss): 503 + Retry-After, NOT 401 — a 401 makes OAuth
+      // clients discard still-valid tokens and force a full re-authorization.
+      console.error(JSON.stringify({ evt: "oauth_at_kv_unavailable", error: String(err.cause instanceof Error ? err.cause.message : err.message).slice(0, 200) }));
+      return jsonError(503, "KV_UNAVAILABLE",
+        "Token storage is temporarily unavailable, so this OAuth access token could not be checked.",
+        "Retry the same request in a few seconds. Do NOT discard or refresh the token — it has not been rejected. Alternatively use a raw Novada API key as the Bearer token.",
+        { "retry-after": "5" });
+    }
+  }
+
+  // #43: a key whose last upstream verdict (90s cache) was a pass does no
+  // unverified work — no upstream probe, no rejection telemetry — so it is not
+  // charged by the pre-auth gate; its protocol traffic and tool calls are
+  // bounded by the post-auth limiter instead. Unknown/new keys are charged
+  // exactly as before (still <= RATE_LIMIT_PER_MIN unverified requests per IP).
+  const verdictKey = oauthRecord === undefined ? token : oauthRecord?.apiKey ?? null;
+  const knownGoodKey = verdictKey ? await hasCachedPositiveVerdict(verdictKey) : false;
+  if (!knownGoodKey && await preAuthRateLimitExceeded(ip, env)) {
     return jsonError(429, "RATE_LIMITED",
-      `Too many requests from your IP. Limit is ${env.RATE_LIMIT_PER_MIN || "60"} requests/minute.`,
+      `Too many requests with a missing, invalid or not-yet-verified API key from your IP. Limit is ${env.RATE_LIMIT_PER_MIN || "60"} such requests/minute.`,
       `Retry after ${RATE_LIMIT_RETRY_AFTER_S} seconds. If you need higher limits, contact sales@novada.com.`,
       { "retry-after": String(RATE_LIMIT_RETRY_AFTER_S) },
       // C4 (#43): numeric retry_after_seconds IN THE BODY, not just the HTTP
@@ -2380,16 +2503,11 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   }
 
   // Auth — validate the token and reject with 401 before any per-key work
-  // (dispatch, quota, upstream calls). The cheap per-IP counter above is the
-  // only KV op allowed to run ahead of this; validateToken's own KV read +
-  // live upstream probe still runs after it, bounded by that counter.
-  // `token` is `let`-bound and REBOUND (never renamed) once an OAuth access
-  // token resolves to the caller's real Novada key below — every downstream
-  // consumer (validateToken, tokenHash, buildServer, the `apiKey` trim further
-  // down) must see that real key, and caller-key.test.mjs's
-  // `const apiKey = token?.trim()` fence depends on this same carrier.
-  let token = extractToken(request)?.token ?? null;
-  const authMethod = extractToken(request)?.authMethod ?? null;
+  // (dispatch, quota, upstream calls). Ahead of this run only constant-cost KV
+  // reads (nvo_at_ record resolve, cached-verdict check — #43, accepted cost:
+  // one SHA-256 + 1-2 KV reads, no upstream, no telemetry) and the cheap per-IP
+  // counter; validateToken's own KV read + live upstream probe still runs after
+  // it, bounded by that counter for every key without a cached pass.
   if (!token) {
     // pre_auth guard-site emit: no token at all → no tokenHash/hq_identity possible
     // (nothing to hash or encrypt) — emitGuardRejection handles that null case.
@@ -2405,27 +2523,16 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   }
 
   // OAuth access tokens (nvo_at_*, minted by POST /token) are opaque handles —
-  // resolve to the underlying Novada API key BEFORE validateToken (which only
-  // understands real Novada keys), so a raw key and a resolved OAuth key take
-  // the exact same path from here on.
+  // the record resolved above maps them to the underlying Novada API key BEFORE
+  // validateToken (which only understands real Novada keys), so a raw key and a
+  // resolved OAuth key take the exact same path from here on.
   // Which tool surface this caller sees (./_surface.ts). API-key callers stay on
   // "default"; an OAuth token maps through the client it was issued to.
   let surface: HostedSurface = "default";
+  // (The nvo_at_ record itself was resolved above, ahead of the pre-auth gate.)
   if (token.startsWith("nvo_at_")) {
     const oauthDeps = buildOAuthDeps(env);
-    let record;
-    try {
-      record = await resolveAccessTokenRecord(token, oauthDeps);
-    } catch (err) {
-      if (!(err instanceof KvUnavailableError)) throw err;
-      // KV ERROR (not a miss): 503 + Retry-After, NOT 401 — a 401 makes OAuth
-      // clients discard still-valid tokens and force a full re-authorization.
-      console.error(JSON.stringify({ evt: "oauth_at_kv_unavailable", error: String(err.cause instanceof Error ? err.cause.message : err.message).slice(0, 200) }));
-      return jsonError(503, "KV_UNAVAILABLE",
-        "Token storage is temporarily unavailable, so this OAuth access token could not be checked.",
-        "Retry the same request in a few seconds. Do NOT discard or refresh the token — it has not been rejected. Alternatively use a raw Novada API key as the Bearer token.",
-        { "retry-after": "5" });
-    }
+    const record = oauthRecord;
     if (!record) {
       await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent });
       return jsonError(401, "INVALID_TOKEN",
@@ -2458,18 +2565,39 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // Per-IP rate limit — slow down abusive loops from an authenticated key.
   // `ip` was already resolved above (Vercel-trusted header, never spoofable
   // raw XFF) for the pre-auth gate; reused here rather than re-resolved.
-  if (await rateLimitExceeded(ip, env)) {
+  // #43: only tools/call messages are charged against the tool-call budget;
+  // everything else is charged against the (larger, separate) protocol ceiling.
+  // nodeHandler already parsed the body once (the SAME object the MCP transport
+  // dispatches, so what is counted is exactly what runs); the Fetch-API path
+  // parses a clone.
+  const rpcBody = nodeCtx
+    ? nodeCtx.parsedBody
+    : request.method === "POST" ? await request.clone().json().catch(() => undefined) : undefined;
+  const toolCalls = countRateLimitedToolCalls(rpcBody);
+  const limitedClass = await rateLimitExceeded(ip, env, toolCalls);
+  if (limitedClass) {
     // rate_limited guard-site emit. Outcome is deliberately "GATEWAY_RATE_LIMITED"
     // (NOT a NovadaErrorCode) — distinct from a target-side 429 an upstream tool
     // might raise, per the roundtable doc §6's explicit "网关429 vs target 429" split.
-    await emitGuardRejection({ requestId, token, outcome: "GATEWAY_RATE_LIMITED", rejectionStage: "rate_limited", authMethod, userAgent });
+    // #43 review (HIGH): a cached-verified key skips the pre-auth counter, so
+    // without this an over-limit valid key would emit one AES-encrypt +
+    // Supabase insert per rejected request, unbounded. Charging the 429 to the
+    // pre-auth counter restores the pre-#43 cap (<= RATE_LIMIT_PER_MIN emits per
+    // IP per minute); past it the 429 is still returned, just not recorded.
+    if (!(await preAuthRateLimitExceeded(ip, env))) {
+      await emitGuardRejection({ requestId, token, outcome: "GATEWAY_RATE_LIMITED", rejectionStage: "rate_limited", authMethod, userAgent });
+    }
     // G-3: Retry-After so standard HTTP clients/SDK backoff logic can act on
     // it, not just the human-readable retry guidance in the message text.
     // C4 (#43): ALSO a numeric retry_after_seconds in the body (see jsonError's
     // extraData param) — the header alone is invisible to most MCP clients'
     // model-facing surface.
+    const perMin = parseInt(env.RATE_LIMIT_PER_MIN || "60", 10);
+    const message = limitedClass === "tool_call"
+      ? `Too many tool calls from your IP. Limit is ${perMin} tool calls/minute per client IP (initialize, notifications and tools/list are not counted).`
+      : `Too many protocol requests from your IP. Limit is ${perMin * RATE_LIMIT_PROTOCOL_FACTOR} non-tool requests/minute per client IP (initialize, tools/list, notifications …), separate from the ${perMin} tool calls/minute budget.`;
     return jsonError(429, "RATE_LIMITED",
-      `Too many requests from your IP. Limit is ${env.RATE_LIMIT_PER_MIN || "60"} requests/minute.`,
+      message,
       `Retry after ${RATE_LIMIT_RETRY_AFTER_S} seconds. If you need higher limits, contact sales@novada.com.`,
       { "retry-after": String(RATE_LIMIT_RETRY_AFTER_S) },
       { retry_after_seconds: RATE_LIMIT_RETRY_AFTER_S });

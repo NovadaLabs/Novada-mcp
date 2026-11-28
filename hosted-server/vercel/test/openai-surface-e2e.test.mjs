@@ -178,6 +178,8 @@ test("per-client tool surface through the built server", { skip: !existsSync(DIS
         protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "openai-mcp", version: "1.0.0" },
       });
       assert.match(init.instructions ?? "", /novada_search/);
+      // #43 mirror: the reviewed ChatGPT instructions get no rate-limit text appended.
+      assert.doesNotMatch(init.instructions ?? "", /Rate limit:/);
       assert.deepEqual(Object.keys(init.capabilities).sort(), ["tools"]);
     });
 
@@ -203,11 +205,13 @@ test("per-client tool surface through the built server", { skip: !existsSync(DIS
       });
     }
 
-    await t.test("Claude-registered client: unchanged 29-tool surface, scrapers still read-only, no instructions", async () => {
+    await t.test("Claude-registered client: unchanged 29-tool surface, scrapers still read-only, instructions = rate-limit notice only (#43)", async () => {
       const init = await mcp(base, claudeToken, "initialize", {
         protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude", version: "1.0.0" },
       });
-      assert.equal(init.instructions, undefined);
+      // #43: the only instructions on the default surface are the rate-limit notice.
+      assert.match(init.instructions ?? "", /^Rate limit: \d+ tool calls per minute per client IP/);
+      assert.doesNotMatch(init.instructions ?? "", /novada_/, "no tool routing text on the default surface");
       assert.ok(init.capabilities.prompts && init.capabilities.resources);
       const { tools } = await mcp(base, claudeToken, "tools/list");
       assert.equal(tools.length, 29);
