@@ -194,6 +194,7 @@ export const _TOOL_DEFINITIONS: Array<{ name: string; description: string; input
   {
     name: "novada_extract",
     description: `Extract content from any URL. Uses a plain fetch first and switches to JS rendering or a full browser only when the page needs it. Batch mode: pass url as an array for up to 10 pages in parallel.
+**Batch mode does not auto-escalate:** with 2+ URLs and render="auto" (default), each page is fetched once at its starting tier — a plain fetch, or the tier the site is registered/remembered to need (render when that is browser and no browser is configured) — and never switches tiers or tries the archive.org fallback on its own. A page that needed another tier, or came back near-empty, is flagged \`escalation_skipped:true\` with the exact follow-up call, which keeps the caller's other parameters (e.g. novada_extract on that single URL, or with render="render"/"browser"). Pass render="render"/"browser" to fetch every URL in the batch that way.
 
 **Format selection:**
 - \`format="markdown"\` (default): full-page content for reading/analysis.
@@ -203,7 +204,7 @@ export const _TOOL_DEFINITIONS: Array<{ name: string; description: string; input
 
 **Use for:** reading pages, batch-extracting search results, structured fields (price, author, date) — including JavaScript-heavy pages.
 **Not for:** multi-page crawl (novada_crawl){{sibling:novada_map}}, URL discovery (novada_map){{/sibling}}{{sibling:novada_scrape}}, structured platform data like Amazon/LinkedIn (novada_scrape){{/sibling}}.
-**Key rule:** leave render="auto" (default) — it uses a plain fetch when that is enough and escalates to JS rendering only when the page needs it; set render="render" only for known JS-heavy SPAs.
+**Key rule:** leave render="auto" (default) — on a single URL it uses a plain fetch when that is enough and escalates to JS rendering only when the page needs it; set render="render" only for known JS-heavy SPAs.
 **Geo-routing:** \`country="de"\` (ISO 2-letter) routes render fetches through that country's exit IP — for localized pricing or geo-restricted content.{{local}}
 **Auto-saved:** every extraction is written to \`~/Downloads/novada-mcp/YYYY-MM-DD/\` (path shown in the response).
 **Project grouping:** \`project="my-project"\` groups outputs under a subfolder.{{/local}}`,
