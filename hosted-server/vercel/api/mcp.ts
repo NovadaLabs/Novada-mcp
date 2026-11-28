@@ -1008,51 +1008,94 @@ function countRateLimitedToolCalls(body: unknown): number {
   return n;
 }
 
-/** The two post-auth buckets, as rows: tool calls (THE budget) and protocol. */
+/** Number of JSON-RPC messages a parsed body carries: a batch counts each
+ *  element; anything else (single message, GET, unparseable body) is 1. */
+function countJsonRpcMessages(body: unknown): number {
+  return Array.isArray(body) ? body.length : 1;
+}
+
+/** What one request is charged, per bucket. Every JSON-RPC message is charged
+ *  exactly once: its tool calls to the tool-call budget, every other message
+ *  to the protocol ceiling (#43 round 2, F3 — protocol effects such as
+ *  initialize telemetry rows and response size scale per message, not per HTTP
+ *  request). A request with no tool calls costs at least 1 protocol unit
+ *  (GET, empty batch, unparseable body). */
+interface RateLimitCharge {
+  toolCalls: number;
+  messages: number;
+}
+
+/** The two post-auth buckets, as rows: tool calls (THE budget) and protocol.
+ *  `units` = how many of a request's messages this row charges. Order matters
+ *  only for which class a 429 names when both are over: tool_call first. */
 const RATE_LIMIT_CLASSES = {
-  tool_call: { prefix: "rl", factor: 1 },
-  protocol: { prefix: "rlp", factor: RATE_LIMIT_PROTOCOL_FACTOR },
+  tool_call: { prefix: "rl", factor: 1, units: (c: RateLimitCharge) => c.toolCalls },
+  protocol: {
+    prefix: "rlp",
+    factor: RATE_LIMIT_PROTOCOL_FACTOR,
+    units: (c: RateLimitCharge) => Math.max(c.messages - c.toolCalls, c.toolCalls > 0 ? 0 : 1),
+  },
 } as const;
 type RateLimitClass = keyof typeof RATE_LIMIT_CLASSES;
+const RATE_LIMIT_CLASS_ORDER: readonly RateLimitClass[] = ["tool_call", "protocol"];
+
+/** Best-effort refund of a rejected charge. Never throws: a failed refund
+ *  leaves the counter high (stricter for the rest of the minute), and the
+ *  request stays rejected either way. */
+async function refundRateLimitCharge(key: string, cost: number): Promise<void> {
+  try {
+    await kv.decrby(key, cost);
+  } catch (err) {
+    console.error(JSON.stringify({ evt: "rate_limit_refund_failed", error: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) }));
+  }
+}
 
 /**
- * Per-IP post-auth rate limit. Returns the class whose ceiling was exceeded
- * (→ 429), or null. Keyed by class + IP + current minute bucket; TTL 2 min for
- * KV GC headroom.
- *   - toolCalls > 0 → charged `toolCalls` against the tool-call budget
- *     (`rl:`, RATE_LIMIT_PER_MIN, default 60). A batch is charged per message.
- *   - toolCalls = 0 → charged 1 against the protocol ceiling (`rlp:`,
- *     RATE_LIMIT_PER_MIN × RATE_LIMIT_PROTOCOL_FACTOR). Never touches `rl:`.
+ * Per-IP post-auth rate limit. Returns the class whose ceiling the request
+ * would exceed (→ 429), or null (admitted). Keyed by class + IP + current
+ * minute bucket; TTL 2 min for KV GC headroom.
+ *   - tool calls → `rl:`  ceiling RATE_LIMIT_PER_MIN (default 60)
+ *   - every other JSON-RPC message → `rlp:` ceiling RATE_LIMIT_PER_MIN × RATE_LIMIT_PROTOCOL_FACTOR
+ * Each bucket is charged with ONE atomic INCRBY of the request's whole cost
+ * (a batch of N costs N, capped at ceiling+1 since anything bigger can never
+ * pass). A request is admitted only if every bucket it touches stays within its
+ * ceiling; otherwise every charge it made is refunded (DECRBY), so a rejected
+ * batch does not burn the IP's minute and concurrent batches do not starve each
+ * other through each other's rejected charges. Admitted charges can never sum
+ * past a ceiling: each admission saw (admitted + not-yet-refunded) ≤ ceiling.
  * No separate burst allowance: the calendar-minute window already lets the
- * whole budget be spent at once (a burst of N ≤ limit parallel calls passes).
+ * whole budget be spent at once.
  * Runs AFTER auth (validateToken) — see preAuthRateLimitExceeded above for
  * the cheap gate that runs BEFORE auth to bound unmetered pre-auth cost.
  */
-async function rateLimitExceeded(ip: string, env: Env, toolCalls: number): Promise<RateLimitClass | null> {
+async function rateLimitExceeded(ip: string, env: Env, charge: RateLimitCharge): Promise<RateLimitClass | null> {
   if (!ip || ip === "unknown") return null;
   const limit = parseInt(env.RATE_LIMIT_PER_MIN || "60", 10);
-  const cls = toolCalls > 0 ? "tool_call" : "protocol";
-  const { prefix, factor } = RATE_LIMIT_CLASSES[cls];
-  const ceiling = limit * factor;
-  // A batch bigger than the ceiling can never pass — stop incrementing there so
-  // a huge batch costs at most ceiling+1 KV ops.
-  const cost = cls === "tool_call" ? Math.min(toolCalls, ceiling + 1) : 1;
   const bucket = Math.floor(Date.now() / 60_000);
-  const key = `${prefix}:${ip}:${bucket}`;
-  // Fail-open (kvFailOpen, see its doc comment): a KV outage must never turn
-  // into every caller being falsely rate-limited (or worse, crashing — see C1).
-  const exceeded = await kvFailOpen("rate_limit_kv_failed", false, async () => {
-    // Atomic increment — read-modify-write would let concurrent requests in the
-    // same minute bucket each read a stale count and all slip past the limit.
-    let count = 0;
-    for (let i = 0; i < cost; i++) {
-      count = await kv.incr(key);
-      // Set the bucket TTL once, on the first hit (count === 1 means we just created it).
-      if (count === 1) await kv.expire(key, 120);
+  const charged: Array<{ key: string; cost: number }> = [];
+  for (const cls of RATE_LIMIT_CLASS_ORDER) {
+    const row = RATE_LIMIT_CLASSES[cls];
+    const units = row.units(charge);
+    if (units <= 0) continue;
+    const ceiling = limit * row.factor;
+    const cost = Math.min(units, ceiling + 1);
+    const key = `${row.prefix}:${ip}:${bucket}`;
+    // Fail-open (kvFailOpen, see its doc comment): a KV outage must never turn
+    // into every caller being falsely rate-limited (or worse, crashing — see C1).
+    const count = await kvFailOpen("rate_limit_kv_failed", 0, async () => {
+      const c = await kv.incrby(key, cost);
+      // Set the bucket TTL when this charge created the key (count === cost).
+      if (c === cost) await kv.expire(key, 120);
+      return c;
+    });
+    if (count === 0) continue; // KV failed open — this bucket charged nothing
+    charged.push({ key, cost });
+    if (count > ceiling) {
+      for (const c of charged) await refundRateLimitCharge(c.key, c.cost);
+      return cls;
     }
-    return count > ceiling;
-  });
-  return exceeded ? cls : null;
+  }
+  return null;
 }
 
 /**
@@ -1081,8 +1124,9 @@ function rateLimitInstructions(env: Env): string {
   const limit = parseInt(env.RATE_LIMIT_PER_MIN || "60", 10);
   return [
     `Rate limit: ${limit} tool calls per minute per client IP (all keys and sessions behind one IP share it; the window resets each calendar minute).`,
-    `Only tools/call requests count — initialize, notifications, tools/list, prompts and resources do not. A JSON-RPC batch counts each tool call in it.`,
-    `Parallel calls are fine up to that budget. Over it, the call fails with HTTP 429 and error code RATE_LIMITED; wait error.data.retry_after_seconds before retrying.`,
+    `Only tools/call messages count against it; a JSON-RPC batch counts each tool call in it. Other MCP messages (initialize, notifications, tools/list, prompts, resources) have a separate allowance of ${limit * RATE_LIMIT_PROTOCOL_FACTOR} per minute.`,
+    `Exception: until your API key has been verified by a first successful request, and whenever key verification is temporarily unavailable, every request from your IP counts toward ${limit} per minute.`,
+    `Parallel calls are fine within the budget. Over it, the call fails with HTTP 429 and error code RATE_LIMITED; wait error.data.retry_after_seconds before retrying.`,
   ].join(" ");
 }
 
@@ -2566,15 +2610,17 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // `ip` was already resolved above (Vercel-trusted header, never spoofable
   // raw XFF) for the pre-auth gate; reused here rather than re-resolved.
   // #43: only tools/call messages are charged against the tool-call budget;
-  // everything else is charged against the (larger, separate) protocol ceiling.
+  // every other message against the (larger, separate) protocol ceiling.
   // nodeHandler already parsed the body once (the SAME object the MCP transport
   // dispatches, so what is counted is exactly what runs); the Fetch-API path
   // parses a clone.
   const rpcBody = nodeCtx
     ? nodeCtx.parsedBody
     : request.method === "POST" ? await request.clone().json().catch(() => undefined) : undefined;
-  const toolCalls = countRateLimitedToolCalls(rpcBody);
-  const limitedClass = await rateLimitExceeded(ip, env, toolCalls);
+  const limitedClass = await rateLimitExceeded(ip, env, {
+    toolCalls: countRateLimitedToolCalls(rpcBody),
+    messages: countJsonRpcMessages(rpcBody),
+  });
   if (limitedClass) {
     // rate_limited guard-site emit. Outcome is deliberately "GATEWAY_RATE_LIMITED"
     // (NOT a NovadaErrorCode) — distinct from a target-side 429 an upstream tool
@@ -2595,12 +2641,29 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     const perMin = parseInt(env.RATE_LIMIT_PER_MIN || "60", 10);
     const message = limitedClass === "tool_call"
       ? `Too many tool calls from your IP. Limit is ${perMin} tool calls/minute per client IP (initialize, notifications and tools/list are not counted).`
-      : `Too many protocol requests from your IP. Limit is ${perMin * RATE_LIMIT_PROTOCOL_FACTOR} non-tool requests/minute per client IP (initialize, tools/list, notifications …), separate from the ${perMin} tool calls/minute budget.`;
+      : `Too many protocol messages from your IP. Limit is ${perMin * RATE_LIMIT_PROTOCOL_FACTOR} non-tool JSON-RPC messages/minute per client IP (initialize, tools/list, notifications …; a batch counts each), separate from the ${perMin} tool calls/minute budget.`;
     return jsonError(429, "RATE_LIMITED",
       message,
       `Retry after ${RATE_LIMIT_RETRY_AFTER_S} seconds. If you need higher limits, contact sales@novada.com.`,
       { "retry-after": String(RATE_LIMIT_RETRY_AFTER_S) },
       { retry_after_seconds: RATE_LIMIT_RETRY_AFTER_S });
+  }
+
+  // #43 round 2 (F5): no standalone GET SSE stream. This endpoint is stateless
+  // (a fresh Server per request, closed in `finally` below) and never sends a
+  // server-initiated message — onProgress/elicitConfirm are undefined at
+  // dispatch, there is no logging/list-changed notification — so a GET stream
+  // could never carry anything; it only held a Server instance open until the
+  // client or nginx (310 s) hung up. The Streamable HTTP spec lets a server
+  // that offers no such stream answer 405; MCP SDK clients treat 405 on GET as
+  // "no stream offered" and carry on with POST. Checked after auth (an
+  // unauthenticated GET still gets the 401 that starts OAuth discovery) and
+  // after the limiter (it was charged 1 protocol unit).
+  if (request.method === "GET") {
+    return jsonError(405, "METHOD_NOT_ALLOWED",
+      "This endpoint does not offer a server-initiated SSE stream (GET). Send JSON-RPC requests with POST /mcp.",
+      "Use POST /mcp for every request; do not retry the GET.",
+      { allow: "POST, OPTIONS" });
   }
 
   // Upstream Novada API key — the customer's own key, and ONLY their own key

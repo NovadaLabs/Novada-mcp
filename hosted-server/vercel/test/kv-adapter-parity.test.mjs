@@ -130,6 +130,11 @@ test("getdel / incr / expire / nx semantics on real redis", async (t) => {
   assert.strictEqual(await kv.incr("cnt:1"), 2);
   assert.strictEqual(await kv.expire("cnt:1", 120), 1);
   assert.strictEqual(await kv.expire("cnt:none", 120), 0);
+  // #43 round 2: atomic batch charge + refund
+  assert.strictEqual(await kv.incrby("cnt:2", 3), 3);
+  assert.strictEqual(await kv.incrby("cnt:2", 2), 5);
+  assert.strictEqual(await kv.decrby("cnt:2", 2), 3);
+  assert.strictEqual(await kv.incr("cnt:2"), 4, "incr and incrby share one counter");
   assert.strictEqual(await kv.set("nx:1", Date.now(), { nx: true, ex: 60 }), "OK");
   assert.strictEqual(await kv.set("nx:1", Date.now(), { nx: true, ex: 60 }), null, "nx loses → null (maybeGetFirstRunNoticeHosted relies on it)");
   delete process.env.REDIS_URL;

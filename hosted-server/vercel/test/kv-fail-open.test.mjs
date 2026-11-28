@@ -38,6 +38,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -73,14 +74,21 @@ function extractPreAuthRateLimitExceeded(kv, kvFailOpen) {
 }
 
 function extractRateLimitExceeded(kv, kvFailOpen) {
-  const SIG = "async function rateLimitExceeded(ip: string, env: Env, toolCalls: number): Promise<RateLimitClass | null> {";
-  const code = sliceUpTo(SIG, "\n}\n", "rateLimitExceeded")
-    .replace(SIG, "return async (ip, env, toolCalls) => {");
-  // #43: the function reads its class table — extract the REAL constants too
-  // (stripping only the TS-only `as const`).
-  const factor = sliceUpTo("const RATE_LIMIT_PROTOCOL_FACTOR = ", ";", "RATE_LIMIT_PROTOCOL_FACTOR");
-  const classes = sliceUpTo("const RATE_LIMIT_CLASSES = {", "} as const;", "RATE_LIMIT_CLASSES");
-  return new Function("kv", "kvFailOpen", `${factor};\n${classes}};\n${code}\n};`)(kv, kvFailOpen);
+  // #43: the limiter reads a class table and a refund helper — extract the REAL
+  // declarations and let the TypeScript compiler strip the types (no hand
+  // regexes over TS syntax).
+  const SIG = "async function rateLimitExceeded(ip: string, env: Env, charge: RateLimitCharge): Promise<RateLimitClass | null> {";
+  const src = [
+    sliceUpTo("const RATE_LIMIT_PROTOCOL_FACTOR = ", ";\n", "RATE_LIMIT_PROTOCOL_FACTOR") + ";",
+    sliceUpTo("interface RateLimitCharge {", "\n}\n", "RateLimitCharge") + "\n}",
+    sliceUpTo("const RATE_LIMIT_CLASSES = {", "} as const;", "RATE_LIMIT_CLASSES") + "} as const;",
+    "type RateLimitClass = keyof typeof RATE_LIMIT_CLASSES;",
+    sliceUpTo("const RATE_LIMIT_CLASS_ORDER", ";\n", "RATE_LIMIT_CLASS_ORDER") + ";",
+    sliceUpTo("async function refundRateLimitCharge(", "\n}\n", "refundRateLimitCharge") + "\n}",
+    sliceUpTo(SIG, "\n}\n", "rateLimitExceeded") + "\n}",
+  ].join("\n");
+  const js = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function("kv", "kvFailOpen", `${js}\nreturn rateLimitExceeded;`)(kv, kvFailOpen);
 }
 
 const kvFailOpen = extractKvFailOpen();
@@ -88,7 +96,7 @@ const kvFailOpen = extractKvFailOpen();
 /** A kv mock every one of whose methods unconditionally throws. */
 function makeThrowingKv() {
   const boom = () => { throw new Error("simulated KV outage: fetch failed"); };
-  return { incr: boom, expire: boom, decr: boom, get: boom, set: boom };
+  return { incr: boom, incrby: boom, decrby: boom, expire: boom, decr: boom, get: boom, set: boom };
 }
 
 /** A healthy in-memory kv mock (same shape as g3-g5-n4's mock). */
@@ -101,6 +109,19 @@ function makeHealthyKv() {
       return next;
     },
     async expire() { /* TTL irrelevant within one synchronous test run */ },
+    async incrby(key, by) {
+      await Promise.resolve(); // yield, so concurrent callers interleave like real KV round-trips
+      const next = (store.get(key) ?? 0) + by;
+      store.set(key, next);
+      return next;
+    },
+    async decrby(key, by) {
+      const next = (store.get(key) ?? 0) - by;
+      store.set(key, next);
+      return next;
+    },
+    peek(key) { return store.get(key); },
+    keys() { return [...store.keys()]; },
     async decr(key) {
       const next = (store.get(key) ?? 0) - 1;
       store.set(key, next);
@@ -136,10 +157,14 @@ test("MIRROR: preAuthRateLimitExceeded: KV HEALTHY -> still counts and gates at 
 
 // ─── rateLimitExceeded ────────────────────────────────────────────────────────
 
-test("rateLimitExceeded: KV THROWING on incr -> fails open (returns null, never throws) for both classes", async () => {
+const T = (n) => ({ toolCalls: n, messages: n });       // n tool calls, nothing else
+const P = (n) => ({ toolCalls: 0, messages: n });       // n protocol messages
+const bucketOf = (kv, prefix) => kv.peek(kv.keys().find((k) => k.startsWith(`${prefix}:`)));
+
+test("rateLimitExceeded: KV THROWING -> fails open (returns null, never throws) for both classes", async () => {
   const fn = extractRateLimitExceeded(makeThrowingKv(), kvFailOpen);
-  for (const toolCalls of [1, 0]) {
-    const result = await withSilencedConsoleError(() => fn("203.0.113.3", { RATE_LIMIT_PER_MIN: "60" }, toolCalls));
+  for (const charge of [T(1), P(1), { toolCalls: 2, messages: 5 }]) {
+    const result = await withSilencedConsoleError(() => fn("203.0.113.3", { RATE_LIMIT_PER_MIN: "60" }, charge));
     assert.equal(result, null, "a KV outage must never falsely rate-limit a legitimate caller");
   }
 });
@@ -149,7 +174,7 @@ test("MIRROR: rateLimitExceeded: KV HEALTHY -> still counts tool calls and gates
   const fn = extractRateLimitExceeded(kv, kvFailOpen);
   const env = { RATE_LIMIT_PER_MIN: "2" };
   const results = [];
-  for (let i = 0; i < 3; i++) results.push(await fn("203.0.113.4", env, 1));
+  for (let i = 0; i < 3; i++) results.push(await fn("203.0.113.4", env, T(1)));
   assert.deepEqual(results, [null, null, "tool_call"]);
 });
 
@@ -158,20 +183,73 @@ test("#43 rateLimitExceeded: protocol requests never spend the tool-call budget,
   const fn = extractRateLimitExceeded(kv, kvFailOpen);
   const env = { RATE_LIMIT_PER_MIN: "2" };
   const proto = [];
-  for (let i = 0; i < 9; i++) proto.push(await fn("203.0.113.5", env, 0));
+  for (let i = 0; i < 9; i++) proto.push(await fn("203.0.113.5", env, P(1)));
   assert.deepEqual(proto, [...Array(8).fill(null), "protocol"], "protocol ceiling = 2 x 4 = 8");
-  assert.equal(await fn("203.0.113.5", env, 1), null, "tool-call budget untouched by 9 protocol requests");
-  assert.equal(await fn("203.0.113.5", env, 1), null);
-  assert.equal(await fn("203.0.113.5", env, 1), "tool_call", "the tool-call budget still ends at 2");
+  assert.equal(await fn("203.0.113.5", env, T(1)), null, "tool-call budget untouched by 9 protocol requests");
+  assert.equal(await fn("203.0.113.5", env, T(1)), null);
+  assert.equal(await fn("203.0.113.5", env, T(1)), "tool_call", "the tool-call budget still ends at 2");
 });
 
-test("#43 rateLimitExceeded: a batch is charged per tool call", async () => {
+test("#43 rateLimitExceeded: a tool-call batch is charged per call, in ONE atomic increment, refunded when rejected", async () => {
   const kv = makeHealthyKv();
   const fn = extractRateLimitExceeded(kv, kvFailOpen);
   const env = { RATE_LIMIT_PER_MIN: "3" };
-  assert.equal(await fn("203.0.113.6", env, 4), "tool_call", "a batch of 4 exceeds a budget of 3");
-  assert.equal(await fn("203.0.113.7", env, 2), null);
-  assert.equal(await fn("203.0.113.7", env, 2), "tool_call", "2 + 2 > 3");
+  assert.equal(await fn("203.0.113.6", env, T(4)), "tool_call", "a batch of 4 exceeds a budget of 3");
+  assert.equal(bucketOf(kv, "rl"), 0, "F4: the rejected batch was refunded");
+  assert.equal(await fn("203.0.113.6", env, T(2)), null);
+  assert.equal(await fn("203.0.113.6", env, T(2)), "tool_call", "2 + 2 > 3");
+  assert.equal(await fn("203.0.113.6", env, T(1)), null, "the rejected 2 did not burn the last unit");
+  assert.equal(bucketOf(kv, "rl"), 3);
+});
+
+test("#43 F3 rateLimitExceeded: protocol messages are charged per message (batch of N = N), capped at ceiling+1", async () => {
+  const kv = makeHealthyKv();
+  const fn = extractRateLimitExceeded(kv, kvFailOpen);
+  const env = { RATE_LIMIT_PER_MIN: "2" }; // protocol ceiling 8
+  assert.equal(await fn("203.0.113.7", env, P(9)), "protocol", "a batch of 9 notifications exceeds 8");
+  assert.equal(bucketOf(kv, "rlp"), 0, "refunded");
+  assert.equal(await fn("203.0.113.7", env, P(8)), null, "exactly the ceiling passes");
+  assert.equal(await fn("203.0.113.7", env, P(1)), "protocol");
+  const kv2 = makeHealthyKv();
+  const fn2 = extractRateLimitExceeded(kv2, kvFailOpen);
+  let maxSeen = 0;
+  const realIncrby = kv2.incrby;
+  kv2.incrby = async (k, by) => { maxSeen = Math.max(maxSeen, by); return realIncrby(k, by); };
+  await fn2("203.0.113.8", env, P(100000));
+  assert.equal(maxSeen, 9, "a huge batch is charged at most ceiling+1 in one increment");
+});
+
+test("#43 F3 rateLimitExceeded: a mixed batch charges tool calls AND its other messages; any rejection refunds both", async () => {
+  const kv = makeHealthyKv();
+  const fn = extractRateLimitExceeded(kv, kvFailOpen);
+  const env = { RATE_LIMIT_PER_MIN: "2" }; // tool 2, protocol 8
+  assert.equal(await fn("203.0.113.9", env, { toolCalls: 1, messages: 10 }), "protocol", "1 tool call + 9 protocol messages: protocol over");
+  assert.equal(bucketOf(kv, "rl"), 0, "the tool-call charge was refunded too");
+  assert.equal(bucketOf(kv, "rlp"), 0);
+  assert.equal(await fn("203.0.113.9", env, { toolCalls: 1, messages: 3 }), null);
+  assert.equal(bucketOf(kv, "rl"), 1);
+  assert.equal(bucketOf(kv, "rlp"), 2);
+});
+
+test("#43 F4 rateLimitExceeded: concurrent batches never admit more than the budget and leave no residue", async () => {
+  const kv = makeHealthyKv();
+  const fn = extractRateLimitExceeded(kv, kvFailOpen);
+  const env = { RATE_LIMIT_PER_MIN: "5" };
+  const sizes = [3, 3, 3, 2, 1, 1];
+  const res = await Promise.all(sizes.map((n) => fn("203.0.113.10", env, T(n))));
+  const admitted = res.reduce((sum, r, i) => sum + (r === null ? sizes[i] : 0), 0);
+  assert.ok(admitted <= 5, `admitted ${admitted} > budget`);
+  assert.equal(bucketOf(kv, "rl"), admitted, "counter == admitted (every rejected charge refunded)");
+});
+
+test("#43 rateLimitExceeded: a failing REFUND never turns a rejection into an admission", async () => {
+  const kv = makeHealthyKv();
+  kv.decrby = async () => { throw new Error("simulated KV outage on refund"); };
+  const fn = extractRateLimitExceeded(kv, kvFailOpen);
+  const env = { RATE_LIMIT_PER_MIN: "1" };
+  assert.equal(await fn("203.0.113.11", env, T(1)), null);
+  const second = await withSilencedConsoleError(() => fn("203.0.113.11", env, T(1)));
+  assert.equal(second, "tool_call", "rejected even though the refund failed");
 });
 
 // decrementQuota's C1 fix-verification tests (KV-throwing fail-open + healthy
@@ -184,7 +262,7 @@ test("#43 rateLimitExceeded: a batch is charged per tool call", async () => {
 test("STATIC: preAuthRateLimitExceeded/rateLimitExceeded each call kvFailOpen(", () => {
   for (const sig of [
     "async function preAuthRateLimitExceeded(ip: string, env: Env): Promise<boolean> {",
-    "async function rateLimitExceeded(ip: string, env: Env, toolCalls: number): Promise<RateLimitClass | null> {",
+    "async function rateLimitExceeded(ip: string, env: Env, charge: RateLimitCharge): Promise<RateLimitClass | null> {",
   ]) {
     const body = sliceUpTo(sig, "\n}\n", sig);
     assert.match(body, /kvFailOpen\(/, `${sig} must route its KV call(s) through kvFailOpen(...)`);
@@ -194,14 +272,14 @@ test("STATIC: preAuthRateLimitExceeded/rateLimitExceeded each call kvFailOpen(",
 test("STATIC: no bare (unwrapped) kv.incr call remains in either of the two fixed functions", () => {
   for (const sig of [
     "async function preAuthRateLimitExceeded(ip: string, env: Env): Promise<boolean> {",
-    "async function rateLimitExceeded(ip: string, env: Env, toolCalls: number): Promise<RateLimitClass | null> {",
+    "async function rateLimitExceeded(ip: string, env: Env, charge: RateLimitCharge): Promise<RateLimitClass | null> {",
   ]) {
     const body = sliceUpTo(sig, "\n}\n", sig);
     // The real kv.incr call must be INSIDE the kvFailOpen(...) callback, i.e.
     // textually after the kvFailOpen( call opens — a crude but effective proxy:
     // every kv.incr occurrence must appear after the first "kvFailOpen(" in the body.
     const failOpenIdx = body.indexOf("kvFailOpen(");
-    const incrIdx = body.indexOf("kv.incr(");
+    const incrIdx = body.search(/kv\.incr(by)?\(/);
     assert.ok(failOpenIdx !== -1 && incrIdx > failOpenIdx, `${sig}: kv.incr must appear inside the kvFailOpen(...) callback`);
   }
 });

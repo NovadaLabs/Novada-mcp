@@ -34,11 +34,13 @@ import { tryStartRedis } from "./support/redis-fixture.mjs";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
 const DIST_SERVER = join(ROOT, "dist", "server.mjs");
-const STUB_UPSTREAM = pathToFileURL(join(__dirname, "support", "stub-upstream.mjs")).href;
+// Accepts every key except ones containing "REJECT" (explicit invalid-key answer → cached valid:false).
+const STUB_UPSTREAM = pathToFileURL(join(__dirname, "support", "stub-upstream-rejecting.mjs")).href;
 
 const LIMIT = 5;
 const PROTOCOL_FACTOR = 4; // must match RATE_LIMIT_PROTOCOL_FACTOR in api/mcp.ts
 const KEY = "i43RateLimitTestKey0123456789"; // format-valid; the probe is stubbed
+const BAD_KEY = "i43REJECTedKey0123456789abcdef"; // format-valid; the stub answers "invalid key"
 const UNKNOWN_TOOL = "novada_i43_unknown_tool"; // a tools/call that never reaches the network
 const WINDOW_GUARD_MS = 20_000;
 
@@ -231,6 +233,73 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
       assert.equal(call.status, 200, "...and its tool-call budget is intact");
     });
 
+    await t.test("F1: a key with a cached REJECTION is still charged pre-auth — at most LIMIT 401s per IP, then 429", async () => {
+      await freshWindow();
+      // Warm the rejection into the verdict cache from another IP.
+      const warm = await post(base, "198.51.100.20", rpc("tools/list"), BAD_KEY);
+      assert.equal(warm.status, 401);
+      assert.match((await warm.json()).error.message, /rejected by the Novada account API/, "stub must produce an explicit (cached) rejection");
+      const ip = "198.51.100.21";
+      const statuses = [];
+      for (let i = 0; i < LIMIT * 3; i++) {
+        const r = await post(base, ip, rpc("tools/list"), BAD_KEY);
+        statuses.push(r.status);
+        await r.text();
+      }
+      assert.deepEqual(statuses, [...Array(LIMIT).fill(401), ...Array(LIMIT * 2).fill(429)],
+        "a cached valid:false verdict must not grant the pre-auth bypass (each 401 emits telemetry)");
+    });
+
+    await t.test("F3: protocol messages are charged per JSON-RPC message — a batch of N notifications/tools/list costs N", async () => {
+      await freshWindow();
+      const ip = "198.51.100.22";
+      const ceiling = LIMIT * PROTOCOL_FACTOR;
+      const over = await post(base, ip, Array.from({ length: ceiling + 1 }, () => ({ jsonrpc: "2.0", method: "notifications/initialized" })));
+      assert.equal(over.status, 429, `a batch of ${ceiling + 1} notifications must exceed the ${ceiling}/min protocol ceiling`);
+      const body = await over.json();
+      assert.match(body.error.message, /protocol messages/);
+      assert.equal(typeof body.error.data.retry_after_seconds, "number");
+      // F4 mirror: the rejected batch was refunded — the full protocol ceiling is still there
+      const fit = await post(base, ip, Array.from({ length: ceiling }, () => rpc("tools/list")));
+      assert.equal(fit.status, 200, "a batch of exactly the ceiling passes after the rejected one was refunded");
+      await fit.text();
+      const next = await post(base, ip, rpc("tools/list"));
+      assert.equal(next.status, 429, "...and it spent the whole ceiling");
+      await next.text();
+    });
+
+    await t.test("F4: a rejected tool-call batch is refunded (does not burn the IP's minute); concurrent batches never exceed the budget", async () => {
+      await freshWindow();
+      const ip = "198.51.100.23";
+      const big = await post(base, ip, Array.from({ length: 100 }, () => toolCall()));
+      assert.equal(big.status, 429);
+      await big.text();
+      const singles = await Promise.all(Array.from({ length: LIMIT }, () => post(base, ip, toolCall())));
+      assert.deepEqual(singles.map((r) => r.status), Array(LIMIT).fill(200), "the full budget survives a rejected batch");
+
+      await freshWindow();
+      const ip2 = "198.51.100.24";
+      const sizes = [3, 3, 3, 2];
+      const res = await Promise.all(sizes.map((n) => post(base, ip2, Array.from({ length: n }, () => toolCall()))));
+      const admitted = res.reduce((sum, r, i) => sum + (r.status === 200 ? sizes[i] : 0), 0);
+      assert.ok(admitted >= 3 && admitted <= LIMIT, `admitted tool calls must be within (3..${LIMIT}), got ${admitted} from ${res.map((r) => r.status)}`);
+      // Refunds are exact: what is left is precisely LIMIT - admitted.
+      let left = 0;
+      for (;;) { const r = await post(base, ip2, toolCall()); await r.text(); if (r.status !== 200) break; left++; }
+      assert.equal(left, LIMIT - admitted, "rejected concurrent batches left no residue on the counter");
+    });
+
+    await t.test("F5: GET (standalone SSE stream) is 405 for an authenticated caller; unauthenticated GET still 401 (OAuth discovery)", async () => {
+      await freshWindow();
+      const get = await fetch(`${base}/mcp`, { headers: { authorization: `Bearer ${KEY}`, accept: "text/event-stream", "x-real-ip": "198.51.100.25" } });
+      assert.equal(get.status, 405);
+      assert.equal(get.headers.get("allow"), "POST, OPTIONS");
+      assert.equal((await get.json()).error.data.code, "METHOD_NOT_ALLOWED");
+      const anon = await fetch(`${base}/mcp`, { headers: { accept: "text/event-stream", "x-real-ip": "198.51.100.26" } });
+      assert.equal(anon.status, 401);
+      await anon.text();
+    });
+
     await t.test("fail-safe: an unparseable POST body is charged as protocol, runs nothing, and leaves the tool budget intact", async () => {
       await freshWindow();
       const ip = "198.51.100.9";
@@ -259,6 +328,8 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
       assert.match(text, /tools\/call/, "what counts");
       assert.match(text, /initialize.*tools\/list|tools\/list.*initialize/s, "what does not count");
       assert.match(text, /retry_after_seconds/, "how to back off");
+      assert.match(text, new RegExp(`separate allowance of ${LIMIT * PROTOCOL_FACTOR} per minute`), "the protocol allowance");
+      assert.match(text, /until your API key has been verified.*every request from your IP counts/s, "F7: the cold-key / verification-down exception");
     });
   } finally {
     await server?.stop();
@@ -273,7 +344,7 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
 test("#43 STATIC: the post-auth GATEWAY_RATE_LIMITED emit is gated by the pre-auth counter", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(join(ROOT, "api", "mcp.ts"), "utf8");
-  const start = src.indexOf("const limitedClass = await rateLimitExceeded(ip, env, toolCalls);");
+  const start = src.indexOf("const limitedClass = await rateLimitExceeded(ip, env, {");
   assert.ok(start !== -1, "post-auth limiter call site must exist");
   const end = src.indexOf('return jsonError(429, "RATE_LIMITED",', start);
   const block = src.slice(start, end);
