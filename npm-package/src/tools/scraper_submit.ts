@@ -78,10 +78,11 @@ export async function novadaScraperSubmit(
     // AxiosError (UNKNOWN "Request failed with status code 400"). The helper
     // returns null for every other status/body, so every other AxiosError is
     // re-thrown exactly as before. businessCode is kept on the enriched error
-    // below so the 11007 code survives this rebuild.
+    // below so the 11007 code survives this rebuild. 0.9.53 lane S: the submit
+    // context makes any {code,msg} envelope body (e.g. 502/10000) structured too.
     const err =
       caught instanceof AxiosError && caught.response
-        ? scrapeLocalHttpBodyError(caught) ?? caught
+        ? scrapeLocalHttpBodyError(caught, undefined, { scraperName: platform, scraperId: resolvedOp }) ?? caught
         : caught;
     // Enrich 11006 errors with alias context (same pattern as novada_scrape)
     if (err instanceof NovadaError && err.code === NovadaErrorCode.PRODUCT_UNAVAILABLE) {
