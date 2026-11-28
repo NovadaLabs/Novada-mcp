@@ -1524,12 +1524,11 @@ function isEmptyOrPlaceholderCell(text: string): boolean {
  * on row-count absence alone. A "No results found" message rendered as one real-text
  * cell is never in PLACEHOLDER_CELL_VALUES, so it is never mistaken for a hydration gap.
  *
- * Scope: `<table>` only (issue #46's own repros are all tables). A list (`<ul>/<ol>`)
- * variant is a materially different, higher-false-positive-risk shape — ordinary
- * navigation menus are everywhere and have no "header" concept at all — and is left
- * for a follow-up rather than risked here; flagged explicitly, not silently dropped.
+ * Scope: the `table` row of HYDRATION_SHAPE_CHECKS below (I46 added the non-table
+ * rows). A plain list (`<ul>/<ol>`) variant is still deliberately NOT a row — ordinary
+ * navigation menus are everywhere and have no "label" concept at all.
  */
-export function detectHydrationSuspect($doc: CheerioAPI): boolean {
+function hasTableHydrationGap($doc: CheerioAPI): boolean {
   let suspect = false;
   $doc("table").each((_, table) => {
     if (suspect) return;
@@ -1562,6 +1561,353 @@ export function detectHydrationSuspect($doc: CheerioAPI): boolean {
     }
   });
   return suspect;
+}
+
+// ─── I46 (0.9.53, issue #46 class 1): non-table value widgets ──────────────────
+//
+// The 0.9.50 rule above covers `<table>` only. The issue's first occurrence is a
+// div/widget calculator: labels arrive in the static HTML, values are filled in by
+// client JS. Same ONE structural rule, applied to a table of shapes (class-not-
+// instance: a new shape is a new row, never a new branch in the gate):
+//
+//   a value-bearing container that the served HTML LABELS but leaves WITHOUT a value.
+//
+// Each row is a markup contract that says "a value belongs here" — not a guess from
+// class names or text patterns. Rows other than `table` ignore regions inside site
+// chrome (nav/header/footer — e.g. an empty cart-count badge) and inside code/pre/
+// template/script containers (docs pages that SHOW binding syntax). Mirrors for every
+// row: tests/tools/extract-issue46-classes.test.ts.
+
+export type HydrationShape =
+  | "table"
+  | "definition_list"
+  | "output"
+  | "client_binding"
+  | "unrendered_template"
+  | "aria_busy";
+
+/** Regions whose content is chrome or literal source, never a hydration target. */
+const HYDRATION_EXCLUDED_ANCESTORS =
+  "nav, header, footer, [role=navigation], [role=banner], [role=contentinfo], code, pre, kbd, samp, template, script, style, noscript, textarea";
+
+/** Attributes whose value tells a client framework to supply the element's text. */
+const CLIENT_TEXT_BINDING_ATTRS = ["x-text", "x-html", "v-text", "v-html", "ng-bind", "ng-bind-html"];
+/** Knockout's `data-bind` only counts when it binds text/html at the TOP level (not
+ *  click/visible, and not a `text:` key nested inside a `css: {…}` object literal). */
+const KNOCKOUT_TEXT_BINDING = /(^|,)\s*(text|html)\s*:/;
+/** A text binding that is UI state, not a data value: ternaries (toggle labels) and
+ *  error/message/toast slots. */
+const NON_VALUE_TERNARY = /\?(?![.?])[^:]*:/;
+/** …error/message/toast slots, matched as whole identifier segments (`errors.email`,
+ *  `flash.message`) so `stats.errorRate` or `plan?.price` stay value bindings (review r2). */
+const NON_VALUE_BINDING_SEGMENT = /^(errors?|messages?|msg|toasts?|notifications?|notices?|alerts?|flash)$/i;
+function isNonValueBindingExpr(expr: string): boolean {
+  return NON_VALUE_TERNARY.test(expr) || expr.split(/[^A-Za-z_$]+/).some((seg) => NON_VALUE_BINDING_SEGMENT.test(seg));
+}
+/** Containers where an empty bound element is UI state by design (validation errors,
+ *  live-region announcements, button labels) — never a data value slot. */
+const NON_VALUE_BINDING_ANCESTORS = "button, label, dialog, [role=alert], [role=status], [aria-live], [role=dialog]";
+/** A whole-identifier mustache binding — `{{ tier.price }}`, `{{price|currency}}`.
+ *  Review r1 CRITICAL (ReDoS): every repeat is length-capped and the filter part
+ *  cannot contain `|`, `{` or `}`, so no two repeats can match the same characters —
+ *  matching is linear. Do not loosen without re-running the 40-repeat payload test. */
+const UNRENDERED_BINDING = /\{\{\s*[A-Za-z_$][\w$.[\]'"]{0,100}\s*(?:\|[^{}|]{0,80}){0,5}\}\}/;
+const UNRENDERED_BINDING_ALL = new RegExp(UNRENDERED_BINDING.source, "g");
+/** Own-text longer than this is prose, never a value slot — and is never regex-tested. */
+const UNRENDERED_SLOT_MAX_TEXT = 300;
+/** A binding that FILLS a value slot leaves at most a short label beside it
+ *  (`{{ tier.price }} per month`); one inside a sentence is prose that MENTIONS a
+ *  template variable (live false positive: resend.com/pricing FAQ, 2026-11-28;
+ *  review r1: "Use {{ user.name }} to insert the name." is 5 words; review r2:
+ *  "Starting at {{ tier.price }} per month" is 4 — so the cap is 4). */
+const UNRENDERED_SLOT_MAX_LABEL_WORDS = 4;
+/** Inline/presentational elements that are spinners, never "a region still loading". */
+const ARIA_BUSY_CONTAINERS = "div, section, main, article, table, tbody, ul, ol, dl, [role=region], [role=table], [role=grid], [role=list], [role=feed]";
+/** A <dd>/region holding any of these has a value even with no text (icon, control, media). */
+const NON_TEXT_VALUE = "input, select, textarea, button, img, svg, picture, video, iframe, canvas, object, meter, progress";
+
+function isUnrenderedValueSlot(ownText: string): boolean {
+  if (ownText.length > UNRENDERED_SLOT_MAX_TEXT || !ownText.includes("{{")) return false;
+  if (!UNRENDERED_BINDING.test(ownText)) return false;
+  const label = ownText.replace(UNRENDERED_BINDING_ALL, " ").trim();
+  return (label ? label.split(/\s+/).length : 0) <= UNRENDERED_SLOT_MAX_LABEL_WORDS;
+}
+
+function isOutsideHydrationExclusions($doc: CheerioAPI, el: Parameters<CheerioAPI>[0]): boolean {
+  return $doc(el).closest(HYDRATION_EXCLUDED_ANCESTORS).length === 0;
+}
+
+const HYDRATION_SHAPE_CHECKS: ReadonlyArray<{ shape: HydrationShape; check: ($doc: CheerioAPI) => boolean }> = [
+  { shape: "table", check: hasTableHydrationGap },
+  {
+    // <dl>: ≥2 real <dt> labels and EVERY <dd> empty/placeholder. A dl where only
+    // some values are blank is a by-design blank, not a hydration gap.
+    shape: "definition_list",
+    check: ($doc) => $doc("dl").toArray().some((dl) => {
+      if (!isOutsideHydrationExclusions($doc, dl)) return false;
+      const labels = $doc(dl).find("dt").toArray().filter((dt) => $doc(dt).text().trim().length > 0);
+      const values = $doc(dl).find("dd").toArray();
+      return labels.length >= 2 && values.length >= 2 && values.every((dd) =>
+        isEmptyOrPlaceholderCell($doc(dd).text()) && $doc(dd).find(NON_TEXT_VALUE).length === 0);
+    }),
+  },
+  {
+    // <output> is, by spec, "the result of a calculation" — empty = not computed yet.
+    shape: "output",
+    check: ($doc) => $doc("output").toArray().some((o) =>
+      isOutsideHydrationExclusions($doc, o) && isEmptyOrPlaceholderCell($doc(o).text())),
+  },
+  {
+    // Alpine/Vue/Angular/Knockout text bindings: the framework supplies the text.
+    shape: "client_binding",
+    check: ($doc) => {
+      const selector = [...CLIENT_TEXT_BINDING_ATTRS.map((a) => `[${a}]`), "[data-bind]"].join(", ");
+      return $doc(selector).toArray().some((el) => {
+        const $el = $doc(el);
+        const boundAttr = CLIENT_TEXT_BINDING_ATTRS.find((a) => $el.attr(a) !== undefined);
+        // Knockout: drop nested `{…}` object literals before looking for a top-level text:.
+        const knockout = ($el.attr("data-bind") ?? "").replace(/\{[^{}]*\}/g, "");
+        const expr = boundAttr !== undefined ? ($el.attr(boundAttr) ?? "") : knockout;
+        if (boundAttr === undefined && !KNOCKOUT_TEXT_BINDING.test(knockout)) return false;
+        if (!isEmptyOrPlaceholderCell($el.text()) || isNonValueBindingExpr(expr)) return false;
+        if (!isOutsideHydrationExclusions($doc, el) || $el.closest(NON_VALUE_BINDING_ANCESTORS).length > 0) return false;
+        // Review r1 HIGH: a value slot has a LABEL beside it ("Hello, ___!", "Price per GB ___");
+        // an unlabelled empty bound element (toast body, counter) is UI state.
+        return $el.parent().text().trim().length > 0;
+      });
+    },
+  },
+  {
+    // A literal `{{ binding }}` in visible text: the template was never evaluated.
+    shape: "unrendered_template",
+    check: ($doc) => {
+      if (!$doc("body").text().includes("{{")) return false; // cheap pre-check
+      // A page that SHOWS template syntax as code is documentation about templating;
+      // its other `{{ }}` (tables, short sentences) are mentions too (review r1 MEDIUM).
+      if ($doc("code, pre").toArray().some((c) => $doc(c).text().includes("{{"))) return false;
+      return $doc("body *:not(script, style, template, noscript, textarea)").toArray().some((el) => {
+        const ownText = $doc(el).contents().toArray()
+          .filter((n) => n.type === "text")
+          .map((n) => ("data" in n && typeof n.data === "string" ? n.data : ""))
+          .join("");
+        return isUnrenderedValueSlot(ownText) && isOutsideHydrationExclusions($doc, el);
+      });
+    },
+  },
+  {
+    // aria-busy="true" is the explicit "content is still loading" contract.
+    shape: "aria_busy",
+    check: ($doc) => $doc('[aria-busy="true"]').toArray().some((el) => {
+      if (!$doc(el).is(ARIA_BUSY_CONTAINERS) || !isOutsideHydrationExclusions($doc, el)) return false;
+      const text = $doc(el).text().trim();
+      return isEmptyOrPlaceholderCell(text) || /^loading\b[.…]*$/i.test(text);
+    }),
+  },
+];
+
+/** Review r1: minimum render/static text-length ratio for gap-driven adoption. */
+const RENDER_ADOPT_MIN_LENGTH_RATIO = 0.8;
+
+/** Every hydration-gap shape present in the document (empty array = none). */
+export function detectHydrationSuspectShapes($doc: CheerioAPI): HydrationShape[] {
+  return HYDRATION_SHAPE_CHECKS.filter(({ check }) => check($doc)).map(({ shape }) => shape);
+}
+
+/** True when any HYDRATION_SHAPE_CHECKS row fires — the gate the auto escalation and
+ *  the `hydration_suspect` disclosure have used since 0.9.50 (table-only until I46). */
+export function detectHydrationSuspect($doc: CheerioAPI): boolean {
+  return HYDRATION_SHAPE_CHECKS.some(({ check }) => check($doc));
+}
+
+// ─── I46 (0.9.53, issue #46 classes 2+3): collapsed-by-default sections ───────
+//
+// ONE structural rule: a disclosure region that is collapsed by default (closed
+// <details>, a hidden tab panel, the target of an aria-expanded="false" control) is
+// classified by whether its content is in the served HTML:
+//   included   — present; it IS in the extracted text, but a browser's visible text
+//                (innerText) omits it — the 2nd occurrence ("static has more").
+//   not_loaded — the region is absent or empty; its content only arrives on expand,
+//                so render mode cannot see it either — the 3rd occurrence.
+// Disclosure only: no escalation (render does not expand accordions).
+// Not counted: chrome (nav/header/footer), menus/listboxes/dialogs/popups and
+// comboboxes — the ordinary aria-expanded users on every page (mirror tests).
+
+export interface CollapsedSections {
+  included: number;
+  not_loaded: number;
+}
+
+const COLLAPSED_EXCLUDED_ANCESTORS =
+  "nav, header, footer, aside, [role=navigation], [role=banner], [role=contentinfo], [role=complementary], [role=menu], [role=menubar], [role=listbox], [role=tree], [role=treegrid], [role=dialog], [role=alertdialog], dialog, template";
+/** Minimal DOM-node view used by the early-exit content walk (domhandler shape). */
+interface CollapsedNode {
+  type: string;
+  name?: string;
+  data?: string;
+  attribs?: Record<string, string>;
+  parent?: CollapsedNode | null;
+  children?: CollapsedNode[];
+}
+/** Review r2 HIGH: one node-visit budget for the whole page's content checks. */
+const COLLAPSED_MAX_NODE_VISITS = 200_000;
+/** Subtrees whose text is never readable content. */
+const COLLAPSED_SKIP_TAGS = new Set(["script", "style", "template", "noscript"]);
+/** Elements that are content even without text (same set as NON_TEXT_VALUE, plus table). */
+const COLLAPSED_VALUE_TAGS = new Set(["input", "select", "textarea", "button", "img", "svg", "picture", "video", "iframe", "canvas", "object", "meter", "progress", "table"]);
+/** Review r1 HIGH: bound the per-page work (a hostile page can list 10k ids). */
+const COLLAPSED_MAX_CONTROL_IDS = 5000;
+/** Below this many characters a region holds no readable content (e.g. a stray icon label). */
+const COLLAPSED_MIN_TEXT = 1;
+
+export function detectCollapsedSections($doc: CheerioAPI): CollapsedSections {
+  const result: CollapsedSections = { included: 0, not_loaded: 0 };
+  const seen = new Set<unknown>();
+  const inExcluded = (el: Parameters<CheerioAPI>[0]): boolean =>
+    $doc(el).closest(COLLAPSED_EXCLUDED_ANCESTORS).length > 0;
+  // Review r2 HIGH: the content check is an early-exit walk (stops at the first visible
+  // text or non-text value), runs only AFTER the de-dup check, and shares one node-visit
+  // budget for the whole page. When the budget runs out the region counts as included —
+  // the side that never claims content is missing.
+  let visitBudget = COLLAPSED_MAX_NODE_VISITS;
+  const hasCollapsedContent = (region: CollapsedNode, skipSummary: boolean): boolean => {
+    const stack: CollapsedNode[] = [...(region.children ?? [])];
+    while (stack.length > 0) {
+      if (visitBudget-- <= 0) return true;
+      const node = stack.pop()!;
+      if (node.type === "text") {
+        if (typeof node.data === "string" && node.data.trim().length >= COLLAPSED_MIN_TEXT) return true;
+        continue;
+      }
+      const name = node.name;
+      if (name === undefined || COLLAPSED_SKIP_TAGS.has(name) || (skipSummary && name === "summary")) continue;
+      if (COLLAPSED_VALUE_TAGS.has(name)) return true;
+      if (node.children) for (const child of node.children) stack.push(child);
+    }
+    return false;
+  };
+  const classify = (region: CollapsedNode | null, key: unknown, skipSummary = false): void => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (region !== null && hasCollapsedContent(region, skipSummary)) result.included++;
+    else result.not_loaded++;
+  };
+  const isHidden = (el: Parameters<CheerioAPI>[0]): boolean => {
+    const $el = $doc(el);
+    return $el.attr("hidden") !== undefined || $el.attr("aria-hidden") === "true" ||
+      /display\s*:\s*none/i.test($el.attr("style") ?? "");
+  };
+
+  // (a) aria-expanded="false" controls → their aria-controls targets.
+  // Review r1 HIGH (quadratic): one id → element map, built only when a control exists,
+  // keeping the FIRST element per id (same as the former `.first()`).
+  const controls = $doc('[aria-expanded="false"][aria-controls]').toArray();
+  const byId = new Map<string, Parameters<CheerioAPI>[0]>();
+  if (controls.length > 0) {
+    $doc("[id]").each((_, el) => {
+      const id = $doc(el).attr("id");
+      if (id !== undefined && !byId.has(id)) byId.set(id, el);
+    });
+  }
+  let idBudget = COLLAPSED_MAX_CONTROL_IDS;
+  controls.forEach((ctrl) => {
+    const $ctrl = $doc(ctrl);
+    if ($ctrl.attr("aria-haspopup") !== undefined && $ctrl.attr("aria-haspopup") !== "false") return;
+    if ($ctrl.attr("role") === "combobox" || inExcluded(ctrl)) return;
+    // A missing target only means "loads on expand" for the WAI accordion pattern
+    // (toggle inside a heading, or a data-state disclosure); elsewhere it is a popover
+    // rendered on click (share/menu buttons) — not a collapsed section (review r1 MEDIUM).
+    const accordionPattern = $ctrl.closest("h1, h2, h3, h4, h5, h6, [role=heading]").length > 0 ||
+      $ctrl.attr("data-state") !== undefined;
+    for (const id of new Set(($ctrl.attr("aria-controls") ?? "").split(/\s+/).filter(Boolean))) {
+      if (idBudget-- <= 0) return;
+      // Map lookup, not a `#id` selector: ids come from the page (untrusted) and may
+      // contain selector metacharacters (Radix ids look like "radix-:r1:").
+      const el = byId.get(id);
+      if (el === undefined) {
+        if (accordionPattern) classify(null, `missing:${id}`);
+        continue;
+      }
+      if (seen.has(el) || inExcluded(el)) continue;
+      classify(el as CollapsedNode, el);
+    }
+  });
+
+  // (b) hidden tab panels not already reached through a control above.
+  $doc("[role=tabpanel]").each((_, panel) => {
+    if (seen.has(panel) || !isHidden(panel) || inExcluded(panel)) return;
+    classify(panel as CollapsedNode, panel);
+  });
+
+  // (c) closed <details> — the content is everything except its <summary>.
+  // Review r2 HIGH: a closed <details> nested in another closed <details> is already
+  // counted by the outer one — skip it before any subtree work (no clone, no .text()).
+  $doc("details:not([open])").each((_, details) => {
+    const node = details as CollapsedNode;
+    for (let up = node.parent; up; up = up.parent) {
+      if (up.name === "details" && up.attribs?.open === undefined) return;
+    }
+    if (seen.has(details) || inExcluded(details)) return;
+    classify(node, details, true);
+  });
+
+  return result;
+}
+
+/**
+ * I46 (#46): the agent-facing note for a response that is NOT the full page —
+ * a hydration gap, or collapsed sections whose content was never in the HTML.
+ * Null when neither applies (collapsed-but-INCLUDED content is complete; it only
+ * gets a hint). The next action never recommends the fetch tier that already ran
+ * (F14 invariant): explicit static → render; anything that already rendered →
+ * novada_browser.
+ */
+function buildCompletenessNote(
+  shapes: readonly HydrationShape[],
+  collapsed: CollapsedSections,
+  ctx: { usedMode: string; renderMode: string; escalationAttempted: boolean; escalationError: string | null },
+): string | null {
+  const parts: string[] = [];
+  if (shapes.length > 0) {
+    // Review r1 LOW: an explicit render/js request counts even when a later fallback
+    // (GitBook .md) reset usedMode to "static".
+    const renderAlreadyRan = ctx.usedMode !== "static" || ctx.escalationAttempted ||
+      ctx.renderMode === "render" || ctx.renderMode === "js";
+    const next = ctx.usedMode === "browser"
+      ? `even a browser render left them empty — they likely need user input (e.g. a quantity); set it with novada_browser`
+      : ctx.usedMode === "render-failed"
+        ? `the render attempt failed — do not resend render="render"; load the page with novada_browser and read the widget`
+      : ctx.escalationError
+        ? `the automatic render attempt failed (${ctx.escalationError.slice(0, 160)}) — do not resend render="render"; load the page with novada_browser and read the widget`
+        : renderAlreadyRan
+        ? `render did not fill them — load the page with novada_browser and read the widget, or fetch the data endpoint the widget calls`
+        : `retry with render="render" to run the page's JavaScript`;
+    parts.push(`hydration_suspect (${shapes.join(",")}): this page labels values that its own JavaScript fills in, and they are empty in this response — the numbers are missing, not zero; ${next}`);
+  }
+  if (collapsed.not_loaded > 0) {
+    parts.push(`collapsed_sections.not_loaded=${collapsed.not_loaded}: collapsed sections whose content is not in this HTML (it loads when expanded) — skipped, not absent; render does not expand them — open them with novada_browser (click the toggles) to read them`);
+  }
+  return parts.length > 0 ? parts.join(" | ") : null;
+}
+
+/** I46 (#46): hint lines shared by the JSON `hints` array and the markdown Agent Hints. */
+function buildCompletenessHints(
+  collapsed: CollapsedSections,
+  completenessNote: string | null,
+): string[] {
+  const hints: string[] = [];
+  if (completenessNote) hints.push(`[INCOMPLETE] ${completenessNote}`);
+  if (collapsed.included > 0) {
+    hints.push(`[COLLAPSED] collapsed_sections.included=${collapsed.included}: content from ${collapsed.included} collapsed/hidden section(s) IS included above. A browser's visible text (innerText) omits collapsed content, so a smaller live-page reading does not mean this extract is wrong — static HTML and the rendered page can disagree in either direction.`);
+  }
+  return hints;
+}
+
+/** I46 (#46): a response flagged incomplete must not read `status:success`. */
+function withCompletenessNote(note: string | null, base: string): string {
+  if (!note) return base;
+  return /^status:success\b/.test(base)
+    ? `${base.replace(/^status:success\b/, "status:partial")} | ${note}`
+    : `${base} | ${note}`;
 }
 
 /**
@@ -2468,7 +2814,17 @@ async function extractSingleInner(
         const renderMain = extractContentSafe(renderHtml, params.url, useFullPage);
         const renderSD = extractStructuredDataFrom($render);
         const renderQuality = scoreExtraction(renderHtml, renderMain, "render", renderSD !== null);
-        if (renderQuality.score > quality.score) {
+        // I46 (#46): when THIS escalation was triggered by a hydration gap, the render
+        // result that fills the gap is the better page even if the whole-page score
+        // ties (filling a few values barely moves a length-driven score) — adopt it
+        // when the gap is gone and the page still has content. Score rule unchanged.
+        // Review r1 HIGH: …but never trade a richer static page for a much shorter render
+        // (consent wall / login / geo page that is gap-free only because it is a
+        // different page) — the render body must keep ≥80% of the static text.
+        const renderFilledHydrationGap = hydrationSuspectPreEscalation &&
+          renderQuality.content_present && !detectHydrationSuspect($render) &&
+          renderMain.length >= RENDER_ADOPT_MIN_LENGTH_RATIO * mainContent.length;
+        if (renderQuality.score > quality.score || renderFilledHydrationGap) {
           html = renderHtml;
           $doc = $render;
           usedMode = "render";
@@ -2677,7 +3033,14 @@ async function extractSingleInner(
   // all reassign `$doc` when adopted) — honest disclosure of whether the table/widget
   // that triggered escalation above actually got filled in, not just whether it looked
   // suspect on the original static fetch.
-  const hydrationSuspectFinal = $doc !== null && detectHydrationSuspect($doc);
+  const hydrationShapesFinal = $doc !== null ? detectHydrationSuspectShapes($doc) : [];
+  const hydrationSuspectFinal = hydrationShapesFinal.length > 0;
+  // I46 (#46 classes 2+3): collapsed-by-default regions in the served doc — disclosure only.
+  const collapsedSections: CollapsedSections = $doc !== null ? detectCollapsedSections($doc) : { included: 0, not_loaded: 0 };
+  const hasCollapsedSections = collapsedSections.included + collapsedSections.not_loaded > 0;
+  const completenessNote = buildCompletenessNote(hydrationShapesFinal, collapsedSections, {
+    usedMode, renderMode, escalationAttempted, escalationError: escalationError ? redactSecrets(escalationError) : null,
+  });
   // A page whose returned HTML is a bot-challenge / anti-bot interstitial is NOT
   // "complete but short" — it is an absence dressed as content. Exclude it so the
   // rescue below never green-lights "Checking your browser…" style stubs.
@@ -2846,7 +3209,10 @@ async function extractSingleInner(
       ...(detectedAntiBot ? { anti_bot: detectedAntiBot, escalated: usedMode, resolved: antiBotResolved } : {}),
       // B4 (wave B/C, 2026-11-18, issue #46): a table/widget whose header cells are
       // populated but whose data cells are empty/placeholder — see detectHydrationSuspect.
-      ...(hydrationSuspectFinal ? { hydration_suspect: true } : {}),
+      ...(hydrationSuspectFinal ? { hydration_suspect: true, hydration_shapes: hydrationShapesFinal } : {}),
+      ...(completenessNote ? { completeness_note: completenessNote } : {}),
+      // I46 (#46 classes 2+3): collapsed-by-default regions — see detectCollapsedSections.
+      ...(hasCollapsedSections ? { collapsed_sections: collapsedSections } : {}),
       ...(gitbookMdContent !== null ? { gitbook_md_fallback: true } : {}),
       ...(waybackFallback ? { wayback_fallback: true } : {}),
       // PARAM-HONESTY: country accepted but not applied — fires only when the caller
@@ -2910,6 +3276,8 @@ async function extractSingleInner(
       if (pmcHint) hints.push(pmcHint);
     }
     if (isTruncated) hints.push(`Content truncated at ${maxChars} chars (full: ${totalChars}). Pass max_chars=${Math.min(maxChars * 2, 100000)} to get more.`);
+    // I46 (#46): completeness disclosures (hydration gap / collapsed sections).
+    hints.push(...buildCompletenessHints(collapsedSections, completenessNote));
     try { hints.push(`Discover more pages: novada_map(url="${new URL(params.url).origin}")`); } catch { /* ignore */ }
     // Wire output save — best-effort, never breaks the tool.
     // Add save path INTO the JSON object (not after it) to keep output parseable.
@@ -2967,7 +3335,7 @@ async function extractSingleInner(
     ...(extractionQuality !== "n/a" ? [`extraction_quality: ${extractionQuality}`] : []),
     `title: ${headerLine(title)}`,
     ...(description ? [`description: ${headerLine(description)}`] : []),
-    `chars:${contentLen}${isTruncated ? " (truncated)" : ""} | links:${allLinks.length}${autoEscalated ? ` | auto_escalated:true${autoEscalatedTo ? ` | escalated_to:${autoEscalatedTo}` : ""}` : ""}${detectedAntiBot ? ` | anti_bot:${detectedAntiBot} | resolved:${antiBotResolved}` : ""}${hydrationSuspectFinal ? ` | hydration_suspect:true` : ""}${pdfPages !== null ? ` | pdf:true | pages:${pdfPages}` : ""}${metaExtra}`,
+    `chars:${contentLen}${isTruncated ? " (truncated)" : ""} | links:${allLinks.length}${autoEscalated ? ` | auto_escalated:true${autoEscalatedTo ? ` | escalated_to:${autoEscalatedTo}` : ""}` : ""}${detectedAntiBot ? ` | anti_bot:${detectedAntiBot} | resolved:${antiBotResolved}` : ""}${hydrationSuspectFinal ? ` | hydration_suspect:true` : ""}${hasCollapsedSections ? ` | collapsed_sections:included=${collapsedSections.included},not_loaded=${collapsedSections.not_loaded}` : ""}${pdfPages !== null ? ` | pdf:true | pages:${pdfPages}` : ""}${metaExtra}`,
     ``,
   ];
 
@@ -3162,6 +3530,10 @@ async function extractSingleInner(
   if (!contentPresentDisplay && usedMode === "static" && renderMode === "auto" && !escalationFailed) {
     lines.push(`- No usable content on static mode — try render="render" for JS-heavy or anti-bot protected pages.`);
   }
+  // I46 (#46): completeness disclosures (hydration gap / collapsed sections).
+  for (const hint of buildCompletenessHints(collapsedSections, completenessNote)) {
+    lines.push(`- ${hint}`);
+  }
   if (isTruncated) {
     lines.push(`- Content was truncated at ${maxChars} chars (full: ${totalChars}). Pass max_chars=${Math.min(maxChars * 2, 100000)} to get more, or use novada_map to find specific subpages.`);
   }
@@ -3175,7 +3547,7 @@ async function extractSingleInner(
 
   // NOV-672: Context-aware agent_instruction — derive the next action from this call's
   // actual context rather than emitting a generic tool menu.
-  const agentInstruction = buildContextualAgentInstruction({
+  const agentInstruction = withCompletenessNote(completenessNote, buildContextualAgentInstruction({
     contentOk,
     qualityScore: quality.score,
     contentPresent: contentPresentDisplay,
@@ -3193,7 +3565,7 @@ async function extractSingleInner(
     escalationError,
     browserConfigured: isBrowserConfigured(),
     escalationSkippedInstruction: escalationSkipInstruction,
-  });
+  }));
   lines.push(``);
   lines.push(`## Agent Action`);
   // PARAM-HONESTY: appended only when country was supplied AND genuinely not applied
