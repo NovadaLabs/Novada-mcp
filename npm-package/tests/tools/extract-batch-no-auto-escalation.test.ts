@@ -649,6 +649,16 @@ describe("round 3c L1: the Reddit rewrite does not reopen the archive.org rescue
     expect(instruction).toContain("status:needs_archive_fallback | the page was near-empty at its starting tier");
   });
 
+  it("N3: every follow-up for the flagged Reddit URL (entry, page Agent Action, Agent Hints) names the caller's www.reddit.com URL", async () => {
+    const result = await novadaExtract({ urls: [REDDIT_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    const followUp = `call novada_extract(url="${REDDIT_URL}") on this URL alone to allow the archive.org fallback`;
+    const action = result.split("\n## Agent Action\n")[1]?.split("\n")[0] ?? "";
+    expect(action).toContain(followUp);
+    expect(entryHead(result, REDDIT_URL).instruction).toContain(followUp);
+    expect(result).toContain(`  - [1/2] ${followUp}`);
+    expect(result).not.toContain(`novada_extract(url="${OLD_REDDIT_URL}"`);
+  });
+
   it("MIRROR: the same Reddit URL alone still tries the archive.org rescue once, not flagged", async () => {
     const result = await novadaExtract({ url: REDDIT_URL, format: "markdown" } as never, API_KEY);
     expect(archiveCallsFor(OLD_REDDIT_URL)).toBe(1);

@@ -1637,6 +1637,10 @@ async function extractSingleInner(
     return cached.replace(/source: live/, "source: cache");
   }
 
+  // Issue #42: the URL the caller asked for — every batch follow-up call names it, so the
+  // entry, the page's Agent Action and the Agent Hints agree (the Reddit rewrite below
+  // changes params.url).
+  const callerUrl = params.url;
   // Reddit rewrite: new reddit.com blocks all scrapers; old.reddit.com works with static fetch
   const redditUrl = rewriteRedditUrl(params.url);
   if (redditUrl) {
@@ -2763,7 +2767,7 @@ async function extractSingleInner(
     recordEscalationSkip("fields_unresolved");
   }
   const escalationSkip = escalationOutcome.escalationSkipped;
-  const escalationSkipInstruction = escalationSkip ? buildEscalationSkippedInstruction(params.url, escalationSkip, params) : null;
+  const escalationSkipInstruction = escalationSkip ? buildEscalationSkippedInstruction(callerUrl, escalationSkip, params) : null;
 
   // F14: the honest escalation-failed instruction, shared verbatim by the JSON path and
   // (via buildContextualAgentInstruction rule 0) the markdown path. Null unless the
