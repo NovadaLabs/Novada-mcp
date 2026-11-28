@@ -51,6 +51,11 @@
 # Scenario I (section 10, review 2026-11-28 finding 1): the deploy is killed
 # (SIGTERM, SIGHUP) after `current` was switched -> the exit cleanup restores
 # it (I1), but never over a rollback's repoint (I2) or a finished deploy (I3).
+# I4: ssh drop = output pipe cut -> SIGPIPE from the remote's own echo (plus a
+# static check of the trap's first statement, bash-version independent);
+# I5: killed during the failure block's own repoint -> retried; I6/I7: a
+# failing tgz rm neither skips the restore nor fails a finished deploy.
+# NOVADA_C2_BASH=/path/to/bash runs the logic with another bash (e.g. 5.2).
 #
 # Usage: ./deploy-rollback-c2.sh   (exit 0 = PASS; prints a FAIL line and
 # exits 1 on the first violated assertion)
@@ -66,7 +71,10 @@ DEPLOY_SCRIPT="$SELF_DIR/../deploy-ec2.sh"
 # production never needs this, since the real box's own `bash` is already
 # modern enough.
 RUNNER_BASH="bash"
-for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash bash; do
+# NOVADA_C2_BASH=/path/to/bash: run the extracted logic with that bash instead
+# (e.g. the production version, 5.2.21) -- signal/trap behaviour differs
+# between bash versions (scenario I4).
+for candidate in ${NOVADA_C2_BASH:-} /opt/homebrew/bin/bash /usr/local/bin/bash bash; do
   if command -v "$candidate" >/dev/null 2>&1; then
     ver="$("$candidate" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null || echo 0)"
     if [ "${ver:-0}" -ge 4 ] 2>/dev/null; then
@@ -660,7 +668,9 @@ for sig in TERM HUP; do
   # I1: killed during @3000's failing health poll on NEWREL (before any rollback).
   echo "--- scenario I1-$sig: deploy killed (SIG$sig) mid forward pass ---" >&2
   reset_g PREV PREV PREV 3000
-  run_kill "I1-$sig" "$sig" '[ "$(restarts 3000)" = 1 ]'
+  : > "$SANDBOX/fake-I1-$sig.tgz"
+  TGZ="$SANDBOX/fake-I1-$sig.tgz" run_kill "I1-$sig" "$sig" '[ "$(restarts 3000)" = 1 ]'
+  assert_eq "[I1-$sig] uploaded tgz removed by the exit cleanup" "gone" "$([ -e "$SANDBOX/fake-I1-$sig.tgz" ] && echo present || echo gone)"
   if [ "$RC_G" != 0 ]; then echo "ok: [I1-$sig] killed run exits non-zero ($RC_G)" >&2; else fail "[I1-$sig] killed run exited 0"; fi
   assert_eq "[I1-$sig] current back on its pre-deploy target PREV" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
   assert_eq "[I1-$sig] @3001 never touched" "0" "$(restarts 3001)"
@@ -680,10 +690,76 @@ if grep -q "DEPLOY INTERRUPTED" "$OUT_G"; then fail "[I2] exit cleanup fired alt
 echo "--- scenario I3: successful deploy ---" >&2
 reset_g PREV PREV PREV none
 # REL: normally set by the ssh line (the test slice skips it); no settle needed here.
-REL=NEWREL NOVADA_MCP_ROLL_SETTLE_S=0 run_g I3
+: > "$SANDBOX/fake-I3.tgz"
+TGZ="$SANDBOX/fake-I3.tgz" REL=NEWREL NOVADA_MCP_ROLL_SETTLE_S=0 run_g I3
+assert_eq "[I3] uploaded tgz removed by the exit cleanup" "gone" "$([ -e "$SANDBOX/fake-I3.tgz" ] && echo present || echo gone)"
 assert_eq "[I3] exit code" "0" "$RC_G"
 assert_eq "[I3] current stays on NEWREL after a finished deploy" "$ROOT/releases/NEWREL" "$(readlink "$ROOT/current")"
 if grep -q "^DEPLOYED " "$OUT_G" && ! grep -q "DEPLOY INTERRUPTED\|repointed to its pre-deploy target" "$OUT_G"; then echo "ok: [I3] DEPLOYED and no restore" >&2; else fail "[I3] expected DEPLOYED and no restore line"; fi
+
+# I4 (review round 2, R2-1): ssh drop = the remote's stdout/stderr reader goes
+# away; the remote's next `echo >&2` raises SIGPIPE inside bash itself (not
+# a signal sent from outside, which I1 covers). The exit cleanup must still
+# repoint `current`. Version note: bash 5.3 aborts an EXIT trap started by a
+# builtin-write SIGPIPE unless the trap first ignores PIPE; bash 3.2 does
+# not -- so the static check right after pins the fix on every bash.
+echo "--- scenario I4: output pipe cut (ssh drop) mid forward pass, bash $("$RUNNER_BASH" -c 'echo "$BASH_VERSION"') ---" >&2
+reset_g PREV PREV PREV 3000
+FIFO="$SANDBOX/fifo-I4"; rm -f "$FIFO"; mkfifo "$FIFO"
+( exec cat "$FIFO" > "$SANDBOX/output-I4.log" ) &
+RD=$!
+: > "$SANDBOX/fake-I4.tgz"
+TGZ="$SANDBOX/fake-I4.tgz" NOVADA_MCP_HEALTH_POLL_S=8 PATH="$BIN:$PATH" "$RUNNER_BASH" "$RUNNER" >"$FIFO" 2>&1 &
+XP=$!
+for _ in $(seq 1 200); do [ "$(restarts 3000)" = 1 ] && break; sleep 0.1; done
+[ "$(restarts 3000)" = 1 ] || fail "[I4] precondition: @3000 never restarted within 20s"
+kill "$RD"; wait "$RD" 2>/dev/null
+wait "$XP"; RC_G=$?
+echo "--- end scenario I4 (exit code $RC_G; output went to the cut pipe) ---" >&2
+if [ "$RC_G" != 0 ]; then echo "ok: [I4] run killed by the cut pipe exits non-zero ($RC_G)" >&2; else fail "[I4] run exited 0"; fi
+assert_eq "[I4] current back on its pre-deploy target PREV after the pipe cut" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
+assert_eq "[I4] @3000 restart count (died at the pipe, before any rollback)" "1" "$(restarts 3000)"
+assert_eq "[I4] @3001 never touched" "0" "$(restarts 3001)"
+# The restore's own message hits the cut pipe (EPIPE once PIPE is ignored);
+# that must not abort the rest of the cleanup.
+assert_eq "[I4] uploaded tgz still removed after the pipe cut" "gone" "$([ -e "$SANDBOX/fake-I4.tgz" ] && echo present || echo gone)"
+TRAP_LINE="$(grep -E "^trap '.*restore_current.*' EXIT\$" "$DEPLOY_SCRIPT")"
+case "$TRAP_LINE" in
+  "trap 'trap \"\" PIPE; "*) echo "ok: [I4-static] the restore trap ignores SIGPIPE as its first statement" >&2 ;;
+  *) fail "[I4-static] the restore trap must start with: trap \"\" PIPE;  (got: $TRAP_LINE)" ;;
+esac
+
+# I5 (R2-3/N2): killed WHILE the failure block's own restore repoint is in
+# progress -> the exit cleanup retries it (`current` is not settled until the
+# block's restore has returned). Fake ln: the first ln to releases/PREV hangs
+# 3 s and fails (the interrupted repoint); later ones are real.
+cat > "$BIN/ln" <<'LNEOF'
+#!/usr/bin/env bash
+for a in "$@"; do case "$a" in *"/releases/${X_LN_BLOCK_ONCE:-__none__}")
+  if [ ! -e "$NOVADA_C2_TEST_STATE/ln-blocked" ]; then touch "$NOVADA_C2_TEST_STATE/ln-blocked"; sleep 3; exit 1; fi ;; esac; done
+exec /bin/ln "$@"
+LNEOF
+chmod +x "$BIN/ln"
+echo "--- scenario I5: killed during the failure block's own restore repoint ---" >&2
+reset_g PREV "" PREV 3000
+rm -f "$STATE/ln-blocked"
+X_LN_BLOCK_ONCE=PREV KILL_POLL_S=2 run_kill I5 TERM '[ -e "$STATE/ln-blocked" ]'
+assert_eq "[I5] current = PREV (the exit cleanup retried the interrupted repoint)" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
+rm -f "$BIN/ln" "$STATE/ln-blocked"
+
+# I6/I7 (R2-2): the tgz cannot be removed (read-only dir). The restore must
+# still happen on an interrupt (I6), and a finished deploy must still exit 0 (I7).
+mkdir -p "$SANDBOX/rodir"; : > "$SANDBOX/rodir/x.tgz"; chmod 555 "$SANDBOX/rodir"
+echo "--- scenario I6: interrupted, tgz rm fails ---" >&2
+reset_g PREV PREV PREV 3000
+TGZ="$SANDBOX/rodir/x.tgz" run_kill I6 TERM '[ "$(restarts 3000)" = 1 ]'
+assert_eq "[I6] current back on PREV although the tgz rm failed" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
+echo "--- scenario I7: finished deploy, tgz rm fails ---" >&2
+reset_g PREV PREV PREV none
+TGZ="$SANDBOX/rodir/x.tgz" REL=NEWREL NOVADA_MCP_ROLL_SETTLE_S=0 run_g I7
+assert_eq "[I7] a finished deploy still exits 0 when the tgz rm fails" "0" "$RC_G"
+assert_eq "[I7] DEPLOYED printed" "1" "$(grep -c '^DEPLOYED ' "$OUT_G")"
+chmod 755 "$SANDBOX/rodir"
 for port in 3000 3001; do
   [ -f "$STATE/port-${port}.pid" ] && kill "$(cat "$STATE/port-${port}.pid")" 2>/dev/null
 done

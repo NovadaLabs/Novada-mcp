@@ -226,14 +226,20 @@ restore_current() {
     echo "WARNING: current still points at $1 $R (no pre-deploy current to restore) -- the next restart of ANY instance would start it; repoint current manually" >&2
   fi
 }
-# Interrupted deploy (Ctrl-C / SIGTERM / ssh drop -> SIGHUP/SIGPIPE; bash runs
-# the EXIT trap on all of them): until CURRENT_SETTLED=1 -- set once the
-# deploy has finished or the failure block has decided `current` -- the exit
-# restores it. Replaces the build-phase trap (the build is complete here, so
-# only its tgz cleanup is still needed; ${TGZ:-}: the test harness runs this
-# section without the build section).
+# Interrupted deploy (Ctrl-C / SIGTERM / ssh drop): until CURRENT_SETTLED=1
+# -- set once the deploy has finished or the failure block's own restore has
+# returned -- the EXIT trap restores `current`. bash runs the EXIT trap when
+# it is killed by INT/TERM/HUP. An ssh drop is different: the remote dies of
+# a SIGPIPE raised by its own `echo >&2`, and bash 5.3 aborts an EXIT trap
+# started that way at its next command unless PIPE is ignored first -- hence
+# `trap "" PIPE` as the trap's first statement (test I4). The restore runs
+# before the tgz cleanup and neither can fail the trap (`|| true`): a failed
+# rm must not skip the restore or turn a finished deploy into exit 1.
+# Replaces the build-phase trap (the build is complete here, so only its tgz
+# cleanup is still needed; ${TGZ:-}: the test harness runs this section
+# without the build section).
 CURRENT_SETTLED=0
-trap 'rm -f "${TGZ:-}"; [ "$CURRENT_SETTLED" = 1 ] || restore_current "the release of the interrupted deploy" "DEPLOY INTERRUPTED:"' EXIT
+trap 'trap "" PIPE; [ "$CURRENT_SETTLED" = 1 ] || restore_current "the release of the interrupted deploy" "DEPLOY INTERRUPTED:" || true; rm -f "${TGZ:-}" || true' EXIT
 
 if ! set_current "$R"; then
   exit 1
