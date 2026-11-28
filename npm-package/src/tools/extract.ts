@@ -123,11 +123,15 @@ interface EscalationSkipRow {
   followUp: (url: string, fields: readonly string[] | undefined) => string;
 }
 
+/** The ONE builder for a follow-up call: every row goes through it, so the caller's
+ *  `fields` are never dropped (copying the call must extract the same fields). */
+const followUpCall = (url: string, fields: readonly string[] | undefined, render?: SkippedTier): string =>
+  `novada_extract(url="${url}"${render ? `, render="${render}"` : ""}${fields && fields.length > 0 ? `, fields=${JSON.stringify(fields)}` : ""})`;
 /** Single-URL auto calls do switch tiers for these reasons, so "call it alone" works. */
-const followUpAloneOrRender = (url: string): string =>
-  `call novada_extract(url="${url}") on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly`;
-const followUpWithRender = (mode: SkippedTier) => (url: string): string =>
-  `call novada_extract(url="${url}", render="${mode}")`;
+const followUpAloneOrRender = (url: string, fields: readonly string[] | undefined): string =>
+  `call ${followUpCall(url, fields)} on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly`;
+const followUpWithRender = (mode: SkippedTier) => (url: string, fields: readonly string[] | undefined): string =>
+  `call ${followUpCall(url, fields, mode)}`;
 
 const ESCALATION_SKIP_REASONS: Record<EscalationSkipReason, EscalationSkipRow> = {
   js_heavy: {
@@ -149,7 +153,7 @@ const ESCALATION_SKIP_REASONS: Record<EscalationSkipReason, EscalationSkipRow> =
     text: "none of the requested fields were found in the static HTML (the values may be JavaScript-rendered)",
     nextTier: "render",
     followUp: (url, fields) =>
-      `call novada_extract(url="${url}", render="render", fields=${JSON.stringify(fields ?? [])}) — a call without render="render" does not re-fetch for missing fields`,
+      `call ${followUpCall(url, fields, "render")} — a call without render="render" does not re-fetch for missing fields`,
   },
   render_bot_challenge: { text: "the JS-render fetch returned a bot-challenge page", nextTier: "browser", followUp: followUpWithRender("browser") },
   render_failed: { text: "the JS-render fetch failed (error, timeout or block)", nextTier: "browser", followUp: followUpWithRender("browser") },
@@ -2485,8 +2489,12 @@ async function extractSingleInner(
   }
 
   // P2-1: Wayback Machine auto-fallback — when content is very poor, try archive.org
+  // Issue #42 (owner 2026-11-28): a batch URL whose tier switch was skipped is not sent to
+  // archive.org either — it was fetched once at its starting tier and its entry already
+  // names the follow-up call (single-URL behaviour unchanged).
   let waybackFallback = false;
-  if (mainContent.length < 100 && quality.score < 20 && !html.startsWith("pdf_pages:")) {
+  const waybackSkippedInBatch = batchNoEscalation && escalationOutcome.escalationSkipped !== null;
+  if (mainContent.length < 100 && quality.score < 20 && !html.startsWith("pdf_pages:") && !waybackSkippedInBatch) {
     try {
       const archiveUrl = `https://web.archive.org/web/2024/${params.url}`;
       const wbResponse = await fetchViaProxy(archiveUrl, apiKey, { tool: "extract" });

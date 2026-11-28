@@ -19,7 +19,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import axios from "axios";
 import { novadaExtract } from "../../src/tools/extract.js";
 import { clearCache } from "../../src/_core/session-cache.js";
-import { clearRouteMemory, getRouteHint } from "../../src/_core/route-memory.js";
+import { clearRouteMemory, getRouteHint, recordRouteSuccess } from "../../src/_core/route-memory.js";
 import * as utilsIndex from "../../src/utils/index.js";
 
 vi.mock("axios");
@@ -43,6 +43,15 @@ const PIN_RENDER_FAULTED_URL = "https://www.npmjs.com/package/issue42-pin-faulte
 const PIN_RENDER_CHALLENGE_URL = "https://www.npmjs.com/package/issue42-pin-challenge";
 const PIN_RENDER_HANG_URL = "https://www.npmjs.com/package/issue42-pin-hang";
 const PIN_BROWSER_URL = "https://www.g2.com/products/issue42-pin-browser";
+// Round 3 (F3): a host whose static AND render fetches both return the JS shell, so the
+// single-URL path ends with near-empty content and runs the Wayback rescue.
+const SHELL_EVERYWHERE_URL = "https://issue42-shell-everywhere.example/app";
+// Round 3 (F3): render-pinned (npmjs.com) URL whose render returns a near-empty page — a
+// batch skips no tier switch for it (the pin is its start tier), yet the content is poor.
+const PIN_RENDER_TINY_URL = "https://www.npmjs.com/package/issue42-pin-tiny";
+const TINY_HTML = `<html><head><title>Tiny</title></head><body><p>Hi.</p></body></html>`;
+// Round 3 (F2): an unpinned host the session route memory remembers as "render".
+const ROUTE_RENDER_URL = "https://issue42-route-render.example/dashboard";
 
 const JS_SHELL_HTML =
   `<html><head><title>Product App</title></head><body>` +
@@ -100,6 +109,7 @@ function installStaticMock(): void {
   mockedAxios.get.mockImplementation((async (url: string) => {
     const u = String(url);
     if (u.includes("web.archive.org")) return { data: "", headers: {}, status: 200 } as never;
+    if (u.includes("issue42-shell-everywhere")) return { data: JS_SHELL_HTML, headers: { "content-type": "text/html" }, status: 200 } as never;
     if (u.includes("issue42-js-shell")) return { data: JS_SHELL_HTML, headers: { "content-type": "text/html" }, status: 200 } as never;
     if (u.includes("issue42-hydration")) return { data: HYDRATION_HTML, headers: { "content-type": "text/html" }, status: 200 } as never;
     if (u.includes("issue42-fields")) return { data: FIELDS_HTML, headers: { "content-type": "text/html" }, status: 200 } as never;
@@ -116,6 +126,8 @@ function installStaticMock(): void {
     }
     if (b.includes(encodeURIComponent(PIN_RENDER_CHALLENGE_URL))) return renderOk(CHALLENGE_HTML);
     if (b.includes(encodeURIComponent(PIN_RENDER_HANG_URL))) return new Promise(() => { /* never settles */ });
+    if (b.includes(encodeURIComponent(SHELL_EVERYWHERE_URL))) return renderOk(JS_SHELL_HTML);
+    if (b.includes(encodeURIComponent(PIN_RENDER_TINY_URL))) return renderOk(TINY_HTML);
     return renderOk(RENDERED_HTML);
   }) as never);
 }
@@ -125,6 +137,9 @@ const staticCallsFor = (u: string): number => mockedAxios.get.mock.calls.filter(
 /** Render-tier fetches made for exactly this target URL. */
 const renderCallsFor = (u: string): number =>
   mockedAxios.post.mock.calls.filter((c) => String(c[1]).includes(`target_url=${encodeURIComponent(u)}&`)).length;
+/** Wayback rescue fetches (archive.org via fetchViaProxy) made for exactly this target URL. */
+const archiveCallsFor = (u: string): number =>
+  mockedAxios.get.mock.calls.filter((c) => String(c[0]).includes("web.archive.org") && String(c[0]).endsWith(u)).length;
 /** The header line + the following line of one batch entry. */
 function entryHead(result: string, url: string): { header: string; instruction: string } {
   const lines = result.split("\n");
@@ -455,5 +470,93 @@ describe("round 2 fix 5: status label and text match the reason", () => {
   it("static block-class failure: status:needs_render and 'the static fetch was blocked'", async () => {
     const result = await novadaExtract({ urls: [BLOCKED_URL, RICH_URL], format: "markdown" } as never, API_KEY);
     expect(entryHead(result, BLOCKED_URL).instruction).toContain("status:needs_render | the static fetch was blocked");
+  });
+});
+
+describe("round 3 F1: every follow-up call carries the caller's fields", () => {
+  it("js_heavy + fields: the entry and the Agent Hints follow-up both keep fields", async () => {
+    const result = await novadaExtract({ urls: [JS_SHELL_URL, RICH_URL], fields: ["price"], format: "markdown" } as never, API_KEY);
+    const expected = `call novada_extract(url="${JS_SHELL_URL}", fields=["price"]) on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly`;
+    expect(entryHead(result, JS_SHELL_URL).instruction).toContain(`Next: ${expected}.`);
+    expect(result).toContain(`  - [1/2] ${expected}`);
+  });
+
+  it("static_blocked + fields (FAILED entry) keeps fields", async () => {
+    const result = await novadaExtract({ urls: [BLOCKED_URL, RICH_URL], fields: ["price", "sku"], format: "markdown" } as never, API_KEY);
+    expect(entryHead(result, BLOCKED_URL).instruction).toContain(`novada_extract(url="${BLOCKED_URL}", fields=["price","sku"]) on this URL alone`);
+  });
+
+  it("render_bot_challenge + fields keeps both render=\"browser\" and fields", async () => {
+    spyBrowser(async () => RICH_HTML);
+    try {
+      const result = await novadaExtract({ urls: [PIN_RENDER_CHALLENGE_URL, RICH_URL], fields: ["price"], format: "markdown" } as never, API_KEY);
+      expect(entryHead(result, PIN_RENDER_CHALLENGE_URL).instruction).toContain(
+        `Next: call novada_extract(url="${PIN_RENDER_CHALLENGE_URL}", render="browser", fields=["price"]).`,
+      );
+    } finally {
+      delete process.env.NOVADA_BROWSER_WS;
+    }
+  });
+
+  it("fields_unresolved text is unchanged (render=\"render\" + fields)", async () => {
+    const result = await novadaExtract({ urls: [FIELDS_URL, RICH_URL], fields: ["price", "availability"], format: "markdown" } as never, API_KEY);
+    expect(entryHead(result, FIELDS_URL).instruction).toContain(
+      `Next: call novada_extract(url="${FIELDS_URL}", render="render", fields=["price","availability"]) — a call without render="render" does not re-fetch for missing fields.`,
+    );
+  });
+
+  it("MIRROR: without fields (absent or empty) the follow-up text is byte-identical to round 2", async () => {
+    const expected = `Next: call novada_extract(url="${JS_SHELL_URL}") on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly.`;
+    const absent = await novadaExtract({ urls: [JS_SHELL_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    expect(entryHead(absent, JS_SHELL_URL).instruction).toContain(expected);
+    expect(absent).not.toContain("fields=");
+    clearCache();
+    const empty = await novadaExtract({ urls: [JS_SHELL_URL, RICH_URL], fields: [], format: "markdown" } as never, API_KEY);
+    expect(entryHead(empty, JS_SHELL_URL).instruction).toContain(expected);
+    expect(empty).not.toContain("fields=");
+  });
+});
+
+describe("round 3 F2: a session route hint picks the batch start tier", () => {
+  it("route memory says render → the batch fetches that URL at render once: 0 static, 1 render, not flagged", async () => {
+    recordRouteSuccess(ROUTE_RENDER_URL, "render");
+    const result = await novadaExtract({ urls: [ROUTE_RENDER_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    expect(staticCallsFor(ROUTE_RENDER_URL)).toBe(0);
+    expect(renderCallsFor(ROUTE_RENDER_URL)).toBe(1);
+    expect(entryHead(result, ROUTE_RENDER_URL).header).not.toContain("escalation_skipped");
+  });
+
+  it("MIRROR: with no route hint the same URL starts at static and is never rendered", async () => {
+    await novadaExtract({ urls: [ROUTE_RENDER_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    expect(staticCallsFor(ROUTE_RENDER_URL)).toBeGreaterThan(0);
+    expect(renderCallsFor(ROUTE_RENDER_URL)).toBe(0);
+  });
+});
+
+describe("round 3 F3: batch skips the Wayback rescue for a URL whose escalation was skipped", () => {
+  it("batch JS shell: 0 archive.org calls (fetched once at its starting tier), still flagged", async () => {
+    const result = await novadaExtract({ urls: [JS_SHELL_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    expect(archiveCallsFor(JS_SHELL_URL)).toBe(0);
+    expect(entryHead(result, JS_SHELL_URL).header).toContain("escalation_skipped:true");
+  });
+
+  it("batch shell on static and render: 0 archive.org calls", async () => {
+    await novadaExtract({ urls: [SHELL_EVERYWHERE_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    expect(archiveCallsFor(SHELL_EVERYWHERE_URL)).toBe(0);
+    expect(renderCallsFor(SHELL_EVERYWHERE_URL)).toBe(0);
+  });
+
+  it("MIRROR: the same URL alone still escalates to render and then tries the Wayback rescue", async () => {
+    delete process.env.NOVADA_BROWSER_WS;
+    await novadaExtract({ url: SHELL_EVERYWHERE_URL, format: "markdown" } as never, API_KEY);
+    expect(renderCallsFor(SHELL_EVERYWHERE_URL)).toBe(1);
+    expect(archiveCallsFor(SHELL_EVERYWHERE_URL)).toBe(1);
+  });
+
+  it("MIRROR (owner scope): a batch URL with NO skipped escalation keeps the Wayback rescue (render-pinned, render returns a near-empty page)", async () => {
+    delete process.env.NOVADA_BROWSER_WS;
+    const result = await novadaExtract({ urls: [PIN_RENDER_TINY_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    expect(entryHead(result, PIN_RENDER_TINY_URL).header).not.toContain("escalation_skipped");
+    expect(archiveCallsFor(PIN_RENDER_TINY_URL)).toBe(1);
   });
 });
