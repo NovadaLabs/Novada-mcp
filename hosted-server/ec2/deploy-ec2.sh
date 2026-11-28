@@ -200,10 +200,40 @@ for port in $INSTANCE_PORTS; do
   PREV_RELEASE["$port"]="$(instance_release "$port")"
 done
 
-# `current`'s own pre-deploy target: restored on a failed deploy when no
-# rollback repoints it (see the end of the failure block). "" = none existed.
+# `current`'s own pre-deploy target, restored by restore_current() below.
+# "" = none existed; PREV_CURRENT_DANGLING = the target of a dangling one.
 PREV_CURRENT=""
-[ -e "$NOVADA_MCP_ROOT/current" ] && PREV_CURRENT="$(readlink -f "$NOVADA_MCP_ROOT/current")"
+PREV_CURRENT_DANGLING=""
+if [ -e "$NOVADA_MCP_ROOT/current" ]; then
+  PREV_CURRENT="$(readlink -f "$NOVADA_MCP_ROOT/current")"
+elif [ -L "$NOVADA_MCP_ROOT/current" ]; then
+  PREV_CURRENT_DANGLING="$(readlink "$NOVADA_MCP_ROOT/current")"
+fi
+
+# If `current` still points at $R, put it back on PREV_CURRENT ($1 names $R
+# in the messages). A rollback that repointed it elsewhere is never
+# overridden; nothing is restarted. set_current runs BEFORE any echo: on an
+# ssh drop stderr may be gone (SIGPIPE) and the repoint matters more.
+restore_current() {
+  [ "$(readlink -f "$NOVADA_MCP_ROOT/current")" = "$R" ] || return 0
+  if [ -n "$PREV_CURRENT" ] && set_current "$PREV_CURRENT"; then
+    echo "${2:+$2 }current was left on $1 $R -- repointed to its pre-deploy target $PREV_CURRENT" >&2
+  elif [ -n "$PREV_CURRENT" ]; then
+    echo "WARNING: current still points at $1 $R (could not repoint it to $PREV_CURRENT) -- the next restart of ANY instance would start it; repoint current manually" >&2
+  elif [ -n "$PREV_CURRENT_DANGLING" ]; then
+    echo "WARNING: current still points at $1 $R (pre-deploy current was dangling -> $PREV_CURRENT_DANGLING; not restored) -- the next restart of ANY instance would start it; repoint current manually" >&2
+  else
+    echo "WARNING: current still points at $1 $R (no pre-deploy current to restore) -- the next restart of ANY instance would start it; repoint current manually" >&2
+  fi
+}
+# Interrupted deploy (Ctrl-C / SIGTERM / ssh drop -> SIGHUP/SIGPIPE; bash runs
+# the EXIT trap on all of them): until CURRENT_SETTLED=1 -- set once the
+# deploy has finished or the failure block has decided `current` -- the exit
+# restores it. Replaces the build-phase trap (the build is complete here, so
+# only its tgz cleanup is still needed; ${TGZ:-}: the test harness runs this
+# section without the build section).
+CURRENT_SETTLED=0
+trap 'rm -f "${TGZ:-}"; [ "$CURRENT_SETTLED" = 1 ] || restore_current "the release of the interrupted deploy" "DEPLOY INTERRUPTED:"' EXIT
 
 if ! set_current "$R"; then
   exit 1
@@ -258,26 +288,20 @@ if [ -n "$FAILED_PORT" ]; then
       ROLLBACK_OK=0
     fi
   done
-  # Rule (review 2026-11-26 finding 1): a failed deploy never leaves `current`
-  # on the release that just failed -- the next restart of ANY instance (e.g.
-  # a crash-restart of an untouched one) would start it. A rollback above
-  # repoints it; when none did (the failed instance had no prior release of
-  # its own, or its repoint failed), restore the pre-deploy target. Nothing
-  # is restarted here.
-  if [ "$(readlink -f "$NOVADA_MCP_ROOT/current")" = "$R" ]; then
-    if [ -z "$PREV_CURRENT" ]; then
-      echo "WARNING: current still points at the failed release $R (no pre-deploy current to restore) -- the next restart of ANY instance would start it; repoint current manually" >&2
-    elif set_current "$PREV_CURRENT"; then
-      echo "current was left on the failed release $R -- repointed to its pre-deploy target $PREV_CURRENT" >&2
-    else
-      echo "WARNING: current still points at the failed release $R (could not repoint it to $PREV_CURRENT) -- the next restart of ANY instance would start it; repoint current manually" >&2
-    fi
-  fi
+  # A deploy that reaches this block does not leave `current` on the failed
+  # release when it can avoid it (review 2026-11-26 finding 1): a rollback
+  # above repoints it; when none did (the failed instance had no prior release
+  # of its own, or its repoint failed), restore_current puts back the
+  # pre-deploy target. An interrupted deploy is covered by the EXIT trap.
+  restore_current "the failed release"
+  CURRENT_SETTLED=1
   echo "Final per-instance state (source of truth: instance_release(), NOT the current symlink, which is advisory once instances diverge):" >&2
   print_fleet_status
   [ "$ROLLBACK_OK" = 1 ] && echo "NOTE: the above may be a mixed-version state -- see this file's header comment above INSTANCE_PORTS for why that is an accepted, bounded tradeoff here." >&2
   exit 1
 fi
+
+CURRENT_SETTLED=1   # every instance is on $R: `current` = $R is now correct
 
 # Keep the 5 newest fully-built releases, but NEVER delete a release any
 # instance is ACTUALLY running (instance_release()) -- not just the

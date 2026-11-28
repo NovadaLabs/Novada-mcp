@@ -45,6 +45,12 @@
 # had NO prior release -> `current` must end on its pre-deploy target, not on
 # the failed release (G1/G2); with no pre-deploy target it stays and a
 # WARNING says so (G3); a real rollback's repoint is never overridden (G4).
+# G5/G6: the restore repoint fails (loud) / the rollback repoint fails (guard
+# restores); G7: a dangling pre-deploy current is named as such.
+#
+# Scenario I (section 10, review 2026-11-28 finding 1): the deploy is killed
+# (SIGTERM, SIGHUP) after `current` was switched -> the exit cleanup restores
+# it (I1), but never over a rollback's repoint (I2) or a finished deploy (I3).
 #
 # Usage: ./deploy-rollback-c2.sh   (exit 0 = PASS; prints a FAIL line and
 # exits 1 on the first violated assertion)
@@ -582,6 +588,102 @@ assert_eq "[G4] exit code" "1" "$RC_G"
 assert_eq "[G4] @3000 rolled back to its own OLD" "$ROOT/releases/OLD" "$(port_release 3000)"
 assert_eq "[G4] current = the rollback's target OLD (not overridden)" "$ROOT/releases/OLD" "$(readlink "$ROOT/current")"
 if grep -q "repointed to its pre-deploy target" "$OUT_G"; then fail "[G4] restore guard fired although the rollback had already moved current"; else echo "ok: [G4] restore guard did not fire" >&2; fi
+
+# Repoint-failure paths (review 2026-11-28 finding 2). Fake ln: refuses to
+# create a symlink to releases/$X_LN_FAIL_FOR (that is what makes set_current
+# fail); every other ln is the real one.
+cat > "$BIN/ln" <<'LNEOF'
+#!/usr/bin/env bash
+for a in "$@"; do case "$a" in *"/releases/${X_LN_FAIL_FOR:-__none__}") echo "fake ln: refusing $a" >&2; exit 1;; esac; done
+exec /bin/ln "$@"
+LNEOF
+chmod +x "$BIN/ln"
+# G5: G1 shape, and the restore repoint to PREV fails -> current stays on NEWREL, loud.
+echo "--- scenario G5: G1 shape, restore repoint to PREV fails ---" >&2
+reset_g PREV "" PREV 3000
+X_LN_FAIL_FOR=PREV run_g G5
+assert_eq "[G5] exit code" "1" "$RC_G"
+assert_eq "[G5] current still on NEWREL (repoint refused)" "$ROOT/releases/NEWREL" "$(readlink "$ROOT/current")"
+m="WARNING: current still points at the failed release $ROOT/releases/NEWREL (could not repoint it to $ROOT/releases/PREV) -- the next restart of ANY instance would start it; repoint current manually"
+assert_eq "[G5] could-not-repoint WARNING printed exactly once" "1" "$(grep -cxF "$m" "$OUT_G")"
+assert_eq "[G5] exit-time cleanup silent after the failure block decided" "0" "$(grep -c "interrupted deploy" "$OUT_G")"
+# G6: G4 shape, and the ROLLBACK's repoint to OLD fails -> the guard restores PREV.
+echo "--- scenario G6: G4 shape, rollback repoint to OLD fails; guard restores PREV ---" >&2
+reset_g PREV OLD PREV 3000
+X_LN_FAIL_FOR=OLD run_g G6
+assert_eq "[G6] exit code" "1" "$RC_G"
+assert_eq "[G6] current restored to its pre-deploy target PREV" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
+assert_eq "[G6] @3000 restart count (forward only; its rollback never restarted it)" "1" "$(restarts 3000)"
+for m in "ROLLBACK FAILED for novada-mcp@3000: could not repoint current to $ROOT/releases/OLD" \
+         "current was left on the failed release $ROOT/releases/NEWREL -- repointed to its pre-deploy target $ROOT/releases/PREV"; do
+  if grep -qxF "$m" "$OUT_G"; then echo "ok: [G6] line present: [$m]" >&2; else fail "[G6] line missing: [$m]"; fi
+done
+rm -f "$BIN/ln"
+
+# G3 again: the "no pre-deploy current" WARNING is printed once (the exit-time
+# safety net below must not repeat it after the failure block already decided).
+reset_g "" "" PREV 3000
+run_g G3b
+m="WARNING: current still points at the failed release $ROOT/releases/NEWREL (no pre-deploy current to restore) -- the next restart of ANY instance would start it; repoint current manually"
+assert_eq "[G3b] no-pre-deploy-current WARNING printed exactly once" "1" "$(grep -cxF "$m" "$OUT_G")"
+assert_eq "[G3b] exit-time cleanup silent after the failure block decided" "0" "$(grep -c "interrupted deploy" "$OUT_G")"
+
+# G7 (review finding 3): a DANGLING pre-deploy current is reported as such, not as "none".
+echo "--- scenario G7: pre-deploy current dangling (-> releases/GONE) ---" >&2
+reset_g "" "" PREV 3000
+ln -sfn "$ROOT/releases/GONE" "$ROOT/current"
+run_g G7
+assert_eq "[G7] current left on NEWREL (a dangling target is not restored)" "$ROOT/releases/NEWREL" "$(readlink "$ROOT/current")"
+m="WARNING: current still points at the failed release $ROOT/releases/NEWREL (pre-deploy current was dangling -> $ROOT/releases/GONE; not restored) -- the next restart of ANY instance would start it; repoint current manually"
+if grep -qxF "$m" "$OUT_G"; then echo "ok: [G7] dangling WARNING present" >&2; else fail "[G7] line missing: [$m]"; fi
+
+# ─── 10. Scenario I (review 2026-11-28 finding 1): the deploy is INTERRUPTED
+# (Ctrl-C / SIGTERM / ssh drop -> SIGHUP) after `current` was switched ─────
+# The exit-time cleanup must put `current` back on its pre-deploy target,
+# unless a rollback already repointed it; a finished deploy is never undone.
+# run_kill <label> <signal> <condition>: start the run in the background,
+# wait (<= 20 s) until <condition> holds, then send <signal>; sets OUT_G/RC_G.
+# KILL_POLL_S: health-poll length for this run (default 30 = never ends first).
+run_kill() {
+  local label="$1" sig="$2" cond="$3" xp
+  OUT_G="$SANDBOX/output-$label.log"
+  NOVADA_MCP_HEALTH_POLL_S="${KILL_POLL_S:-30}" PATH="$BIN:$PATH" "$RUNNER_BASH" "$RUNNER" >"$OUT_G" 2>&1 &
+  xp=$!
+  for _ in $(seq 1 200); do eval "$cond" && break; sleep 0.1; done
+  eval "$cond" || fail "[$label] precondition never reached within 20s: $cond"
+  kill "-$sig" "$xp"
+  wait "$xp"; RC_G=$?
+  cat "$OUT_G" >&2
+  echo "--- end scenario $label output (exit code $RC_G) ---" >&2
+}
+for sig in TERM HUP; do
+  # I1: killed during @3000's failing health poll on NEWREL (before any rollback).
+  echo "--- scenario I1-$sig: deploy killed (SIG$sig) mid forward pass ---" >&2
+  reset_g PREV PREV PREV 3000
+  run_kill "I1-$sig" "$sig" '[ "$(restarts 3000)" = 1 ]'
+  if [ "$RC_G" != 0 ]; then echo "ok: [I1-$sig] killed run exits non-zero ($RC_G)" >&2; else fail "[I1-$sig] killed run exited 0"; fi
+  assert_eq "[I1-$sig] current back on its pre-deploy target PREV" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
+  assert_eq "[I1-$sig] @3001 never touched" "0" "$(restarts 3001)"
+  m="DEPLOY INTERRUPTED: current was left on the release of the interrupted deploy $ROOT/releases/NEWREL -- repointed to its pre-deploy target $ROOT/releases/PREV"
+  if grep -qxF "$m" "$OUT_G"; then echo "ok: [I1-$sig] line present" >&2; else fail "[I1-$sig] line missing: [$m]"; fi
+done
+# I2: killed AFTER the rollback repointed current to @3000's own OLD (OLD is
+# also unhealthy, so the rollback's health poll is still running) -> OLD stands.
+# 8 s polls: the forward poll ends inside run_kill's 20 s wait, the rollback's does not.
+echo "--- scenario I2: killed during the rollback, after it repointed current to OLD ---" >&2
+reset_g PREV OLD PREV 3000
+touch "$STATE/health-fail-3000-$(echo "$ROOT/releases/OLD" | tr '/' '_')"
+KILL_POLL_S=8 run_kill I2 TERM '[ "$(readlink "$ROOT/current")" = "$ROOT/releases/OLD" ] && [ "$(restarts 3000)" = 2 ]'
+assert_eq "[I2] current = the rollback's target OLD (not overridden by the exit cleanup)" "$ROOT/releases/OLD" "$(readlink "$ROOT/current")"
+if grep -q "DEPLOY INTERRUPTED" "$OUT_G"; then fail "[I2] exit cleanup fired although the rollback had already moved current"; else echo "ok: [I2] exit cleanup did not fire" >&2; fi
+# I3: a deploy that FINISHES is never undone by the exit cleanup.
+echo "--- scenario I3: successful deploy ---" >&2
+reset_g PREV PREV PREV none
+# REL: normally set by the ssh line (the test slice skips it); no settle needed here.
+REL=NEWREL NOVADA_MCP_ROLL_SETTLE_S=0 run_g I3
+assert_eq "[I3] exit code" "0" "$RC_G"
+assert_eq "[I3] current stays on NEWREL after a finished deploy" "$ROOT/releases/NEWREL" "$(readlink "$ROOT/current")"
+if grep -q "^DEPLOYED " "$OUT_G" && ! grep -q "DEPLOY INTERRUPTED\|repointed to its pre-deploy target" "$OUT_G"; then echo "ok: [I3] DEPLOYED and no restore" >&2; else fail "[I3] expected DEPLOYED and no restore line"; fi
 for port in 3000 3001; do
   [ -f "$STATE/port-${port}.pid" ] && kill "$(cat "$STATE/port-${port}.pid")" 2>/dev/null
 done
