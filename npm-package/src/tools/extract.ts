@@ -110,28 +110,70 @@ type EscalationSkipReason =
   | "fields_unresolved"
   | "render_bot_challenge"
   | "render_failed"
-  | "browser_failed";
+  | "browser_failed"
+  | "near_empty";
 
 type SkippedTier = "render" | "browser";
+/** What batch mode did not do: switch to a tier, or try the archive.org (Wayback) rescue. */
+type SkippedStep = SkippedTier | "archive";
+
+/** One row per skipped step: the status label, the "NOT retried with …" phrase and the
+ *  markdown header note. */
+const SKIPPED_STEP_TEXT: Record<SkippedStep, { status: string; retriedWith: string; headerNote: string }> = {
+  render: { status: "needs_render", retriedWith: "JS rendering", headerNote: "batch mode does not switch to render" },
+  browser: { status: "needs_browser", retriedWith: "a full browser", headerNote: "batch mode does not switch to browser" },
+  archive: {
+    status: "needs_archive_fallback",
+    retriedWith: "the archive.org (Wayback Machine) fallback",
+    headerNote: "batch mode does not try the archive.org fallback",
+  },
+};
+
+/** The caller's parameters a follow-up call must re-attach (they change the result). */
+type FollowUpArgs = Pick<ExtractParams, "fields" | "format" | "query" | "country" | "max_chars" | "clean" | "wait_for" | "wait_ms" | "project">;
 
 interface EscalationSkipRow {
   /** What the starting tier returned — first clause of the agent-facing sentence. */
   text: string;
-  /** The tier the single-URL path would have switched to (drives status:needs_<tier>). */
-  nextTier: SkippedTier;
+  /** What the single-URL path would have done next (drives the status label). */
+  nextTier: SkippedStep;
   /** The exact follow-up call that gets the missing content. */
-  followUp: (url: string, fields: readonly string[] | undefined) => string;
+  followUp: (url: string, args: FollowUpArgs) => string;
 }
 
-/** The ONE builder for a follow-up call: every row goes through it, so the caller's
- *  `fields` are never dropped (copying the call must extract the same fields). */
-const followUpCall = (url: string, fields: readonly string[] | undefined, render?: SkippedTier): string =>
-  `novada_extract(url="${url}"${render ? `, render="${render}"` : ""}${fields && fields.length > 0 ? `, fields=${JSON.stringify(fields)}` : ""})`;
+/**
+ * Every caller parameter that changes the result, in the order it is re-attached to a
+ * follow-up call. One ROW per parameter; `render` is not here (each row picks its own),
+ * and `format` is omitted at its default so a call without it reads exactly as before.
+ * Extending = a new row.
+ */
+const FOLLOW_UP_PARAMS: ReadonlyArray<{ key: keyof FollowUpArgs; omit: (v: unknown) => boolean }> = [
+  { key: "fields", omit: (v) => !Array.isArray(v) || v.length === 0 },
+  { key: "format", omit: (v) => v === undefined || v === "markdown" },
+  { key: "query", omit: (v) => v === undefined || v === "" },
+  { key: "country", omit: (v) => v === undefined },
+  { key: "max_chars", omit: (v) => v === undefined },
+  { key: "clean", omit: (v) => v === undefined },
+  { key: "wait_for", omit: (v) => v === undefined || v === "" },
+  { key: "wait_ms", omit: (v) => v === undefined },
+  { key: "project", omit: (v) => v === undefined || v === "" },
+];
+
+/** The ONE builder for a follow-up call: every row goes through it, so no caller
+ *  parameter that changes the result is ever dropped (copying the call must return the
+ *  same kind of result). */
+const followUpCall = (url: string, args: FollowUpArgs, render?: SkippedTier): string => {
+  const extra = FOLLOW_UP_PARAMS
+    .filter(({ key, omit }) => !omit(args[key]))
+    .map(({ key }) => `, ${key}=${JSON.stringify(args[key])}`)
+    .join("");
+  return `novada_extract(url="${url}"${render ? `, render="${render}"` : ""}${extra})`;
+};
 /** Single-URL auto calls do switch tiers for these reasons, so "call it alone" works. */
-const followUpAloneOrRender = (url: string, fields: readonly string[] | undefined): string =>
-  `call ${followUpCall(url, fields)} on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly`;
-const followUpWithRender = (mode: SkippedTier) => (url: string, fields: readonly string[] | undefined): string =>
-  `call ${followUpCall(url, fields, mode)}`;
+const followUpAloneOrRender = (url: string, args: FollowUpArgs): string =>
+  `call ${followUpCall(url, args)} on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly`;
+const followUpWithRender = (mode: SkippedTier) => (url: string, args: FollowUpArgs): string =>
+  `call ${followUpCall(url, args, mode)}`;
 
 const ESCALATION_SKIP_REASONS: Record<EscalationSkipReason, EscalationSkipRow> = {
   js_heavy: {
@@ -152,12 +194,19 @@ const ESCALATION_SKIP_REASONS: Record<EscalationSkipReason, EscalationSkipRow> =
   fields_unresolved: {
     text: "none of the requested fields were found in the static HTML (the values may be JavaScript-rendered)",
     nextTier: "render",
-    followUp: (url, fields) =>
-      `call ${followUpCall(url, fields, "render")} — a call without render="render" does not re-fetch for missing fields`,
+    followUp: (url, args) =>
+      `call ${followUpCall(url, args, "render")} — a call without render="render" does not re-fetch for missing fields`,
   },
   render_bot_challenge: { text: "the JS-render fetch returned a bot-challenge page", nextTier: "browser", followUp: followUpWithRender("browser") },
   render_failed: { text: "the JS-render fetch failed (error, timeout or block)", nextTier: "browser", followUp: followUpWithRender("browser") },
   browser_failed: { text: "the browser fetch failed", nextTier: "render", followUp: followUpWithRender("render") },
+  // A single-URL call tries the archive.org (Wayback) rescue on a near-empty page; batch
+  // mode never does (each page is fetched once at its starting tier).
+  near_empty: {
+    text: "the page was near-empty at its starting tier",
+    nextTier: "archive",
+    followUp: (url, args) => `call ${followUpCall(url, args)} on this URL alone to allow the archive.org fallback`,
+  },
 };
 
 /** Batch mode: the skip reason for a start tier that FAILED (its row's nextTier is the
@@ -189,10 +238,10 @@ interface ExtractRunOptions {
 const newRunOutcome = (): ExtractRunOptions["outcome"] => ({ escalationSkipped: null, routeToPin: null });
 
 /** The one agent-facing sentence for a skipped tier switch — shared by the batch entry, JSON and markdown. */
-function buildEscalationSkippedInstruction(url: string, skip: EscalationSkip, fields: readonly string[] | undefined): string {
+function buildEscalationSkippedInstruction(url: string, skip: EscalationSkip, args: FollowUpArgs): string {
   const row = ESCALATION_SKIP_REASONS[skip.reason];
-  const retriedWith = row.nextTier === "browser" ? "a full browser" : "JS rendering";
-  return `status:needs_${row.nextTier} | ${row.text}. Batch mode (2+ URLs) fetches each URL once at its starting tier and never switches tiers on its own, so this URL was NOT retried with ${retriedWith}. Next: ${row.followUp(url, fields)}.`;
+  const step = SKIPPED_STEP_TEXT[row.nextTier];
+  return `status:${step.status} | ${row.text}. Batch mode (2+ URLs) fetches each URL once at its starting tier and never switches tiers on its own, so this URL was NOT retried with ${step.retriedWith}. Next: ${row.followUp(url, args)}.`;
 }
 
 /**
@@ -412,7 +461,7 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
         // records, at the source, any escalation the single-URL ladder would have made.
         const runOpts: ExtractRunOptions = { autoEscalate: false, outcome: newRunOutcome() };
         const skipInstruction = (skip: EscalationSkip | null): string | null =>
-          skip ? buildEscalationSkippedInstruction(url, skip, params.fields) : null;
+          skip ? buildEscalationSkippedInstruction(url, skip, params) : null;
         return extractSingle({ ...params, url }, apiKey, runOpts)
           .then(content => {
             const skip = runOpts.outcome.escalationSkipped;
@@ -634,7 +683,7 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
     if (skipped.length > 0) {
       summaryLines.push(`- ${skipped.length} of ${urls.length} URL(s) were not escalated (see escalation_skipped:true on their header line) — batch mode fetches each URL once at its starting tier and never switches tiers on its own. Next, per URL:`);
       for (const r of skipped) {
-        if (r.skip) summaryLines.push(`  - [${r.i + 1}/${urls.length}] ${ESCALATION_SKIP_REASONS[r.skip.reason].followUp(r.url, params.fields)}`);
+        if (r.skip) summaryLines.push(`  - [${r.i + 1}/${urls.length}] ${ESCALATION_SKIP_REASONS[r.skip.reason].followUp(r.url, params)}`);
       }
     }
     summaryLines.push(`- Inline content is a compact snippet (${perItemBudget} chars/item). Full content per page is saved to disk — see path: line below.`);
@@ -2489,12 +2538,13 @@ async function extractSingleInner(
   }
 
   // P2-1: Wayback Machine auto-fallback — when content is very poor, try archive.org
-  // Issue #42 (owner 2026-11-28): a batch URL whose tier switch was skipped is not sent to
-  // archive.org either — it was fetched once at its starting tier and its entry already
-  // names the follow-up call (single-URL behaviour unchanged).
+  // Issue #42 (owner 2026-11-28): batch mode never sends a URL to archive.org — each page
+  // is fetched once at its starting tier; a near-empty one is flagged instead, with the
+  // follow-up call (single-URL behaviour unchanged).
   let waybackFallback = false;
-  const waybackSkippedInBatch = batchNoEscalation && escalationOutcome.escalationSkipped !== null;
-  if (mainContent.length < 100 && quality.score < 20 && !html.startsWith("pdf_pages:") && !waybackSkippedInBatch) {
+  const waybackWarranted = mainContent.length < 100 && quality.score < 20 && !html.startsWith("pdf_pages:");
+  if (waybackWarranted && batchNoEscalation) recordEscalationSkip("near_empty");
+  if (waybackWarranted && !batchNoEscalation) {
     try {
       const archiveUrl = `https://web.archive.org/web/2024/${params.url}`;
       const wbResponse = await fetchViaProxy(archiveUrl, apiKey, { tool: "extract" });
@@ -2707,7 +2757,7 @@ async function extractSingleInner(
     recordEscalationSkip("fields_unresolved");
   }
   const escalationSkip = escalationOutcome.escalationSkipped;
-  const escalationSkipInstruction = escalationSkip ? buildEscalationSkippedInstruction(params.url, escalationSkip, params.fields) : null;
+  const escalationSkipInstruction = escalationSkip ? buildEscalationSkippedInstruction(params.url, escalationSkip, params) : null;
 
   // F14: the honest escalation-failed instruction, shared verbatim by the JSON path and
   // (via buildContextualAgentInstruction rule 0) the markdown path. Null unless the
@@ -2900,7 +2950,7 @@ async function extractSingleInner(
     // buried Agent Hints entry (the eval's exact complaint on quotes.toscrape.com/js/).
     ...(escalationFetchFailed ? [`escalation_failed: true — auto-escalation to render failed: ${headerLine(redactSecrets(escalationError ?? ""))}`] : []),
     // Issue #42: front-and-center like escalation_failed; the next action is in agent_instruction.
-    ...(escalationSkip ? [`escalation_skipped: true — ${ESCALATION_SKIP_REASONS[escalationSkip.reason].text}; batch mode does not switch to ${ESCALATION_SKIP_REASONS[escalationSkip.reason].nextTier} (see agent_instruction)`] : []),
+    ...(escalationSkip ? [`escalation_skipped: true — ${ESCALATION_SKIP_REASONS[escalationSkip.reason].text}; ${SKIPPED_STEP_TEXT[ESCALATION_SKIP_REASONS[escalationSkip.reason].nextTier].headerNote} (see agent_instruction)`] : []),
     ...(qualityDetailLine ? [qualityDetailLine] : []),
     `fetched_at: ${fetchedAt}`,
     // #22: omit extraction_quality when no fields were requested (n/a is noise).

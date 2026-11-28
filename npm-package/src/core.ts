@@ -194,7 +194,7 @@ export const _TOOL_DEFINITIONS: Array<{ name: string; description: string; input
   {
     name: "novada_extract",
     description: `Extract content from any URL. Uses a plain fetch first and switches to JS rendering or a full browser only when the page needs it. Batch mode: pass url as an array for up to 10 pages in parallel.
-**Batch mode does not auto-escalate:** with 2+ URLs and render="auto" (default), each page is fetched once at its starting tier — a plain fetch, or the tier the site is registered/remembered to need (render when that is browser and no browser is configured) — and never switches tiers on its own. A page that needed another tier is flagged \`escalation_skipped:true\` with the exact follow-up call (e.g. novada_extract on that single URL, or with render="render"/"browser"). Pass render="render"/"browser" to fetch every URL in the batch that way.
+**Batch mode does not auto-escalate:** with 2+ URLs and render="auto" (default), each page is fetched once at its starting tier — a plain fetch, or the tier the site is registered/remembered to need (render when that is browser and no browser is configured) — and never switches tiers or tries the archive.org fallback on its own. A page that needed another tier, or came back near-empty, is flagged \`escalation_skipped:true\` with the exact follow-up call, which keeps the caller's other parameters (e.g. novada_extract on that single URL, or with render="render"/"browser"). Pass render="render"/"browser" to fetch every URL in the batch that way.
 
 **Format selection:**
 - \`format="markdown"\` (default): full-page content for reading/analysis.

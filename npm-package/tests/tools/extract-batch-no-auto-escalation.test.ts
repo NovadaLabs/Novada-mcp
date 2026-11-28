@@ -21,6 +21,7 @@ import { novadaExtract } from "../../src/tools/extract.js";
 import { clearCache } from "../../src/_core/session-cache.js";
 import { clearRouteMemory, getRouteHint, recordRouteSuccess } from "../../src/_core/route-memory.js";
 import * as utilsIndex from "../../src/utils/index.js";
+import * as outputModule from "../../src/utils/output.js";
 
 vi.mock("axios");
 const mockedAxios = vi.mocked(axios);
@@ -439,7 +440,8 @@ describe("round 2 fix 2: cache / route-memory / JSON mutants", () => {
     expect(body.escalation_skipped).toBe(true);
     expect(body.escalation_skipped_reason).toBe("js_heavy");
     expect(String(body.agent_instruction)).toMatch(/^status:needs_render \| /);
-    expect(String(body.agent_instruction)).toContain(`novada_extract(url="${JS_SHELL_URL}")`);
+    // Round 3b: a non-default format is re-attached to the follow-up call.
+    expect(String(body.agent_instruction)).toContain(`novada_extract(url="${JS_SHELL_URL}", format="json")`);
   });
 });
 
@@ -553,10 +555,78 @@ describe("round 3 F3: batch skips the Wayback rescue for a URL whose escalation 
     expect(archiveCallsFor(SHELL_EVERYWHERE_URL)).toBe(1);
   });
 
-  it("MIRROR (owner scope): a batch URL with NO skipped escalation keeps the Wayback rescue (render-pinned, render returns a near-empty page)", async () => {
+});
+
+describe("round 3b (a): batch mode never tries the archive.org rescue; a near-empty page is flagged", () => {
+  it("a render-pinned URL that renders near-empty (no tier switch skipped): 0 archive.org calls, flagged near_empty with the follow-up", async () => {
     delete process.env.NOVADA_BROWSER_WS;
     const result = await novadaExtract({ urls: [PIN_RENDER_TINY_URL, RICH_URL], format: "markdown" } as never, API_KEY);
-    expect(entryHead(result, PIN_RENDER_TINY_URL).header).not.toContain("escalation_skipped");
+    expect(archiveCallsFor(PIN_RENDER_TINY_URL)).toBe(0);
+    expect(renderCallsFor(PIN_RENDER_TINY_URL)).toBe(1);
+    const { header, instruction } = entryHead(result, PIN_RENDER_TINY_URL);
+    expect(header).toContain("escalation_skipped:true");
+    expect(instruction).toBe(
+      `agent_instruction: status:needs_archive_fallback | the page was near-empty at its starting tier. Batch mode (2+ URLs) fetches each URL once at its starting tier and never switches tiers on its own, so this URL was NOT retried with the archive.org (Wayback Machine) fallback. Next: call novada_extract(url="${PIN_RENDER_TINY_URL}") on this URL alone to allow the archive.org fallback.`,
+    );
+    expect(result).toContain(`  - [1/2] call novada_extract(url="${PIN_RENDER_TINY_URL}") on this URL alone to allow the archive.org fallback`);
+  });
+
+  it("format=\"json\": the near-empty entry's body carries escalation_skipped_reason near_empty", async () => {
+    delete process.env.NOVADA_BROWSER_WS;
+    const result = await novadaExtract({ urls: [PIN_RENDER_TINY_URL, RICH_URL], format: "json" } as never, API_KEY);
+    const start = result.indexOf("{", result.indexOf(`### [1/2] OK: ${PIN_RENDER_TINY_URL}`));
+    const end = result.indexOf("\n\n---", start);
+    const body = JSON.parse(result.slice(start, end)) as Record<string, unknown>;
+    expect(body.escalation_skipped).toBe(true);
+    expect(body.escalation_skipped_reason).toBe("near_empty");
+    expect(String(body.agent_instruction)).toMatch(/^status:needs_archive_fallback \|/);
+  });
+
+  it("MIRROR: the same render-pinned URL alone still tries the archive.org rescue once", async () => {
+    delete process.env.NOVADA_BROWSER_WS;
+    const result = await novadaExtract({ url: PIN_RENDER_TINY_URL, format: "markdown" } as never, API_KEY);
     expect(archiveCallsFor(PIN_RENDER_TINY_URL)).toBe(1);
+    expect(result).not.toContain("escalation_skipped");
+  });
+
+  it("MIRROR: a verified rich page in a batch is not flagged near_empty", async () => {
+    const result = await novadaExtract({ urls: [RICH_URL, RICH2_URL], format: "markdown" } as never, API_KEY);
+    expect(result).not.toContain("escalation_skipped");
+    expect(archiveCallsFor(RICH_URL)).toBe(0);
+  });
+});
+
+describe("round 3b (b): the follow-up re-attaches every caller parameter that changes the result", () => {
+  it("fields, format, query, country, max_chars, clean, wait_for, wait_ms, project are all re-attached (entry + Agent Hints)", async () => {
+    vi.spyOn(outputModule, "saveOutput").mockResolvedValue({ filePath: "", summary: "" } as never);
+    const result = await novadaExtract({
+      urls: [JS_SHELL_URL, RICH_URL], fields: ["price"], format: "text", query: "price \"now\"", country: "de",
+      max_chars: 5000, clean: true, wait_for: ".price", wait_ms: 500, project: "p1",
+    } as never, API_KEY);
+    const call = `novada_extract(url="${JS_SHELL_URL}", fields=["price"], format="text", query="price \\"now\\"", country="de", max_chars=5000, clean=true, wait_for=".price", wait_ms=500, project="p1")`;
+    expect(entryHead(result, JS_SHELL_URL).instruction).toContain(`Next: call ${call} on this URL alone`);
+    expect(result).toContain(`  - [1/2] call ${call} on this URL alone`);
+  });
+
+  it("render-tier follow-up keeps render=\"browser\" first, then the caller's parameters", async () => {
+    spyBrowser(async () => RICH_HTML);
+    try {
+      const result = await novadaExtract({ urls: [PIN_RENDER_CHALLENGE_URL, RICH_URL], country: "us", clean: false, format: "markdown" } as never, API_KEY);
+      expect(entryHead(result, PIN_RENDER_CHALLENGE_URL).instruction).toContain(
+        `Next: call novada_extract(url="${PIN_RENDER_CHALLENGE_URL}", render="browser", country="us", clean=false).`,
+      );
+    } finally {
+      delete process.env.NOVADA_BROWSER_WS;
+    }
+  });
+
+  it("MIRROR: with none of them given (format at its default) the follow-up text is unchanged", async () => {
+    const result = await novadaExtract({ urls: [JS_SHELL_URL, BLOCKED_URL], format: "markdown" } as never, API_KEY);
+    expect(entryHead(result, JS_SHELL_URL).instruction).toContain(
+      `Next: call novada_extract(url="${JS_SHELL_URL}") on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly.`,
+    );
+    expect(entryHead(result, BLOCKED_URL).instruction).toContain(
+      `Next: call novada_extract(url="${BLOCKED_URL}") on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly.`,
+    );
   });
 });
