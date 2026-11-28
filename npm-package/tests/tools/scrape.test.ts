@@ -1634,21 +1634,28 @@ describe("novadaScrape — upstream business code 11007 ('Scene error')", () => 
   // a submit envelope on an HTTP status that alone says nothing specific (400 →
   // UNKNOWN) is classified by the SAME table as the identical envelope on
   // HTTP 200 — one table, status-independent.
-  for (const code of [11006, 11009, 11004, 11000, 500, 10000]) {
-    it(`HTTP 400 with body {code:${code}} classifies exactly like the HTTP-200 envelope {code:${code}}`, async () => {
-      mockApiError(code, `upstream ${code}`);
-      const viaOk = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
-      vi.clearAllMocks();
-      mockHttpError({ code, data: null, msg: `upstream ${code}` });
-      const via400 = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
-      expect(via400).toBeInstanceOf(NovadaError);
-      expect(viaOk).toBeInstanceOf(NovadaError);
-      expect(via400.code).toBe(viaOk.code);
-      expect(via400.retryable).toBe(viaOk.retryable);
-      expect(via400.detail).toBe(viaOk.detail);
-      expect(via400.message).toBe(viaOk.message);
-      expect(via400.message).not.toContain("Request failed with status code 400");
-    });
+  // Round 2 (review F1): extended to 5xx — a KNOWN code takes the table's class
+  // and retryable flag whatever the status (502 + 11000 is a permanent invalid
+  // key, never "retry"); codes the table maps to API_DOWN stay retryable.
+  for (const status of [400, 502]) {
+    for (const code of [11006, 11009, 11004, 11000, 11007, 11008, 50001, 500, 10000]) {
+      it(`HTTP ${status} with body {code:${code}} classifies exactly like the HTTP-200 envelope {code:${code}}`, async () => {
+        mockApiError(code, `upstream ${code}`);
+        const viaOk = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+        vi.clearAllMocks();
+        mockHttpError({ code, data: null, msg: `upstream ${code}` }, status);
+        const viaHttp = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+        expect(viaHttp).toBeInstanceOf(NovadaError);
+        expect(viaOk).toBeInstanceOf(NovadaError);
+        expect(viaHttp.code).toBe(viaOk.code);
+        expect(viaHttp.retryable).toBe(viaOk.retryable);
+        expect(viaHttp.detail).toBe(viaOk.detail);
+        expect(viaHttp.message).toBe(viaOk.message);
+        expect(viaHttp.businessCode).toBe(code);
+        expect(viaHttp.message).not.toContain(`Request failed with status code ${status}`);
+        expect(viaHttp.message).not.toContain("temporarily unavailable");
+      });
+    }
   }
 
   it("guard: HTTP 429 carrying {code:11007} stays RATE_LIMITED — the status-based classification wins", async () => {
@@ -1767,14 +1774,117 @@ describe("novadaScrape — upstream envelope code on a non-2xx submit (lane S)",
     expect(err.businessCode).toBeUndefined();
   });
 
-  it("HTTP 502 with a code whose row disagrees with the status (11007) keeps the STATUS class, still names the code", async () => {
-    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 11007, data: null, msg: "Scene error" }, 502));
+  // Round 2 (review F1): a permanent cause on a 5xx is never sold as "retry".
+  for (const [code, expected] of [
+    [11000, NovadaErrorCode.INVALID_API_KEY],
+    [11004, NovadaErrorCode.INSUFFICIENT_BALANCE],
+    [11007, NovadaErrorCode.PRODUCT_UNAVAILABLE],
+    [11008, NovadaErrorCode.INVALID_PARAMS],
+  ] as const) {
+    it(`HTTP 502 + permanent code ${code} takes the table class ${expected}, non-retryable, one submit`, async () => {
+      mockedAxios.post.mockRejectedValue(makeHttpError({ code, data: null, msg: `upstream ${code}` }, 502));
+      const err = (await captureThrown(runBing)) as NovadaError;
+      expect(err.code).toBe(expected);
+      expect(err.retryable).toBe(false);
+      expect(err.businessCode).toBe(code);
+      expect(err.toAgentString()).toContain("retry_recommended: false");
+      expect(err.toAgentString()).toContain(`${code}`);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("round 2 (F2): HTTP 400 {code:11006} through the not_activated rewrite still carries the literal code", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 11006, data: null, msg: "Scraper error" }, 400));
     const err = (await captureThrown(runBing)) as NovadaError;
-    expect(err.code).toBe(NovadaErrorCode.API_DOWN);
-    expect(err.retryable).toBe(true);
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.detail).toBe("not_activated");
+    expect(err.message).toContain("upstream code 11006");
+    expect(err.businessCode).toBe(11006);
+  });
+
+  it("round 2 (F2): HTTP-200 {code:11006} through the rewrite also carries the literal code", async () => {
+    mockApiError(11006, "Scraper error");
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.detail).toBe("not_activated");
+    expect(err.message).toContain("upstream code 11006");
+    expect(err.businessCode).toBe(11006);
+  });
+
+  it("round 2 (F2): HTTP 402 {code:11004} is INSUFFICIENT_BALANCE (table), never 'activate a product'", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 11004, data: null, msg: "Insufficient balance" }, 402));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.code).toBe(NovadaErrorCode.INSUFFICIENT_BALANCE);
+    expect(err.retryable).toBe(false);
+    expect(err.businessCode).toBe(11004);
+    expect(err.message).toContain("code 11004");
+    expect(err.message).not.toMatch(/not_activated|Activate at/);
+  });
+
+  it("round 2 (F2): HTTP 402 with an unknown code keeps the status class but the rewrite keeps the code", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 77777, data: null, msg: "mystery" }, 402));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.message).toContain("upstream code 77777");
+    expect(err.businessCode).toBe(77777);
+  });
+
+  it("mirror (F2): HTTP 402 with a non-envelope body is unchanged (rewrite, no code note)", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError("Payment Required", 402));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.detail).toBe("not_activated");
+    expect(err.message).not.toContain("upstream code");
+    expect(err.businessCode).toBeUndefined();
+  });
+
+  it("round 2 (F3): an HTTP-200 envelope with an over-long msg is capped at 300 chars too", async () => {
+    mockApiError(10000, "y".repeat(5000));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.businessCode).toBe(10000);
+    expect(err.message).toContain("y".repeat(300));
+    expect(err.message).not.toContain("y".repeat(301));
+  });
+
+  it("round 2 (F4): poll-step HTTP 400 {code:11007} maps to B's scene error (PRODUCT_UNAVAILABLE, no resume)", async () => {
+    mockedAxios.post.mockResolvedValue(SUBMIT_OK);
+    mockedAxios.get.mockRejectedValue(makeHttpError({ code: 11007, data: null, msg: "Scene error" }, 400));
+    const err = (await captureThrown(() =>
+      novadaScrape(
+        { platform: "amazon.com", operation: "amazon_product_by-keywords", params: { keyword: "iphone" }, format: "markdown", limit: 20 },
+        "test-key",
+      ),
+    )) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.retryable).toBe(false);
     expect(err.businessCode).toBe(11007);
-    expect(err.message).toContain("code 11007");
     expect(err.message).toContain("Scene error");
+    expect(err.message).not.toContain('task_id="test-task-123"');
+  });
+
+  it("round 2 (F2): a backend_broken op's notice rewrap keeps businessCode", async () => {
+    mockApiError(11004, "Insufficient balance");
+    const err = (await captureThrown(() =>
+      novadaScrape(
+        { platform: "shein.com", operation: "shein_products_keyword", params: { keyword: "dress" }, format: "markdown", limit: 20 },
+        "test-key",
+      ),
+    )) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.message).toContain("currently failing on the backend");
+    expect(err.businessCode).toBe(11004);
+  });
+
+  it("round 2 (F2): every submit-table row carries its code (businessCode + detail)", async () => {
+    const { submitScrapeTask } = await import("../../src/tools/scrape.js");
+    for (const code of [50001, 50002, 50003, 500, 11006, 11007, 11008, 10000, 11004, 11000]) {
+      vi.clearAllMocks();
+      mockApiError(code, `upstream ${code}`);
+      const err = (await captureThrown(() => submitScrapeTask("test-key", "bing.com", "bing_search", { q: "a" }))) as NovadaError;
+      expect(err, `code ${code}`).toBeInstanceOf(NovadaError);
+      expect(err.businessCode, `code ${code}`).toBe(code);
+      expect(err.detail, `code ${code}`).toBe(`code ${code}`);
+    }
   });
 
   it("HTTP 502 with an unmapped code keeps API_DOWN and surfaces code + msg", async () => {

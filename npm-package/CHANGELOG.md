@@ -6,6 +6,13 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+### Fixed
+- **`novada_scrape_duckduckgo` (and `novada_scrape` on duckduckgo.com) results now carry a top-level `link`**: upstream puts the result URL only at `source.link`. `novada_search` already mapped it; both now share one mapping, and a record that already has `link` or `url` is unchanged.
+- **Scraper errors returned with an HTTP error status now carry the upstream code and message**: e.g. bing's HTTP 502 `{"code":10000,"msg":"serp capture failed"}` used to surface as "Novada API is temporarily unavailable." A known code takes the same class and retry flag as on an HTTP-200 response (502 + an invalid-key code is permanent, not "retry"); an unknown code keeps the status's class and still shows the code. Upstream messages are capped at 300 characters.
+
+### Changed
+- **`novadaScraperSubmit()` (library export) now throws a `NovadaError` instead of the raw `AxiosError`** when an HTTP 4xx/5xx response (other than 401/403/429) carries a scraper envelope code. Callers that checked `instanceof AxiosError` or `.response.status` for these responses should read `code`, `retryable` and `businessCode` on the `NovadaError`. Non-envelope bodies and 401/403/429 are still re-thrown as the raw `AxiosError`.
+
 ---
 
 ## [0.9.52] — 2026-11-19
