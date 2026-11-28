@@ -184,7 +184,9 @@ const ESCALATION_SKIP_REASONS: Record<EscalationSkipReason, EscalationSkipRow> =
   },
   bot_challenge: { text: "the static fetch returned a bot-challenge page", nextTier: "render", followUp: followUpAloneOrRender },
   low_content: { text: "the static fetch returned little or no usable content", nextTier: "render", followUp: followUpAloneOrRender },
-  hydration_suspect: { text: "a data table on the page is empty until JavaScript fills it in", nextTier: "render", followUp: followUpAloneOrRender },
+  // I46: the recorded skip carries a `detail` naming the actual shape(s); this row text is
+  // only the shape-neutral fallback.
+  hydration_suspect: { text: "values on the page are empty until JavaScript fills them in", nextTier: "render", followUp: followUpAloneOrRender },
   static_blocked: {
     text: "the static fetch was blocked (an anti-bot, rate-limit or edge-error response)",
     nextTier: "render",
@@ -221,6 +223,8 @@ const TIER_FAILURE_SKIP_REASON: Record<"static" | "render" | "browser", Escalati
 /** Which tier switch batch mode skipped. The row in ESCALATION_SKIP_REASONS holds the rest. */
 interface EscalationSkip {
   reason: EscalationSkipReason;
+  /** I46: a more specific replacement for the row text (e.g. which hydration shape). */
+  detail?: string;
 }
 
 /** Per-call options the batch wrapper passes to extractSingle; never part of the public schema. */
@@ -242,7 +246,7 @@ const newRunOutcome = (): ExtractRunOptions["outcome"] => ({ escalationSkipped: 
 function buildEscalationSkippedInstruction(url: string, skip: EscalationSkip, args: FollowUpArgs): string {
   const row = ESCALATION_SKIP_REASONS[skip.reason];
   const step = SKIPPED_STEP_TEXT[row.nextTier];
-  return `status:${step.status} | ${row.text}. Batch mode (2+ URLs) fetches each URL once at its starting tier and ${step.rule}, so this URL was NOT retried with ${step.retriedWith}. Next: ${row.followUp(url, args)}.`;
+  return `status:${step.status} | ${skip.detail ?? row.text}. Batch mode (2+ URLs) fetches each URL once at its starting tier and ${step.rule}, so this URL was NOT retried with ${step.retriedWith}. Next: ${row.followUp(url, args)}.`;
 }
 
 /**
@@ -1555,6 +1559,22 @@ const HYDRATION_SHAPE_ORDER: readonly HydrationShape[] = [
   "table", "definition_list", "output", "client_binding", "unrendered_template", "aria_busy",
 ];
 
+/** Agent-facing phrase per shape (batch skip text, I46 R3b-6). */
+const HYDRATION_SHAPE_PHRASE: Record<HydrationShape, string> = {
+  table: "a data table",
+  definition_list: "a label/value list (<dl>)",
+  output: "a calculator result (<output>)",
+  client_binding: "a client-side bound value (x-text / v-text / ng-bind / data-bind)",
+  unrendered_template: "an unrendered {{ }} template value",
+  aria_busy: "a region marked aria-busy (still loading)",
+};
+
+function describeHydrationShapes(shapes: readonly HydrationShape[]): string {
+  if (shapes.length === 0) return ESCALATION_SKIP_REASONS.hydration_suspect.text;
+  const list = shapes.map((sh) => HYDRATION_SHAPE_PHRASE[sh]).join(", ");
+  return `${list} on the page ${shapes.length > 1 ? "are" : "is"} empty until JavaScript fills ${shapes.length > 1 ? "them" : "it"} in (hydration_suspect: ${shapes.join(",")})`;
+}
+
 export interface CollapsedSections {
   included: number;
   not_loaded: number;
@@ -1563,6 +1583,8 @@ export interface CollapsedSections {
 interface CompletenessAnalysis {
   shapes: HydrationShape[];
   collapsed: CollapsedSections;
+  /** The pass threw on THIS document: signals are unknown, not absent. */
+  failed?: true;
 }
 
 /** Minimal domhandler node view (cheerio's parsed tree). */
@@ -1615,16 +1637,21 @@ const NON_TEXT_VALUE_TAGS = new Set(["input", "select", "textarea", "button", "i
 const ARIA_BUSY_CONTAINER_TAGS = new Set(["div", "section", "main", "article", "table", "tbody", "ul", "ol", "dl"]);
 const ARIA_BUSY_CONTAINER_ROLES = new Set(["region", "table", "grid", "list", "feed"]);
 
+/** "loading" anywhere in a text node (table no-rows rule); scanned on a capped head. */
+const LOADING_WORD = /loading/i;
+const LOADING_SCAN_MAX = 4096;
 /** Text summaries keep at most this many (whitespace-normalised) chars per element. */
 const SUMMARY_CAP = 64;
 /** Attributes whose value tells a client framework to supply the element's text. */
 const CLIENT_TEXT_BINDING_ATTRS = ["x-text", "x-html", "v-text", "v-html", "ng-bind", "ng-bind-html"];
-/** Binding expressions longer than this are not value slots and are never regex-tested. */
-const BINDING_EXPR_MAX = 200;
-/** Knockout's `data-bind` only counts when it binds text/html at the TOP level (not
- *  click/visible, and not a `text:` key nested inside a `css: {…}` object literal).
- *  Only ever run on a ≤BINDING_EXPR_MAX string. */
-const KNOCKOUT_TEXT_BINDING = /(^|,)\s*(text|html)\s*:/;
+/** Binding attributes longer than this are not value slots and are never regex-tested.
+ *  Defence in depth only — every operation on the expression is linear (R3b-4: real
+ *  Knockout `data-bind`s combine text: with attr/css/visible and run to 300+ chars). */
+const BINDING_EXPR_MAX = 2000;
+/** One top-level Knockout binding segment that binds text/html (`text: total`), not a
+ *  `text:` key nested inside a `css: {…}` object literal. Anchored; run per segment of a
+ *  ≤BINDING_EXPR_MAX string. Captures the bound value expression. */
+const KNOCKOUT_TEXT_SEGMENT = /^\s*(?:text|html)\s*:([\s\S]*)$/;
 /** …error/message/toast slots, matched as whole identifier segments (`errors.email`,
  *  `flash.message`) so `stats.errorRate` or `plan?.price` stay value bindings. */
 const NON_VALUE_BINDING_SEGMENT = /^(errors?|messages?|msg|toasts?|notifications?|notices?|alerts?|flash)$/i;
@@ -1676,8 +1703,14 @@ function textBindingExpr(attribs: Record<string, string>): string | null {
   }
   const kb = attribs["data-bind"];
   if (kb === undefined || kb.length > BINDING_EXPR_MAX) return null;
-  const topLevel = kb.replace(/\{[^{}]*\}/g, "");
-  return KNOCKOUT_TEXT_BINDING.test(topLevel) ? topLevel : null;
+  // Knockout: drop nested `{…}` object literals, then return the VALUE of the top-level
+  // text:/html: segment — the UI-state checks judge that value, not sibling bindings
+  // like `visible: a ? b : c` or `css: {error: …}`.
+  for (const segment of kb.replace(/\{[^{}]*\}/g, "").split(",")) {
+    const m = KNOCKOUT_TEXT_SEGMENT.exec(segment);
+    if (m) return m[1].trim();
+  }
+  return null;
 }
 
 /** The first SUMMARY_CAP+1 chars of `data` with whitespace runs collapsed to one
@@ -1704,6 +1737,11 @@ const NO_SIGNAL: CompletenessAnalysis = { shapes: [], collapsed: { included: 0, 
  *  kept (redacted, one line), readable through getCompletenessDiagnostics(). */
 let completenessFailures = 0;
 let lastCompletenessError: string | null = null;
+/** Test-only fault injection (never set in production code paths). */
+let completenessFaultForTest: (() => void) | null = null;
+export function setCompletenessFaultForTest(fault: (() => void) | null): void {
+  completenessFaultForTest = fault;
+}
 
 export function getCompletenessDiagnostics(): { failures: number; lastError: string | null } {
   return { failures: completenessFailures, lastError: lastCompletenessError };
@@ -1718,10 +1756,13 @@ function analyzePageCompleteness($doc: CheerioAPI): CompletenessAnalysis {
   try {
     result = runCompletenessPass($doc).result;
   } catch (e) {
-    // never let a detector failure break or block an extract — but record it
+    // never let a detector failure break or block an extract — but record it: a counter
+    // (tests), the per-document `failed` flag (surfaced on this call's result as
+    // completeness_check:"failed"), and ONE stderr line (stdout belongs to stdio MCP).
     completenessFailures++;
     lastCompletenessError = oneLineErr(e);
-    result = NO_SIGNAL;
+    result = { ...NO_SIGNAL, failed: true };
+    console.error(`[novada-mcp] extract: completeness check failed — hydration/collapsed signals unknown for this page: ${lastCompletenessError}`);
   }
   analysisCache.set($doc, result);
   return result;
@@ -1735,6 +1776,7 @@ export function analyzeCompletenessForTest($doc: CheerioAPI): { result: Complete
 }
 
 function runCompletenessPass($doc: CheerioAPI): { result: CompletenessAnalysis; visits: number; elements: number } {
+  if (completenessFaultForTest) completenessFaultForTest();
   let visits = 0;
   const root = $doc.root().get(0) as unknown as DomNode | undefined;
   if (!root || !root.children) return { result: NO_SIGNAL, visits, elements: 0 };
@@ -1855,7 +1897,7 @@ function runCompletenessPass($doc: CheerioAPI): { result: CompletenessAnalysis; 
   // links from pass 1 (the shared parsed document is never mutated).
   const n = nodes.length;
   const summary: string[] = new Array(n);
-  const valueBits = new Uint8Array(n);  // 1 = non-text value, 2 = table, 4 = loading marker (descendant), 8 = has visible text
+  const valueBits = new Uint8Array(n);  // 1 = non-text value, 2 = table, 4 = loading marker (descendant), 8 = has visible text, 16 = text contains "loading"
   const detailsHasBody = new Uint8Array(n); // closed <details>: content outside its <summary>
   for (let i = n - 1; i >= 0; i--) {
     visits++;
@@ -1878,6 +1920,9 @@ function runCompletenessPass($doc: CheerioAPI): { result: CompletenessAnalysis; 
           if (textMode) {
             if (text.length <= SUMMARY_CAP || (bits & 8) === 0) piece = normalizedHead(data);
             if (piece !== "" && piece !== " ") childBits = 8;
+            // the 0.9.50 table rule tests ALL table text for "loading", not just the
+            // 64-char summary: a per-node bit, case-insensitive scan of a capped head
+            if ((bits & 16) === 0 && data.length > 0 && LOADING_WORD.test(data.length > LOADING_SCAN_MAX ? data.slice(0, LOADING_SCAN_MAX) : data)) childBits |= 16;
           } else if (((bits & 8) === 0 || (isClosedDetails && !bodyHas)) && data.length > 0 && /\S/.test(data)) {
             childBits = 8;
           }
@@ -1927,7 +1972,7 @@ function runCompletenessPass($doc: CheerioAPI): { result: CompletenessAnalysis; 
     const rows = tableRows.get(t)!;
     const rowsToCheck = rows.body.length > 0 ? rows.body : rows.all.slice(1);
     if (rowsToCheck.length === 0) {
-      if (/loading/i.test(summary[t]) || (valueBits[t] & 4) !== 0) hit.add("table");
+      if ((valueBits[t] & 20) !== 0) hit.add("table"); // "loading" in its text, or a loading/skeleton/aria-busy marker
       continue;
     }
     for (const r of rowsToCheck) {
@@ -2058,6 +2103,11 @@ export function detectHydrationSuspect($doc: CheerioAPI): boolean {
   return analyzePageCompleteness($doc).shapes.length > 0;
 }
 
+/** True when the completeness pass failed on this document (fail-open happened). */
+function completenessCheckFailed($doc: CheerioAPI): boolean {
+  return analyzePageCompleteness($doc).failed === true;
+}
+
 /** Collapsed-by-default regions in the document — disclosure only, no escalation. */
 export function detectCollapsedSections($doc: CheerioAPI): CollapsedSections {
   return analyzePageCompleteness($doc).collapsed;
@@ -2103,8 +2153,12 @@ function buildCompletenessNote(
 function buildCompletenessHints(
   collapsed: CollapsedSections,
   completenessNote: string | null,
+  checkFailed = false,
 ): string[] {
   const hints: string[] = [];
+  if (checkFailed) {
+    hints.push(`[CHECK FAILED] completeness_check:failed — the hydration/collapsed-section check could not run on this page, so "no gap reported" here means UNKNOWN, not complete. If the numbers or sections you need are missing from the content above, retry with render="render" or load the page with novada_browser.`);
+  }
   if (completenessNote) hints.push(`[INCOMPLETE] ${completenessNote}`);
   if (collapsed.included > 0) {
     hints.push(`[COLLAPSED] collapsed_sections.included=${collapsed.included}: content from ${collapsed.included} collapsed/hidden section(s) IS included above. A browser's visible text (innerText) omits collapsed content, so a smaller live-page reading does not mean this extract is wrong — static HTML and the rendered page can disagree in either direction.`);
@@ -2180,8 +2234,8 @@ async function extractSingleInner(
   // narrowing can't freeze it at its initial null — same reason as isRenderFailed below.
   const escalationOutcome: ExtractRunOptions["outcome"] = runOpts?.outcome ?? newRunOutcome();
   /** Record the FIRST (root-cause) tier switch the single-URL path would have made here. */
-  const recordEscalationSkip = (reason: EscalationSkipReason): void => {
-    if (!escalationOutcome.escalationSkipped) escalationOutcome.escalationSkipped = { reason };
+  const recordEscalationSkip = (reason: EscalationSkipReason, detail?: string): void => {
+    if (!escalationOutcome.escalationSkipped) escalationOutcome.escalationSkipped = detail ? { reason, detail } : { reason };
   };
 
   // Phase 3: Session dedup cache — skip fetch if same URL+mode+format+fields was extracted recently
@@ -2996,7 +3050,8 @@ async function extractSingleInner(
       (hydrationSuspectPreEscalation || (quality.score < 40 && !quality.content_present));
   // Issue #42: batch mode records the re-fetch it would have made instead of making it.
   if (qualityEscalationWarranted && batchNoEscalation) {
-    recordEscalationSkip(hydrationSuspectPreEscalation ? "hydration_suspect" : "low_content");
+    if (hydrationSuspectPreEscalation && $doc !== null) recordEscalationSkip("hydration_suspect", describeHydrationShapes(detectHydrationSuspectShapes($doc)));
+    else recordEscalationSkip("low_content");
   }
   if (qualityEscalationWarranted && !batchNoEscalation) {
     escalationAttempted = true;
@@ -3244,6 +3299,8 @@ async function extractSingleInner(
   // that triggered escalation above actually got filled in, not just whether it looked
   // suspect on the original static fetch.
   const hydrationShapesFinal = $doc !== null ? detectHydrationSuspectShapes($doc) : [];
+  // I46 R3b-2: the pass failed (fail-open) on the served doc — say so on THIS result.
+  const completenessFailed = $doc !== null && completenessCheckFailed($doc);
   const hydrationSuspectFinal = hydrationShapesFinal.length > 0;
   // I46 (#46 classes 2+3): collapsed-by-default regions in the served doc — disclosure only.
   const collapsedSections: CollapsedSections = $doc !== null ? detectCollapsedSections($doc) : { included: 0, not_loaded: 0 };
@@ -3423,6 +3480,7 @@ async function extractSingleInner(
       ...(completenessNote ? { completeness_note: completenessNote } : {}),
       // I46 (#46 classes 2+3): collapsed-by-default regions — see detectCollapsedSections.
       ...(hasCollapsedSections ? { collapsed_sections: collapsedSections } : {}),
+      ...(completenessFailed ? { completeness_check: "failed" } : {}),
       ...(gitbookMdContent !== null ? { gitbook_md_fallback: true } : {}),
       ...(waybackFallback ? { wayback_fallback: true } : {}),
       // PARAM-HONESTY: country accepted but not applied — fires only when the caller
@@ -3487,7 +3545,7 @@ async function extractSingleInner(
     }
     if (isTruncated) hints.push(`Content truncated at ${maxChars} chars (full: ${totalChars}). Pass max_chars=${Math.min(maxChars * 2, 100000)} to get more.`);
     // I46 (#46): completeness disclosures (hydration gap / collapsed sections).
-    hints.push(...buildCompletenessHints(collapsedSections, completenessNote));
+    hints.push(...buildCompletenessHints(collapsedSections, completenessNote, completenessFailed));
     try { hints.push(`Discover more pages: novada_map(url="${new URL(params.url).origin}")`); } catch { /* ignore */ }
     // Wire output save — best-effort, never breaks the tool.
     // Add save path INTO the JSON object (not after it) to keep output parseable.
@@ -3545,7 +3603,7 @@ async function extractSingleInner(
     ...(extractionQuality !== "n/a" ? [`extraction_quality: ${extractionQuality}`] : []),
     `title: ${headerLine(title)}`,
     ...(description ? [`description: ${headerLine(description)}`] : []),
-    `chars:${contentLen}${isTruncated ? " (truncated)" : ""} | links:${allLinks.length}${autoEscalated ? ` | auto_escalated:true${autoEscalatedTo ? ` | escalated_to:${autoEscalatedTo}` : ""}` : ""}${detectedAntiBot ? ` | anti_bot:${detectedAntiBot} | resolved:${antiBotResolved}` : ""}${hydrationSuspectFinal ? ` | hydration_suspect:true` : ""}${hasCollapsedSections ? ` | collapsed_sections:included=${collapsedSections.included},not_loaded=${collapsedSections.not_loaded}` : ""}${pdfPages !== null ? ` | pdf:true | pages:${pdfPages}` : ""}${metaExtra}`,
+    `chars:${contentLen}${isTruncated ? " (truncated)" : ""} | links:${allLinks.length}${autoEscalated ? ` | auto_escalated:true${autoEscalatedTo ? ` | escalated_to:${autoEscalatedTo}` : ""}` : ""}${detectedAntiBot ? ` | anti_bot:${detectedAntiBot} | resolved:${antiBotResolved}` : ""}${hydrationSuspectFinal ? ` | hydration_suspect:true` : ""}${hasCollapsedSections ? ` | collapsed_sections:included=${collapsedSections.included},not_loaded=${collapsedSections.not_loaded}` : ""}${completenessFailed ? ` | completeness_check:failed` : ""}${pdfPages !== null ? ` | pdf:true | pages:${pdfPages}` : ""}${metaExtra}`,
     ``,
   ];
 
@@ -3741,7 +3799,7 @@ async function extractSingleInner(
     lines.push(`- No usable content on static mode — try render="render" for JS-heavy or anti-bot protected pages.`);
   }
   // I46 (#46): completeness disclosures (hydration gap / collapsed sections).
-  for (const hint of buildCompletenessHints(collapsedSections, completenessNote)) {
+  for (const hint of buildCompletenessHints(collapsedSections, completenessNote, completenessFailed)) {
     lines.push(`- ${hint}`);
   }
   if (isTruncated) {

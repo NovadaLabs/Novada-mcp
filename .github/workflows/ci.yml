@@ -73,6 +73,16 @@ jobs:
       - name: Test (with coverage thresholds)
         run: npm run test:coverage
 
+      # I46 (issue #46, round 3c): wall-clock and t(4N)/t(N) scaling checks for the
+      # extract completeness detectors. Opt-in (NOVADA_PERF=1) and WITHOUT coverage: v8
+      # instrumentation roughly doubles timings, and milliseconds measure the machine.
+      # The deterministic visit-count gate for the same detectors runs in the default
+      # suite above (coverage included).
+      - name: Extract detector timing (opt-in, no coverage)
+        env:
+          NOVADA_PERF: "1"
+        run: npx vitest run tests/tools/extract-issue46-perf.test.ts
+
       - name: Lint
         run: npm run lint
 

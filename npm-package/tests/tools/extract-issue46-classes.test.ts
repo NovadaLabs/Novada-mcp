@@ -29,11 +29,22 @@ import {
   detectHydrationSuspect,
   detectHydrationSuspectShapes,
   detectCollapsedSections,
+  analyzeCompletenessForTest,
+  setCompletenessFaultForTest,
 } from "../../src/tools/extract.js";
 import { clearCache } from "../../src/_core/session-cache.js";
 
 function doc(html: string) {
   return cheerio.load(html);
+}
+
+/** Deterministic linearity bound (round 3c: no wall-clock limits in the default suite —
+ *  those live behind NOVADA_PERF=1 in extract-issue46-perf.test.ts). A super-linear
+ *  regression in the pass shows up here as visits ≫ 3 × elements; one outside the pass
+ *  (a backtracking regex) hangs and fails on vitest's test timeout. */
+function expectLinear($: cheerio.CheerioAPI): void {
+  const { visits } = analyzeCompletenessForTest($);
+  expect(visits).toBeLessThanOrEqual(3 * $("*").length);
 }
 
 // ─── Class 1: non-table widgets — unit ─────────────────────────────────────────
@@ -218,12 +229,10 @@ describe("Class 2/3 — detectCollapsedSections", () => {
 // ─── Independent review round 1 (2026-11-28): CRITICAL/HIGH/MEDIUM findings ───
 
 describe("review r1 — bounded cost on hostile/large pages", () => {
-  it("CRITICAL ReDoS: a 40-repeat `{{a|b:|c:…` payload (no closing braces) in visible text AND in an inline <script> is rejected in well under a second", () => {
+  it("CRITICAL ReDoS: a 40-repeat `{{a|b:|c:…` payload (no closing braces) in visible text AND in an inline <script> is rejected (a regression hangs → fails on the test timeout)", () => {
     const payload = "{{a|b" + ":|c".repeat(40);
     const $ = doc(`<main><p>${payload}</p></main><script>var x = "${payload}";</script>`);
-    const t0 = Date.now();
     const shapes = detectHydrationSuspectShapes($);
-    expect(Date.now() - t0).toBeLessThan(500);
     expect(shapes).not.toContain("unrendered_template");
   });
 
@@ -232,9 +241,8 @@ describe("review r1 — bounded cost on hostile/large pages", () => {
       `<h3><button aria-expanded="false" aria-controls="p${i}">Q${i}</button></h3><div id="p${i}" hidden><p>Answer ${i}</p></div>`).join("");
     const filler = Array.from({ length: 30000 }, (_, i) => `<span id="f${i}">x</span>`).join("");
     const $ = doc(`<main>${acc}${filler}</main>`);
-    const t0 = Date.now();
     const result = detectCollapsedSections($);
-    expect(Date.now() - t0).toBeLessThan(3000);
+    expectLinear($);
     expect(result).toEqual({ included: 2000, not_loaded: 0 });
   });
 });
@@ -243,9 +251,8 @@ describe("review r1 — hostile aria-controls list", () => {
   it("one control listing 20,000 ids is bounded (≤5,000 processed) and fast", () => {
     const ids = Array.from({ length: 20000 }, (_, i) => `m${i}`).join(" ");
     const $ = doc(`<main><h3><button aria-expanded="false" aria-controls="${ids}">x</button></h3></main>`);
-    const t0 = Date.now();
     const r = detectCollapsedSections($);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expectLinear($);
     expect(r.not_loaded).toBe(5000);
   });
 });
@@ -254,27 +261,27 @@ describe("review r2 — bounded cost and class-1 recall", () => {
   it("HIGH: 5,000 controls pointing at ONE 900 KB region, and one control repeating that id 5,000×, are classified fast", () => {
     const big = `<div id="big" hidden>${"<p>row</p>".repeat(90000)}</div>`;
     const many = Array.from({ length: 5000 }, () => `<h3><button aria-expanded="false" aria-controls="big">q</button></h3>`).join("");
-    const t0 = Date.now();
-    expect(detectCollapsedSections(doc(`<main>${many}${big}</main>`))).toEqual({ included: 1, not_loaded: 0 });
-    const repeated = `<main><h3><button aria-expanded="false" aria-controls="${Array(5000).fill("big").join(" ")}">q</button></h3>${big}</main>`;
-    expect(detectCollapsedSections(doc(repeated))).toEqual({ included: 1, not_loaded: 0 });
-    expect(Date.now() - t0).toBeLessThan(4000);
+    const $many = doc(`<main>${many}${big}</main>`);
+    expect(detectCollapsedSections($many)).toEqual({ included: 1, not_loaded: 0 });
+    expectLinear($many);
+    const $repeated = doc(`<main><h3><button aria-expanded="false" aria-controls="${Array(5000).fill("big").join(" ")}">q</button></h3>${big}</main>`);
+    expect(detectCollapsedSections($repeated)).toEqual({ included: 1, not_loaded: 0 });
+    expectLinear($repeated);
   });
 
   it("HIGH: 3,000 nested closed <details> are classified fast and counted once (outer region)", () => {
     const n = 3000;
     const html = `<main>${"<details><summary>s</summary><p>t</p>".repeat(n)}${"</details>".repeat(n)}</main>`;
-    const t0 = Date.now();
-    expect(detectCollapsedSections(doc(html))).toEqual({ included: 1, not_loaded: 0 });
-    expect(Date.now() - t0).toBeLessThan(3000);
+    const $ = doc(html);
+    expect(detectCollapsedSections($)).toEqual({ included: 1, not_loaded: 0 });
+    expectLinear($);
   });
 
   it("round 3: a hidden region of 210,000 empty elements is classified exactly (not_loaded — it has no content) and fast; the single pass needs no budget fallback", () => {
     const html = `<main><h3><button aria-expanded="false" aria-controls="huge">q</button></h3><div id="huge" hidden>${"<i></i>".repeat(210000)}</div></main>`;
     const $ = doc(html);
-    const t0 = Date.now();
     expect(detectCollapsedSections($)).toEqual({ included: 0, not_loaded: 1 });
-    expect(Date.now() - t0).toBeLessThan(3000);
+    expectLinear($);
   });
 
   it("MEDIUM: real value bindings still fire — optional chaining, nullish coalescing, an identifier containing 'error', and a form-wrapped Alpine calculator", () => {
@@ -370,6 +377,51 @@ describe("round 3 — surviving-mutant killers and LOW findings", () => {
     const broken = Object.assign(() => { throw new Error("boom"); }, { root: () => { throw new Error("boom"); } });
     expect(detectHydrationSuspectShapes(broken as never)).toEqual([]);
     expect(detectCollapsedSections(broken as never)).toEqual({ included: 0, not_loaded: 0 });
+  });
+});
+
+
+// ─── Round 3c (behaviour review of 8420186): pin the declared behaviour changes ───
+
+describe("round 3c — pinned behaviour changes and missed signals", () => {
+  it("R3b-3: a row-less table whose \"Loading…\" text sits past the first 64 chars still flags (0.9.50 contract)", () => {
+    const $ = doc(`<main><table><thead><tr><th>Plan name and short description</th><th>Monthly price (USD, billed annually)</th></tr></thead>
+      <caption>Loading prices…</caption></table></main>`);
+    expect(detectHydrationSuspectShapes($)).toContain("table");
+    const mirror = doc(`<main><table><thead><tr><th>Plan name and short description</th><th>Monthly price (USD, billed annually)</th></tr></thead>
+      <caption>Prices shown per seat.</caption></table></main>`);
+    expect(detectHydrationSuspectShapes(mirror)).not.toContain("table");
+  });
+
+  it("R3b-4: a realistic 330-char Knockout data-bind with a top-level `text: total` still flags; the UI-state checks judge the text: VALUE, not sibling bindings", () => {
+    const kb = "text: total, attr: { title: totalTooltip, 'data-plan': plan.id, 'aria-label': ariaTotal, 'data-currency': currency }, " +
+      "css: { highlighted: isHighlighted, muted: !isActive, 'price--discounted': hasDiscount, 'price--annual': isAnnual }, " +
+      "visible: showTotal && plans().length > 0 && !loadingPlans(), event: { mouseover: onHover, mouseout: onLeave, focus: onFocus }";
+    expect(kb.length).toBeGreaterThan(300);
+    expect(detectHydrationSuspectShapes(doc(`<main><p>Total <span data-bind="${kb}"></span></p></main>`))).toContain("client_binding");
+    // a ternary in a SIBLING binding no longer hides the value slot…
+    expect(detectHydrationSuspectShapes(doc(`<main><p>Total <span data-bind="text: total, visible: open ? true : false"></span></p></main>`))).toContain("client_binding");
+    // …but a ternary / message IN the text: value is still UI state
+    expect(detectHydrationSuspectShapes(doc(`<main><p>Details <span data-bind="text: open ? 'Hide' : 'Show'"></span></p></main>`))).not.toContain("client_binding");
+    expect(detectHydrationSuspectShapes(doc(`<main><p>Status <span data-bind="css: {active: on}, text: errors.email"></span></p></main>`))).not.toContain("client_binding");
+  });
+
+  it("R3b-5/N1: text inside <script> is not element text — a script-only <output> is empty, and a sibling <script> is not a label", () => {
+    expect(detectHydrationSuspectShapes(doc(`<main><p>Price <output><script>document.write("$42")</script></output></p></main>`))).toContain("output");
+    expect(detectHydrationSuspectShapes(doc(`<main><div><script>var label = "Total";</script><span x-text="total"></span></div></main>`))).not.toContain("client_binding");
+  });
+
+  it("R3b-5/N3: dt/dd belong to the NEAREST <dl> — an all-empty inner dl inside a filled outer dl flags", () => {
+    const $ = doc(`<main><dl><dt>Plan</dt><dd>Pro</dd><dt>Tiers</dt><dd>
+      <dl><dt>1–1,000 requests</dt><dd></dd><dt>1,001+ requests</dt><dd></dd></dl></dd></dl></main>`);
+    expect(detectHydrationSuspectShapes($)).toContain("definition_list");
+  });
+
+  it("R3b-5/N4: rows/cells belong to the NEAREST <table> — a filled outer table holding a nested note table with an empty cell does not flag", () => {
+    const $ = doc(`<main><table><thead><tr><th>Tier</th><th>Price</th></tr></thead><tbody>
+      <tr><td>Pro</td><td>$29<table><tr><td>note</td><td></td></tr></table></td></tr>
+      <tr><td>Team</td><td>$99</td></tr></tbody></table></main>`);
+    expect(detectHydrationSuspectShapes($)).not.toContain("table");
   });
 });
 
@@ -647,5 +699,52 @@ describe("round 3 — wiring", () => {
     mockedAxios.post.mockResolvedValue(renderOk(CALC_PAGE("$3.00", "$300.00")));
     await novadaExtract({ urls: ["https://calc-batch.example/pricing", "https://plain-batch.example/plans"], format: "markdown" } as never, API_KEY);
     expect(mockedAxios.post).not.toHaveBeenCalled();
+  });
+});
+
+describe("round 3c — wiring", () => {
+  it("R3b-2: a failed completeness pass is visible on THIS result (header, JSON field, hint) and logs one stderr line", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    setCompletenessFaultForTest(() => { throw new Error("injected\nfault"); });
+    try {
+      mockedAxios.get.mockResolvedValue({ data: CALC_PAGE("", ""), headers: {}, status: 200 });
+      const md = await novadaExtract({ url: "https://calc-check-failed.example/pricing", format: "markdown", render: "static" }, API_KEY) as string;
+      expect(md).toContain("completeness_check:failed");
+      expect(md).toContain("[CHECK FAILED]");
+      expect(md).not.toContain("hydration_suspect:true"); // signals unknown, not invented
+      const lines = stderr.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("completeness check failed"));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("injected fault"); // one line, no raw newline
+
+      clearCache();
+      const out = JSON.parse(await novadaExtract({ url: "https://calc-check-failed-json.example/pricing", format: "json", render: "static" }, API_KEY) as string);
+      expect(out.completeness_check).toBe("failed");
+      expect((out.hints as string[]).some((h) => h.startsWith("[CHECK FAILED]"))).toBe(true);
+    } finally {
+      setCompletenessFaultForTest(null);
+      stderr.mockRestore();
+    }
+  });
+
+  it("R3b-2 mirror: a normal pass adds no completeness_check field and writes nothing to stderr", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      mockedAxios.get.mockResolvedValue({ data: CALC_PAGE("$3.00", "$300.00"), headers: {}, status: 200 });
+      const out = JSON.parse(await novadaExtract({ url: "https://calc-check-ok.example/pricing", format: "json", render: "static" }, API_KEY) as string);
+      expect(out.completeness_check).toBeUndefined();
+      expect(stderr.mock.calls.some((c) => String(c[0]).includes("completeness check failed"))).toBe(false);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("R3b-6: the batch skip text names the actual shape, not \"a data table\"", async () => {
+    process.env.NOVADA_WEB_UNBLOCKER_KEY = "test-unblocker-key";
+    mockedAxios.get.mockImplementation(async (url: string) => ({ data: String(url).includes("calc-batch-shape") ? CALC_PAGE("", "") : COLLAPSED_INCLUDED_PAGE, headers: {}, status: 200 }) as never);
+    const out = await novadaExtract({ urls: ["https://calc-batch-shape.example/pricing", "https://plain-batch-shape.example/plans"], format: "markdown" } as never, API_KEY) as string;
+    expect(mockedAxios.post).not.toHaveBeenCalled();
+    expect(out).toContain("a calculator result (<output>)");
+    expect(out).toContain("hydration_suspect: output,client_binding");
+    expect(out).not.toContain("a data table");
   });
 });
