@@ -13,7 +13,7 @@ Web search, page extraction and structured platform data for AI agents, backed b
 **What it is good at**
 
 - **Structured data from 14 sources, no HTML parsing.** One typed tool per platform (Amazon, Google, LinkedIn, TikTok, YouTube and more) with a closed `operation` list, so a wrong value is rejected before any call.
-- **Pages that block bots.** `novada_extract` escalates from a plain fetch to JS render to a real browser, and names the blocker when it cannot get through (for example `anti_bot:kasada`). Batch calls (2+ URLs) fetch each page once at its starting tier and never switch tiers or try the archive.org fallback on their own; they flag each page that needed another tier or came back near-empty (`escalation_skipped:true`) with the follow-up call.
+- **Pages that block bots.** `novada_extract` escalates from a plain fetch to JS render to a real browser, and names the blocker when it cannot get through (for example `anti_bot:kasada`). Batch calls (2+ URLs) with the default `render` fetch each page once at its starting tier and never switch tiers or try the archive.org fallback on their own; they flag each page that needed another tier or came back near-empty (`escalation_skipped:true`) with the follow-up call.
 - **Cited research in one call.** `novada_research` returns numbered source passages from several searches, not a generated summary.
 
 ---

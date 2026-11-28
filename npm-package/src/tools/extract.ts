@@ -119,11 +119,12 @@ type SkippedStep = SkippedTier | "archive";
 
 /** One row per skipped step: the status label, the "NOT retried with …" phrase and the
  *  markdown header note. */
-const SKIPPED_STEP_TEXT: Record<SkippedStep, { status: string; retriedWith: string; headerNote: string }> = {
-  render: { status: "needs_render", retriedWith: "JS rendering", headerNote: "batch mode does not switch to render" },
-  browser: { status: "needs_browser", retriedWith: "a full browser", headerNote: "batch mode does not switch to browser" },
+const SKIPPED_STEP_TEXT: Record<SkippedStep, { status: string; rule: string; retriedWith: string; headerNote: string }> = {
+  render: { status: "needs_render", rule: "never switches tiers on its own", retriedWith: "JS rendering", headerNote: "batch mode does not switch to render" },
+  browser: { status: "needs_browser", rule: "never switches tiers on its own", retriedWith: "a full browser", headerNote: "batch mode does not switch to browser" },
   archive: {
     status: "needs_archive_fallback",
+    rule: "never tries the archive.org fallback on its own",
     retriedWith: "the archive.org (Wayback Machine) fallback",
     headerNote: "batch mode does not try the archive.org fallback",
   },
@@ -241,7 +242,7 @@ const newRunOutcome = (): ExtractRunOptions["outcome"] => ({ escalationSkipped: 
 function buildEscalationSkippedInstruction(url: string, skip: EscalationSkip, args: FollowUpArgs): string {
   const row = ESCALATION_SKIP_REASONS[skip.reason];
   const step = SKIPPED_STEP_TEXT[row.nextTier];
-  return `status:${step.status} | ${row.text}. Batch mode (2+ URLs) fetches each URL once at its starting tier and never switches tiers on its own, so this URL was NOT retried with ${step.retriedWith}. Next: ${row.followUp(url, args)}.`;
+  return `status:${step.status} | ${row.text}. Batch mode (2+ URLs) fetches each URL once at its starting tier and ${step.rule}, so this URL was NOT retried with ${step.retriedWith}. Next: ${row.followUp(url, args)}.`;
 }
 
 /**
@@ -681,7 +682,7 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
     // tiers on, each with its per-reason follow-up (the same row as its entry's line).
     const skipped = results.filter(r => r.skip);
     if (skipped.length > 0) {
-      summaryLines.push(`- ${skipped.length} of ${urls.length} URL(s) were not escalated (see escalation_skipped:true on their header line) — batch mode fetches each URL once at its starting tier and never switches tiers on its own. Next, per URL:`);
+      summaryLines.push(`- ${skipped.length} of ${urls.length} URL(s) were not escalated (see escalation_skipped:true on their header line) — batch mode fetches each URL once at its starting tier and never switches tiers or tries the archive.org fallback on its own. Next, per URL:`);
       for (const r of skipped) {
         if (r.skip) summaryLines.push(`  - [${r.i + 1}/${urls.length}] ${ESCALATION_SKIP_REASONS[r.skip.reason].followUp(r.url, params)}`);
       }
@@ -2127,7 +2128,9 @@ async function extractSingleInner(
   // identified (never a GitBook site).
   let gitbookPreProbeResolved = false;
   if (!isBrowserTransportAvailable()) {
-    if (ladderPath[0] === "browser") {
+    // Issue #42: not in batch mode — each page is fetched once at its starting tier, and
+    // the block below starts a batch browser URL at render instead (single URL unchanged).
+    if (ladderPath[0] === "browser" && !batchNoEscalation) {
       const probe = detectedAntiBot
         ? ""
         : await fetchWithRetry(params.url, { tool: "extract", headers: { "User-Agent": USER_AGENT }, timeout: 8000 })
@@ -2543,8 +2546,11 @@ async function extractSingleInner(
   // follow-up call (single-URL behaviour unchanged).
   let waybackFallback = false;
   const waybackWarranted = mainContent.length < 100 && quality.score < 20 && !html.startsWith("pdf_pages:");
-  if (waybackWarranted && batchNoEscalation) recordEscalationSkip("near_empty");
-  if (waybackWarranted && !batchNoEscalation) {
+  // Gated on the caller's no-escalation intent from BEFORE the Reddit rewrite (which
+  // forces render="static" and so turns batchNoEscalation off): the archive.org rescue is
+  // not a tier switch, and a rewritten URL in a batch must not reach it either.
+  if (waybackWarranted && noAutoEscalationRequested) recordEscalationSkip("near_empty");
+  if (waybackWarranted && !noAutoEscalationRequested) {
     try {
       const archiveUrl = `https://web.archive.org/web/2024/${params.url}`;
       const wbResponse = await fetchViaProxy(archiveUrl, apiKey, { tool: "extract" });

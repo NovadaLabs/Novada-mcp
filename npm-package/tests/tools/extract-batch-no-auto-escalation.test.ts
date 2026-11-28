@@ -53,6 +53,13 @@ const PIN_RENDER_TINY_URL = "https://www.npmjs.com/package/issue42-pin-tiny";
 const TINY_HTML = `<html><head><title>Tiny</title></head><body><p>Hi.</p></body></html>`;
 // Round 3 (F2): an unpinned host the session route memory remembers as "render".
 const ROUTE_RENDER_URL = "https://issue42-route-render.example/dashboard";
+// Round 3c (L1): the Reddit rewrite (www.reddit.com → old.reddit.com, render forced to
+// "static") — old.reddit answers with a near-empty 200 page here.
+const REDDIT_URL = "https://www.reddit.com/r/issue42/comments/abc123/near_empty/";
+const OLD_REDDIT_URL = "https://old.reddit.com/r/issue42/comments/abc123/near_empty/";
+// Round 3c (L3): an unpinned host remembered as "browser" — a browser start with no
+// known anti-bot provider, so a serverless runtime runs the static GitBook probe first.
+const ROUTE_BROWSER_URL = "https://issue42-route-browser.example/app";
 
 const JS_SHELL_HTML =
   `<html><head><title>Product App</title></head><body>` +
@@ -110,6 +117,7 @@ function installStaticMock(): void {
   mockedAxios.get.mockImplementation((async (url: string) => {
     const u = String(url);
     if (u.includes("web.archive.org")) return { data: "", headers: {}, status: 200 } as never;
+    if (u.startsWith("https://old.reddit.com/")) return { data: TINY_HTML, headers: { "content-type": "text/html" }, status: 200 } as never;
     if (u.includes("issue42-shell-everywhere")) return { data: JS_SHELL_HTML, headers: { "content-type": "text/html" }, status: 200 } as never;
     if (u.includes("issue42-js-shell")) return { data: JS_SHELL_HTML, headers: { "content-type": "text/html" }, status: 200 } as never;
     if (u.includes("issue42-hydration")) return { data: HYDRATION_HTML, headers: { "content-type": "text/html" }, status: 200 } as never;
@@ -566,7 +574,7 @@ describe("round 3b (a): batch mode never tries the archive.org rescue; a near-em
     const { header, instruction } = entryHead(result, PIN_RENDER_TINY_URL);
     expect(header).toContain("escalation_skipped:true");
     expect(instruction).toBe(
-      `agent_instruction: status:needs_archive_fallback | the page was near-empty at its starting tier. Batch mode (2+ URLs) fetches each URL once at its starting tier and never switches tiers on its own, so this URL was NOT retried with the archive.org (Wayback Machine) fallback. Next: call novada_extract(url="${PIN_RENDER_TINY_URL}") on this URL alone to allow the archive.org fallback.`,
+      `agent_instruction: status:needs_archive_fallback | the page was near-empty at its starting tier. Batch mode (2+ URLs) fetches each URL once at its starting tier and never tries the archive.org fallback on its own, so this URL was NOT retried with the archive.org (Wayback Machine) fallback. Next: call novada_extract(url="${PIN_RENDER_TINY_URL}") on this URL alone to allow the archive.org fallback.`,
     );
     expect(result).toContain(`  - [1/2] call novada_extract(url="${PIN_RENDER_TINY_URL}") on this URL alone to allow the archive.org fallback`);
   });
@@ -628,5 +636,69 @@ describe("round 3b (b): the follow-up re-attaches every caller parameter that ch
     expect(entryHead(result, BLOCKED_URL).instruction).toContain(
       `Next: call novada_extract(url="${BLOCKED_URL}") on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly.`,
     );
+  });
+});
+
+describe("round 3c L1: the Reddit rewrite does not reopen the archive.org rescue in a batch", () => {
+  it("Reddit URL in a render=\"auto\" batch, old.reddit near-empty: 0 archive.org calls, flagged near_empty", async () => {
+    const result = await novadaExtract({ urls: [REDDIT_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    expect(staticCallsFor(OLD_REDDIT_URL)).toBeGreaterThan(0);
+    expect(archiveCallsFor(OLD_REDDIT_URL)).toBe(0);
+    const { header, instruction } = entryHead(result, REDDIT_URL);
+    expect(header).toContain("escalation_skipped:true");
+    expect(instruction).toContain("status:needs_archive_fallback | the page was near-empty at its starting tier");
+  });
+
+  it("MIRROR: the same Reddit URL alone still tries the archive.org rescue once, not flagged", async () => {
+    const result = await novadaExtract({ url: REDDIT_URL, format: "markdown" } as never, API_KEY);
+    expect(archiveCallsFor(OLD_REDDIT_URL)).toBe(1);
+    expect(result).not.toContain("escalation_skipped");
+  });
+});
+
+describe("round 3c L3: serverless runtime, browser-start URL — no static probe in a batch", () => {
+  it("batch: a browser-start URL on a serverless runtime is fetched once at render (0 static probe)", async () => {
+    process.env.NOVADA_RUNTIME_KIND = "serverless";
+    recordRouteSuccess(ROUTE_BROWSER_URL, "browser");
+    const result = await novadaExtract({ urls: [ROUTE_BROWSER_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    expect(staticCallsFor(ROUTE_BROWSER_URL)).toBe(0);
+    expect(renderCallsFor(ROUTE_BROWSER_URL)).toBe(1);
+    expect(result).toContain("Rendered Product");
+  });
+
+  it("MIRROR: the same URL alone on a serverless runtime still runs the static GitBook probe, then render", async () => {
+    process.env.NOVADA_RUNTIME_KIND = "serverless";
+    recordRouteSuccess(ROUTE_BROWSER_URL, "browser");
+    await novadaExtract({ url: ROUTE_BROWSER_URL, format: "markdown" } as never, API_KEY);
+    expect(staticCallsFor(ROUTE_BROWSER_URL)).toBe(1);
+    expect(renderCallsFor(ROUTE_BROWSER_URL)).toBe(1);
+  });
+});
+
+describe("round 3c N1: the markdown header note names the skipped step (full per-URL output saved to disk)", () => {
+  /** The full batch document handed to saveOutput (each URL's complete markdown, header lines included). */
+  async function savedBatch(params: Record<string, unknown>): Promise<string> {
+    const save = vi.spyOn(outputModule, "saveOutput").mockResolvedValue({ filePath: "", summary: "" } as never);
+    await novadaExtract(params as never, API_KEY);
+    const call = save.mock.calls.find((c) => String((c[0] as { data: unknown }).data).startsWith("## Batch Extract Results (Full)"));
+    return call ? String((call[0] as { data: unknown }).data) : "";
+  }
+
+  it("near_empty: 'batch mode does not try the archive.org fallback'", async () => {
+    delete process.env.NOVADA_BROWSER_WS;
+    const full = await savedBatch({ urls: [PIN_RENDER_TINY_URL, RICH_URL], format: "markdown" });
+    expect(full).toContain("escalation_skipped: true — the page was near-empty at its starting tier; batch mode does not try the archive.org fallback (see agent_instruction)");
+  });
+
+  it("js_heavy: 'batch mode does not switch to render'", async () => {
+    const full = await savedBatch({ urls: [JS_SHELL_URL, RICH_URL], format: "markdown" });
+    expect(full).toContain("escalation_skipped: true — the static HTML needs JavaScript to show its content (an app shell or a 'checking your browser' interstitial); batch mode does not switch to render (see agent_instruction)");
+  });
+});
+
+describe("round 3c N2: the batch Agent Hints line names the archive.org skip", () => {
+  it("summary line says the batch never switches tiers or tries the archive.org fallback", async () => {
+    const result = await novadaExtract({ urls: [JS_SHELL_URL, RICH_URL], format: "markdown" } as never, API_KEY);
+    expect(result).toContain("- 1 of 2 URL(s) were not escalated (see escalation_skipped:true on their header line) — batch mode fetches each URL once at its starting tier and never switches tiers or tries the archive.org fallback on its own. Next, per URL:");
   });
 });
