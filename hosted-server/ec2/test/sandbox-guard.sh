@@ -12,17 +12,20 @@
 # test runs sandbox_guard_selfcheck first and refuses to run if it fails.
 # Portable: BSD (macOS) and GNU (Linux) mktemp/rm; bash 3.2+.
 
-_sandbox_base() { (cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P); }
+_sandbox_base() { (CDPATH='' cd -P -- "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P); }
 
-# sandbox_ok <dir>: 0 only if <dir> is safe to `rm -rf`.
+# sandbox_ok <dir>: 0 only if <dir> is safe to `rm -rf`. <dir> must be the
+# CANONICAL absolute path (== its own `cd -P; pwd -P`): the check runs on the
+# resolved path but `rm -rf` acts on the raw argument, so a trailing-slash
+# symlink, a relative path (+ CDPATH) or a symlinked parent is refused.
 sandbox_ok() {
   local d="$1" base dp here
   [ -n "$d" ] || return 1
   [ -d "$d" ] && [ ! -L "$d" ] || return 1
   base="$(_sandbox_base)" || return 1
   [ -n "$base" ] || return 1
-  dp="$(cd "$d" 2>/dev/null && pwd -P)" || return 1
-  [ -n "$dp" ] || return 1
+  dp="$(CDPATH='' cd -P -- "$d" 2>/dev/null && pwd -P)" || return 1
+  [ -n "$dp" ] && [ "$d" = "$dp" ] || return 1
   case "$dp" in "$base"/?*) ;; *) return 1 ;; esac
   here="$(pwd -P)" || return 1
   case "$here/" in "$dp"/*) return 1 ;; esac
@@ -36,7 +39,7 @@ make_sandbox() {
   base="$(_sandbox_base)" || { echo "REFUSED: temp dir ${TMPDIR:-/tmp} is not usable" >&2; return 1; }
   d="$(mktemp -d "$base/$1.XXXXXX")" || { echo "REFUSED: mktemp -d failed for $base/$1.XXXXXX" >&2; return 1; }
   # never `cd ""` (that is the current directory -- the original bug)
-  if [ -n "$d" ]; then d="$(cd "$d" 2>/dev/null && pwd -P)" || d=""; fi
+  if [ -n "$d" ]; then d="$(CDPATH='' cd -P -- "$d" 2>/dev/null && pwd -P)" || d=""; fi
   if ! sandbox_ok "$d"; then
     echo "REFUSED: mktemp returned an unsafe sandbox path '$d' -- not running" >&2
     return 1
@@ -71,6 +74,15 @@ sandbox_guard_selfcheck() {
   if (cd "$probe/inner" && sandbox_ok "$probe"); then echo "sandbox guard self-check: accepted an ancestor of \$PWD" >&2; bad=1; fi
   (cd "$probe/inner" && safe_rm_sandbox "$probe") 2>/dev/null && { echo "sandbox guard self-check: safe_rm_sandbox removed an ancestor of \$PWD" >&2; bad=1; }
   [ -d "$probe/inner" ] || { echo "sandbox guard self-check: probe vanished" >&2; bad=1; mkdir -p "$probe"; }
+  # Non-canonical spellings of a valid sandbox: rm would act on the raw form.
+  if sandbox_ok "$probe/"; then echo "sandbox guard self-check: accepted a trailing slash" >&2; bad=1; fi
+  if (CDPATH='' cd -P -- "$(dirname "$probe")" && sandbox_ok "${probe##*/}"); then echo "sandbox guard self-check: accepted a relative path" >&2; bad=1; fi
+  if (CDPATH='' cd -P -- "$(dirname "$probe")" && CDPATH="$(dirname "$probe")" && export CDPATH && sandbox_ok "${probe##*/}"); then echo "sandbox guard self-check: accepted a relative path via CDPATH" >&2; bad=1; fi
+  # A symlinked parent: "$probe/up/usr" looks like it is inside the temp dir
+  # but is /usr (only `pwd -P` resolution sees that).
+  ln -s / "$probe/up" 2>/dev/null
+  if sandbox_ok "$probe/up/usr"; then echo "sandbox guard self-check: accepted a path through a symlink to / ($probe/up/usr)" >&2; bad=1; fi
+  rm -f -- "$probe/up"
   ln -s "$probe" "$probe.lnk" 2>/dev/null
   if sandbox_ok "$probe.lnk"; then echo "sandbox guard self-check: accepted a symlink" >&2; bad=1; fi
   rm -f -- "$probe.lnk"
