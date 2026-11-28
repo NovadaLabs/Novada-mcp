@@ -89,6 +89,22 @@ describe("classifyBusinessCode — the shared upstream-code table", () => {
     expect(classifyBusinessCode(11009)).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
   });
 
+  it("does NOT map 11007 (\"Scene error\") — scrape-local like 11008: seen only on scraper /request, meaning unconfirmed", () => {
+    // scrape.ts handles 11007 at its own call sites; a global row would also
+    // reclassify search/browser_flow (see the "unchanged" guards below).
+    expect(classifyBusinessCode(11007, "Scene error")).toBe(NovadaErrorCode.UNKNOWN);
+    expect(classifyBusinessCode(11007)).toBe(NovadaErrorCode.UNKNOWN);
+  });
+
+  it("11006 / 11009 keep the shared PRODUCT_UNAVAILABLE agent_instruction (unchanged)", () => {
+    const template = makeNovadaError(NovadaErrorCode.PRODUCT_UNAVAILABLE, "m").agent_instruction;
+    for (const code of [11006, 11009]) {
+      const instr = makeNovadaError(NovadaErrorCode.PRODUCT_UNAVAILABLE, "m", `code ${code}`, code).agent_instruction;
+      expect(instr).toBe(template);
+      expect(instr).toContain("Enable the required product, then retry.");
+    }
+  });
+
   it("maps 11000 / 50001-50003 (auth family) to INVALID_API_KEY", () => {
     for (const code of [11000, 50001, 50002, 50003]) {
       expect(classifyBusinessCode(code)).toBe(NovadaErrorCode.INVALID_API_KEY);
@@ -404,5 +420,35 @@ describe("scrape download poll — 11004 from the download endpoint uses the sam
       code: NovadaErrorCode.INSUFFICIENT_BALANCE,
       businessCode: 11004,
     });
+  });
+});
+
+// ─── 11007 is scrape-local: search and browser_flow behave exactly as before ──
+// Round-3 review (2026-11-26): a global 11007 row made novada_search stop after
+// ONE engine with a scraper-specific PRODUCT_UNAVAILABLE ("use novada_search")
+// instead of racing the other engines, and gave browser_flow scraper-only text.
+
+describe("11007 outside the scraper — unchanged from base", () => {
+  it("novadaSearch with an HTTP-200 {code:11007} still races the other engines (3 submits) then fails API_DOWN, retryable", async () => {
+    mockEnvelope(11007, "Scene error");
+    await expect(
+      novadaSearch(
+        { query: "scene-error-search-unchanged-unique-11007", engine: "google", num: 10, country: "", language: "" },
+        API_KEY,
+      ),
+    ).rejects.toMatchObject({ code: NovadaErrorCode.API_DOWN, retryable: true });
+    expect(mockedAxios.post).toHaveBeenCalledTimes(3);
+  });
+
+  it("novadaBrowserFlow with {code:11007} stays the typed UNKNOWN fallback with the browser_flow hint (no scraper text)", async () => {
+    mockEnvelope(11007, "Scene error");
+    const err = await captureError(() =>
+      novadaBrowserFlow({ url: "https://example.com", actions: [{ type: "screenshot" }], country: "" }, API_KEY),
+    );
+    expect(err.code).toBe(NovadaErrorCode.UNKNOWN);
+    expect(err.businessCode).toBe(11007);
+    const s = err.toAgentString();
+    expect(s).toContain("novada_browser");
+    expect(s).not.toMatch(/scraper scene|changed or retired/i);
   });
 });

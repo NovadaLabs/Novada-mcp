@@ -929,6 +929,10 @@ export function classifyError(error: unknown): NovadaError {
 //           required params; scrape download poll: file-type limitation.
 //   11008 — scrape submit: unknown platform (scrape.ts handles it locally with
 //           a scrape-specific message BEFORE consulting this table).
+//   11007 — scrape submit: "Scene error" (live 2026-11-25, HTTP 400 on scraper
+//           /request only; meaning unconfirmed). scrape.ts handles it locally
+//           (sceneError) — a global row would also reclassify novada_search,
+//           which must keep racing the other engines on it.
 // Endpoint-specific codes stay handled at their call site, BEFORE the shared
 // fallback consults this table.
 export const BUSINESS_CODE_MAP: ReadonlyArray<{
