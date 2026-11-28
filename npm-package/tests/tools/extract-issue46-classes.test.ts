@@ -35,7 +35,19 @@ import {
 import { clearCache } from "../../src/_core/session-cache.js";
 
 function doc(html: string) {
+  // Round 3e rule, enforced: no default-suite I46 test parses a page over ~100 KB.
+  // PERF is read at module load: tests/setup.ts strips NOVADA_* env vars before each test.
+  if (!PERF) expect(html.length, "default-suite fixture over ~100 KB — move it under NOVADA_PERF (sized())").toBeLessThanOrEqual(110_000);
   return cheerio.load(html);
+}
+
+/** Round 3e: default-suite fixtures stay ≤ ~100 KB; the reviewers' full-size versions
+ *  run only with NOVADA_PERF=1 (same rule as extract-issue46-perf.test.ts). */
+const PERF = process.env.NOVADA_PERF === "1";
+/** Registers the small case in the default suite and the full-size case under NOVADA_PERF. */
+function sized<T>(name: string, small: T, full: T, body: (size: T) => void): void {
+  it(`${name} [small]`, () => body(small));
+  it.runIf(PERF)(`${name} [full, NOVADA_PERF]`, () => body(full), 60_000);
 }
 
 /** Deterministic linearity bound (round 3c: no wall-clock limits in the default suite —
@@ -171,6 +183,12 @@ describe("Class 2/3 — detectCollapsedSections", () => {
     expect(detectCollapsedSections($)).toEqual({ included: 0, not_loaded: 1 });
   });
 
+  it("round 3e: the 5,000-id cap counts UNIQUE ids — 5,000 copies of `x` before `target` still reach `target`", () => {
+    const $ = doc(`<main><h3><button aria-expanded="false" aria-controls="${Array(5000).fill("x").join(" ")} target">Tiers</button></h3>
+      <div id="target" hidden><p>1–1,000: $0.50 each.</p></div></main>`);
+    expect(detectCollapsedSections($)).toEqual({ included: 1, not_loaded: 1 }); // target included; `x` (missing) counted once
+  });
+
   it("ids with selector metacharacters (Radix `radix-:r1:`) are matched literally, never thrown on", () => {
     const $ = doc(`<main><h3><button aria-expanded="false" aria-controls="radix-:r1: x[y]">Tiers</button></h3>
       <div id="radix-:r1:" hidden></div></main>`);
@@ -236,53 +254,57 @@ describe("review r1 — bounded cost on hostile/large pages", () => {
     expect(shapes).not.toContain("unrendered_template");
   });
 
-  it("HIGH quadratic id scan: 2,000 collapsed accordions + 30,000 other ids is classified in well under the old ~25 s", () => {
-    const acc = Array.from({ length: 2000 }, (_, i) =>
-      `<h3><button aria-expanded="false" aria-controls="p${i}">Q${i}</button></h3><div id="p${i}" hidden><p>Answer ${i}</p></div>`).join("");
-    const filler = Array.from({ length: 30000 }, (_, i) => `<span id="f${i}">x</span>`).join("");
-    const $ = doc(`<main>${acc}${filler}</main>`);
-    const result = detectCollapsedSections($);
-    expectLinear($);
-    expect(result).toEqual({ included: 2000, not_loaded: 0 });
-  });
+  sized("HIGH quadratic id scan: many collapsed accordions + many other ids stay linear (full: 2,000 + 30,000)",
+    { acc: 200, filler: 3000 }, { acc: 2000, filler: 30000 }, ({ acc: nAcc, filler: nFiller }) => {
+      const acc = Array.from({ length: nAcc }, (_, i) =>
+        `<h3><button aria-expanded="false" aria-controls="p${i}">Q${i}</button></h3><div id="p${i}" hidden><p>Answer ${i}</p></div>`).join("");
+      const filler = Array.from({ length: nFiller }, (_, i) => `<span id="f${i}">x</span>`).join("");
+      const $ = doc(`<main>${acc}${filler}</main>`);
+      const result = detectCollapsedSections($);
+      expectLinear($);
+      expect(result).toEqual({ included: nAcc, not_loaded: 0 });
+    });
 });
 
 describe("review r1 — hostile aria-controls list", () => {
-  it("one control listing 20,000 ids is bounded (≤5,000 processed) and fast", () => {
-    const ids = Array.from({ length: 20000 }, (_, i) => `m${i}`).join(" ");
-    const $ = doc(`<main><h3><button aria-expanded="false" aria-controls="${ids}">x</button></h3></main>`);
-    const r = detectCollapsedSections($);
-    expectLinear($);
-    expect(r.not_loaded).toBe(5000);
-  });
+  sized("one control listing more than 5,000 distinct ids is bounded (≤5,000 processed) (full: 20,000)",
+    6000, 20000, (n) => {
+      const ids = Array.from({ length: n }, (_, i) => `m${i}`).join(" ");
+      const $ = doc(`<main><h3><button aria-expanded="false" aria-controls="${ids}">x</button></h3></main>`);
+      const r = detectCollapsedSections($);
+      expectLinear($);
+      expect(r.not_loaded).toBe(5000);
+    });
 });
 
 describe("review r2 — bounded cost and class-1 recall", () => {
-  it("HIGH: 5,000 controls pointing at ONE 900 KB region, and one control repeating that id 5,000×, are classified fast", () => {
-    const big = `<div id="big" hidden>${"<p>row</p>".repeat(90000)}</div>`;
-    const many = Array.from({ length: 5000 }, () => `<h3><button aria-expanded="false" aria-controls="big">q</button></h3>`).join("");
-    const $many = doc(`<main>${many}${big}</main>`);
-    expect(detectCollapsedSections($many)).toEqual({ included: 1, not_loaded: 0 });
-    expectLinear($many);
-    const $repeated = doc(`<main><h3><button aria-expanded="false" aria-controls="${Array(5000).fill("big").join(" ")}">q</button></h3>${big}</main>`);
-    expect(detectCollapsedSections($repeated)).toEqual({ included: 1, not_loaded: 0 });
-    expectLinear($repeated);
-  });
+  sized("HIGH: many controls pointing at ONE large region, and one control repeating that id 5,000×, stay linear (full: 5,000 controls, 900 KB region)",
+    { controls: 800, rows: 900 }, { controls: 5000, rows: 90000 }, ({ controls, rows }) => {
+      const big = `<div id="big" hidden>${"<p>row</p>".repeat(rows)}</div>`;
+      const many = Array.from({ length: controls }, () => `<h3><button aria-expanded="false" aria-controls="big">q</button></h3>`).join("");
+      const $many = doc(`<main>${many}${big}</main>`);
+      expect(detectCollapsedSections($many)).toEqual({ included: 1, not_loaded: 0 });
+      expectLinear($many);
+      const $repeated = doc(`<main><h3><button aria-expanded="false" aria-controls="${Array(5000).fill("big").join(" ")}">q</button></h3>${big}</main>`);
+      expect(detectCollapsedSections($repeated)).toEqual({ included: 1, not_loaded: 0 });
+      expectLinear($repeated);
+    });
 
-  it("HIGH: 3,000 nested closed <details> are classified fast and counted once (outer region)", () => {
-    const n = 3000;
-    const html = `<main>${"<details><summary>s</summary><p>t</p>".repeat(n)}${"</details>".repeat(n)}</main>`;
-    const $ = doc(html);
-    expect(detectCollapsedSections($)).toEqual({ included: 1, not_loaded: 0 });
-    expectLinear($);
-  });
+  sized("HIGH: nested closed <details> stay linear and are counted once (outer region) (full: 3,000 deep)",
+    1500, 3000, (n) => {
+      const html = `<main>${"<details><summary>s</summary><p>t</p>".repeat(n)}${"</details>".repeat(n)}</main>`;
+      const $ = doc(html);
+      expect(detectCollapsedSections($)).toEqual({ included: 1, not_loaded: 0 });
+      expectLinear($);
+    });
 
-  it("round 3: a hidden region of 210,000 empty elements is classified exactly (not_loaded — it has no content) and fast; the single pass needs no budget fallback", () => {
-    const html = `<main><h3><button aria-expanded="false" aria-controls="huge">q</button></h3><div id="huge" hidden>${"<i></i>".repeat(210000)}</div></main>`;
-    const $ = doc(html);
-    expect(detectCollapsedSections($)).toEqual({ included: 0, not_loaded: 1 });
-    expectLinear($);
-  });
+  sized("round 3: a hidden region of only empty elements is classified exactly (not_loaded — it has no content); no budget fallback (full: 210,000 elements)",
+    10000, 210000, (n) => {
+      const html = `<main><h3><button aria-expanded="false" aria-controls="huge">q</button></h3><div id="huge" hidden>${"<i></i>".repeat(n)}</div></main>`;
+      const $ = doc(html);
+      expect(detectCollapsedSections($)).toEqual({ included: 0, not_loaded: 1 });
+      expectLinear($);
+    });
 
   it("MEDIUM: real value bindings still fire — optional chaining, nullish coalescing, an identifier containing 'error', and a form-wrapped Alpine calculator", () => {
     const pages = [

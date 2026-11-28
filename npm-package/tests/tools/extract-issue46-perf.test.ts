@@ -38,6 +38,13 @@ const PERF = process.env.NOVADA_PERF === "1";
 const HOSTILE_MS = 200;
 const BACKSTOP_MS = 1000;
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+/** Round 3e rule, enforced: no default-suite I46 test parses a page over ~100 KB (the
+ *  reviewers' full sizes run only with NOVADA_PERF=1). */
+const DEFAULT_PAGE_MAX = 110_000;
+function load(html: string): cheerio.CheerioAPI {
+  if (!PERF) expect(html.length, "default-suite fixture over ~100 KB — move it under NOVADA_PERF").toBeLessThanOrEqual(DEFAULT_PAGE_MAX);
+  return cheerio.load(html);
+}
 
 const fill = (unit: (i: number) => string, bytes: number): string => {
   const parts: string[] = [];
@@ -51,9 +58,9 @@ const chains = (open: string, close: string, k: number, depth: number): string =
 
 /** Sizes: the default suite runs SMALL (~10× under the reviewers' reproductions); the
  *  opt-in perf run uses the reproduction sizes. */
-interface Scale { flat: number; controlsFlat: number; chainsK: number; depth: number; spans: number; ternaryReps: number; ids: number; large: number }
-const SMALL: Scale = { flat: 100_000, controlsFlat: 61_000, chainsK: 3, depth: 400, spans: 500, ternaryReps: 50_000, ids: 2_000, large: 100_000 };
-const FULL: Scale = { flat: 1_000_000, controlsFlat: 614_000, chainsK: 10, depth: 1200, spans: 5000, ternaryReps: 500_000, ids: 20_000, large: 2_000_000 };
+interface Scale { flat: number; controlsFlat: number; chainsK: number; depth: number; spans: number; ternaryReps: number; ids: number; large: number; levelTextReps: number }
+const SMALL: Scale = { flat: 100_000, controlsFlat: 61_000, chainsK: 3, depth: 400, spans: 500, ternaryReps: 50_000, ids: 2_000, large: 100_000, levelTextReps: 3 };
+const FULL: Scale = { flat: 1_000_000, controlsFlat: 614_000, chainsK: 10, depth: 1200, spans: 5000, ternaryReps: 500_000, ids: 20_000, large: 2_000_000, levelTextReps: 8 };
 
 function hostile(sc: Scale): Record<string, () => string> {
   const ch = (open: string, close: string): string => page(chains(open, close, sc.chainsK, sc.depth));
@@ -65,7 +72,7 @@ function hostile(sc: Scale): Record<string, () => string> {
     [`${sc.chainsK} chains × d${sc.depth} controls`]: () => ch('<div aria-expanded="false" aria-controls="z">', "</div>"),
     [`${sc.chainsK} chains × d${sc.depth} bound spans`]: () => ch('<span x-text="a">', "</span>"),
     [`${sc.chainsK} chains × d${sc.depth} closed details`]: () => ch("<details><summary>s</summary>", "</details>"),
-    [`${sc.chainsK} chains × d${sc.depth} aria-busy with text at every level`]: () => ch(`<div aria-busy="true">${"lorem ipsum ".repeat(8)}`, "</div>"),
+    [`${sc.chainsK} chains × d${sc.depth} aria-busy with text at every level`]: () => ch(`<div aria-busy="true">${"lorem ipsum ".repeat(sc.levelTextReps)}`, "</div>"),
     [`single chains d${sc.depth}: output / bound / dl / pre / template`]: () => page(
       chains("<output>", "</output>", 1, sc.depth) + chains('<span x-text="a">', "</span>", 1, sc.depth) +
       chains("<dl><dd>", "</dd></dl>", 1, sc.depth) + chains("<pre>", "</pre>", 1, sc.depth) + chains("<template>", "</template>", 1, sc.depth)),
@@ -116,7 +123,7 @@ function inertTemplateElements($: cheerio.CheerioAPI): number {
 }
 
 function expectVisitBound(html: string, factor = 3): void {
-  const $ = cheerio.load(html);
+  const $ = load(html);
   const elementCount = $("*").length;
   const { visits, elements } = analyzeCompletenessForTest($);
   // the pass walks every element once — except <template> content (inert fragment)
@@ -128,7 +135,7 @@ function expectVisitBound(html: string, factor = 3): void {
 async function detectorMs(html: string): Promise<number> {
   const times: number[] = [];
   for (let k = 0; k < 3; k++) {
-    const $ = cheerio.load(html);
+    const $ = load(html);
     await yieldToEventLoop();
     const t0 = performance.now();
     detectHydrationSuspectShapes($);
@@ -140,7 +147,7 @@ async function detectorMs(html: string): Promise<number> {
 
 /** Best of 5 uncached passes on ONE parse (ms), yielding between runs. */
 async function bestPassMs(html: string): Promise<number> {
-  const $ = cheerio.load(html);
+  const $ = load(html);
   let best = Infinity;
   for (let k = 0; k < 5; k++) {
     await yieldToEventLoop();
@@ -158,8 +165,8 @@ describe("I46 3d — visit gate: visits ≤ 3 × elementCount (small fixtures)",
     it(name, () => expectVisitBound(build()));
   }
 
-  it("documented constant > 3: elements holding several candidate roles at once stay ≤ 7 × elementCount (1,000 rows)", () => {
-    expectVisitBound(multiRole(1000), 7);
+  it("documented constant > 3: elements holding several candidate roles at once stay ≤ 7 × elementCount (500 rows)", () => {
+    expectVisitBound(multiRole(500), 7);
   });
 });
 
@@ -167,6 +174,8 @@ describe("I46 3d — visit gate: visits ≤ 3 × elementCount (small fixtures)",
 
 /** Every Cheerio method the pass must NOT use (it walks raw nodes). */
 const CHEERIO_METHODS = ["text", "closest", "find", "parent", "parents", "parentsUntil", "children", "contents", "is", "filter", "html", "attr", "siblings", "next", "prev"] as const;
+/** Static helpers on the loaded `$` the pass must NOT use either. */
+const STATIC_METHODS = ["text", "html", "xml", "contains", "parseHTML", "merge"] as const;
 const REGEX_INPUT_MAX = 4096;
 
 /** A small page that exercises every branch of the pass, with long page-controlled
@@ -193,10 +202,14 @@ const KITCHEN_SINK = page(`
 
 describe("I46 3d — no uncounted work inside the pass (catches cheerio walks / uncapped regex at any N)", () => {
   it("the pass makes zero cheerio method calls and runs no regex on an input longer than 4,096 chars", () => {
-    const $ = cheerio.load(KITCHEN_SINK);
+    const $ = load(KITCHEN_SINK);
     const proto = Object.getPrototypeOf($("body")) as Record<string, (...args: unknown[]) => unknown>;
     const spiedNames = CHEERIO_METHODS.filter((m) => typeof proto[m] === "function");
     const spies = spiedNames.map((m) => vi.spyOn(proto, m as never));
+    // round 3e: the static $doc helpers too (e.g. `$doc.text([node])` is a subtree read)
+    const statics = $ as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const staticNames = STATIC_METHODS.filter((m) => typeof statics[m] === "function");
+    const staticSpies = staticNames.map((m) => vi.spyOn(statics, m as never));
     const longestRegexInput = { len: 0, src: "" };
     const realExec = RegExp.prototype.exec;
     // Overriding exec forces V8's spec path: test/replace/split/search/match all call it.
@@ -212,10 +225,13 @@ describe("I46 3d — no uncounted work inside the pass (catches cheerio walks / 
     try {
       result = analyzeCompletenessForTest($);
       // read the counts BEFORE restoring — mockRestore() clears mock.calls
-      cheerioCalls = spies.map((s, i) => [spiedNames[i], s.mock.calls.length] as const).filter(([, n]) => n > 0);
+      cheerioCalls = [
+        ...spies.map((s, i) => [spiedNames[i], s.mock.calls.length] as const),
+        ...staticSpies.map((s, i) => [`$.${staticNames[i]}`, s.mock.calls.length] as const),
+      ].filter(([, n]) => n > 0);
     } finally {
       execSpy.mockRestore();
-      for (const spy of spies) spy.mockRestore();
+      for (const spy of [...spies, ...staticSpies]) spy.mockRestore();
     }
     expect(cheerioCalls).toEqual([]);
     expect(longestRegexInput.len, `regex /${longestRegexInput.src}/`).toBeLessThanOrEqual(REGEX_INPUT_MAX);
@@ -236,8 +252,8 @@ describe("I46 3d — each defence layer holds on its own; fail-open is recorded"
 
   it("a binding expression longer than 2,000 chars is never treated as a value slot (the cap)", () => {
     const long = `price${"_x".repeat(1010)}`; // 2,025 chars, an ordinary identifier otherwise
-    expect(detectHydrationSuspectShapes(cheerio.load(page(`<main><p>Total <span x-text="${long}"></span></p></main>`)))).not.toContain("client_binding");
-    expect(detectHydrationSuspectShapes(cheerio.load(page(`<main><p>Total <span x-text="price_x"></span></p></main>`)))).toContain("client_binding");
+    expect(detectHydrationSuspectShapes(load(page(`<main><p>Total <span x-text="${long}"></span></p></main>`)))).not.toContain("client_binding");
+    expect(detectHydrationSuspectShapes(load(page(`<main><p>Total <span x-text="price_x"></span></p></main>`)))).toContain("client_binding");
   });
 
   it("a failing pass is counted with its error (fail-open is not silent)", () => {

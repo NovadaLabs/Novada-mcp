@@ -1726,17 +1726,18 @@ function firstNonSpace(data: string): number {
   return -1;
 }
 
-/** Whitespace-separated tokens of `s`, at most `max` of them — a char scan (an
- *  aria-controls value can be page-controlled and arbitrarily long). */
+/** UNIQUE whitespace-separated tokens of `s`, at most `max` distinct ones — a char
+ *  scan (an aria-controls value can be page-controlled and arbitrarily long). Duplicates
+ *  are dropped inside the scan, so 5,000 copies of `x` cannot hide a later `target`. */
 function whitespaceTokens(s: string, max: number): string[] {
-  const out: string[] = [];
+  const seen = new Set<string>();
   let start = -1;
-  for (let i = 0; i <= s.length && out.length < max; i++) {
+  for (let i = 0; i <= s.length && seen.size < max; i++) {
     const ws = i === s.length || isWsCode(s.charCodeAt(i));
-    if (ws) { if (start >= 0) { out.push(s.slice(start, i)); start = -1; } }
+    if (ws) { if (start >= 0) { seen.add(s.slice(start, i)); start = -1; } }
     else if (start < 0) start = i;
   }
-  return out;
+  return [...seen];
 }
 
 /** The first SUMMARY_CAP+1 chars of `data` with whitespace runs collapsed to one
@@ -2088,7 +2089,7 @@ function runCompletenessPass($doc: CheerioAPI): { result: CompletenessAnalysis; 
     // (toggle inside a heading, or a data-state disclosure); elsewhere it is a popover
     // rendered on click (share/menu buttons) — not a collapsed section.
     const accordionPattern = (flagsOf[c] & F_IN_HEADING) !== 0 || a["data-state"] !== undefined;
-    for (const id of new Set(whitespaceTokens(a["aria-controls"] ?? "", idBudget))) {
+    for (const id of whitespaceTokens(a["aria-controls"] ?? "", idBudget)) {
       if (idBudget-- <= 0) break;
       const target = byId.get(id);
       // a missing-id token touches no node (bounded by COLLAPSED_MAX_CONTROL_IDS instead)
