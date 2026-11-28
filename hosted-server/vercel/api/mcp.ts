@@ -1060,9 +1060,10 @@ async function refundRateLimitCharge(key: string, cost: number): Promise<void> {
  * (a batch of N costs N, capped at ceiling+1 since anything bigger can never
  * pass). A request is admitted only if every bucket it touches stays within its
  * ceiling; otherwise every charge it made is refunded (DECRBY), so a rejected
- * batch does not burn the IP's minute and concurrent batches do not starve each
- * other through each other's rejected charges. Admitted charges can never sum
- * past a ceiling: each admission saw (admitted + not-yet-refunded) ≤ ceiling.
+ * batch does not burn the IP's minute. Admitted charges can never sum past a
+ * ceiling: each admission saw (admitted + not-yet-refunded) ≤ ceiling. The
+ * flip side: while a rejected charge is still in flight, a concurrent request
+ * that would have fit can also be rejected (transient, safe-direction).
  * No separate burst allowance: the calendar-minute window already lets the
  * whole budget be spent at once.
  * Runs AFTER auth (validateToken) — see preAuthRateLimitExceeded above for
@@ -1082,14 +1083,15 @@ async function rateLimitExceeded(ip: string, env: Env, charge: RateLimitCharge):
     const key = `${row.prefix}:${ip}:${bucket}`;
     // Fail-open (kvFailOpen, see its doc comment): a KV outage must never turn
     // into every caller being falsely rate-limited (or worse, crashing — see C1).
-    const count = await kvFailOpen("rate_limit_kv_failed", 0, async () => {
-      const c = await kv.incrby(key, cost);
-      // Set the bucket TTL when this charge created the key (count === cost).
-      if (c === cost) await kv.expire(key, 120);
-      return c;
-    });
-    if (count === 0) continue; // KV failed open — this bucket charged nothing
+    const count = await kvFailOpen("rate_limit_kv_failed", null as number | null, () => kv.incrby(key, cost));
+    if (count === null) continue; // KV failed open — this bucket charged nothing
     charged.push({ key, cost });
+    // Set the bucket TTL when this charge created the key (count === cost).
+    // Separate and best-effort: a failed EXPIRE must not un-record the charge
+    // above (it would then escape the ceiling check and the refund below).
+    if (count === cost) {
+      try { await kv.expire(key, 120); } catch { /* key keeps no TTL; the minute bucket in its name still retires it */ }
+    }
     if (count > ceiling) {
       for (const c of charged) await refundRateLimitCharge(c.key, c.cost);
       return cls;
@@ -2472,7 +2474,8 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
       status: 204,
       headers: {
         "access-control-allow-origin": "*",
-        "access-control-allow-methods": "GET, POST, OPTIONS",
+        // GET dropped (#43 round 2): GET /mcp is 405 — no server-initiated stream.
+        "access-control-allow-methods": "POST, OPTIONS",
         "access-control-allow-headers": "content-type, authorization, mcp-session-id, mcp-protocol-version",
         "access-control-max-age": "86400",
       },

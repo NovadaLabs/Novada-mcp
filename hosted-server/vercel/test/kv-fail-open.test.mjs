@@ -231,15 +231,46 @@ test("#43 F3 rateLimitExceeded: a mixed batch charges tool calls AND its other m
   assert.equal(bucketOf(kv, "rlp"), 2);
 });
 
-test("#43 F4 rateLimitExceeded: concurrent batches never admit more than the budget and leave no residue", async () => {
-  const kv = makeHealthyKv();
-  const fn = extractRateLimitExceeded(kv, kvFailOpen);
+/** A KV mock whose every op takes a random 0-3 ms, so concurrent charges and
+ *  refunds genuinely interleave (refund-then-admit orders included). Each op is
+ *  still atomic, like a real Redis command. */
+function makeJitteryKv() {
+  const store = new Map();
+  const jitter = () => new Promise((r) => setTimeout(r, Math.floor(Math.random() * 4)));
+  return {
+    async incrby(key, by) { await jitter(); const n = (store.get(key) ?? 0) + by; store.set(key, n); await jitter(); return n; },
+    async decrby(key, by) { await jitter(); const n = (store.get(key) ?? 0) - by; store.set(key, n); await jitter(); return n; },
+    async expire() { await jitter(); },
+    peek(key) { return store.get(key); },
+    keys() { return [...store.keys()]; },
+  };
+}
+
+test("#43 F4 rateLimitExceeded: concurrent batches (jittered, 200 rounds) never admit more than the budget and leave no residue", async () => {
   const env = { RATE_LIMIT_PER_MIN: "5" };
-  const sizes = [3, 3, 3, 2, 1, 1];
-  const res = await Promise.all(sizes.map((n) => fn("203.0.113.10", env, T(n))));
-  const admitted = res.reduce((sum, r, i) => sum + (r === null ? sizes[i] : 0), 0);
-  assert.ok(admitted <= 5, `admitted ${admitted} > budget`);
-  assert.equal(bucketOf(kv, "rl"), admitted, "counter == admitted (every rejected charge refunded)");
+  const sizes = [3, 3, 3, 2, 1, 1, 4, 2];
+  let sawRefundThenAdmit = false;
+  for (let round = 0; round < 200; round++) {
+    const kv = makeJitteryKv();
+    const fn = extractRateLimitExceeded(kv, kvFailOpen);
+    const res = await Promise.all(sizes.map((n) => fn("203.0.113.10", env, T(n))));
+    const admitted = res.reduce((sum, r, i) => sum + (r === null ? sizes[i] : 0), 0);
+    assert.ok(admitted <= 5, `round ${round}: admitted ${admitted} > budget (${res})`);
+    assert.equal(bucketOf(kv, "rl"), admitted, `round ${round}: counter must equal admitted (every rejected charge refunded)`);
+    if (admitted > 3) sawRefundThenAdmit = true; // a later request fit only because an earlier rejection was refunded first
+  }
+  assert.ok(sawRefundThenAdmit, "the jitter must actually exercise refund-then-admit orderings at least once in 200 rounds");
+});
+
+test("#43 rateLimitExceeded: a failing EXPIRE does not un-record the charge (still checked against the ceiling, still refunded)", async () => {
+  const kv = makeHealthyKv();
+  kv.expire = async () => { throw new Error("simulated EXPIRE timeout"); };
+  const fn = extractRateLimitExceeded(kv, kvFailOpen);
+  const env = { RATE_LIMIT_PER_MIN: "2" };
+  assert.equal(await fn("203.0.113.12", env, T(3)), "tool_call", "over the ceiling even though EXPIRE failed on the creating charge");
+  assert.equal(bucketOf(kv, "rl"), 0, "and the charge was refunded");
+  assert.equal(await fn("203.0.113.12", env, T(2)), null);
+  assert.equal(await fn("203.0.113.12", env, T(1)), "tool_call");
 });
 
 test("#43 rateLimitExceeded: a failing REFUND never turns a rejection into an admission", async () => {

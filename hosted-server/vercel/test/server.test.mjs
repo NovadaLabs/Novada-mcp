@@ -165,7 +165,8 @@ test("server.mjs integration (built EC2 entrypoint)", async (t) => {
         // entrypoint or nginx ever duplicated mcp.ts's own CORS headers, these
         // would come back comma-joined and fail this assertion).
         assert.equal(res.headers.get("access-control-allow-origin"), "*");
-        assert.equal(res.headers.get("access-control-allow-methods"), "GET, POST, OPTIONS");
+        // #43 round 2: GET /mcp is 405 (no server-initiated stream), so preflight no longer offers it.
+        assert.equal(res.headers.get("access-control-allow-methods"), "POST, OPTIONS");
         assert.equal(res.headers.get("access-control-allow-headers"), "content-type, authorization, mcp-session-id, mcp-protocol-version");
       });
 
