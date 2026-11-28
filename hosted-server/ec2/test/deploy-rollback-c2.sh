@@ -63,6 +63,9 @@ set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_SCRIPT="$SELF_DIR/../deploy-ec2.sh"
+# Sandbox guard (sandbox-guard.sh): refuse to run unless it passes its self-check.
+. "$SELF_DIR/sandbox-guard.sh" || { echo "REFUSED: cannot load sandbox-guard.sh" >&2; exit 1; }
+sandbox_guard_selfcheck || { echo "REFUSED: sandbox guard self-check failed -- not running" >&2; exit 1; }
 
 # deploy-ec2.sh's extracted logic uses `declare -A` (bash 4+ — the real box
 # runs bash 5.2.21, confirmed in ops-review.md). macOS ships bash 3.2 as
@@ -85,8 +88,8 @@ for candidate in ${NOVADA_C2_BASH:-} /opt/homebrew/bin/bash /usr/local/bin/bash 
 done
 echo "using $RUNNER_BASH ($("$RUNNER_BASH" -c 'echo "$BASH_VERSION"')) to run the extracted logic" >&2
 
-SANDBOX="$(mktemp -d -t novada-c2-test)"
-trap 'rm -rf "$SANDBOX"' EXIT
+SANDBOX="$(make_sandbox novada-c2-test)" || exit 1   # portable (BSD+GNU), guarded
+trap 'safe_rm_sandbox "$SANDBOX"' EXIT
 
 FAILURES=0
 fail() {
@@ -152,7 +155,8 @@ PYEOF
 # and on macOS /var is itself a symlink to /private/var — comparing a
 # never-resolved path against an always-resolved one would spuriously fail
 # every assertion despite both sides naming the identical file.
-SANDBOX="$(cd "$SANDBOX" && pwd -P)"
+SANDBOX="$(cd "$SANDBOX" && pwd -P)"   # make_sandbox already resolved it; kept as a no-op
+sandbox_ok "$SANDBOX" || { echo "REFUSED: sandbox '$SANDBOX' failed the guard" >&2; exit 1; }
 ROOT="$SANDBOX/opt/novada-mcp"
 STATE="$SANDBOX/state"
 BIN="$SANDBOX/bin"
@@ -747,19 +751,21 @@ X_LN_BLOCK_ONCE=PREV KILL_POLL_S=2 run_kill I5 TERM '[ -e "$STATE/ln-blocked" ]'
 assert_eq "[I5] current = PREV (the exit cleanup retried the interrupted repoint)" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
 rm -f "$BIN/ln" "$STATE/ln-blocked"
 
-# I6/I7 (R2-2): the tgz cannot be removed (read-only dir). The restore must
-# still happen on an interrupt (I6), and a finished deploy must still exit 0 (I7).
-mkdir -p "$SANDBOX/rodir"; : > "$SANDBOX/rodir/x.tgz"; chmod 555 "$SANDBOX/rodir"
+# I6/I7 (R2-2): the tgz cannot be removed -- TGZ names a non-empty directory,
+# so `rm -f` fails on BSD and GNU alike, even as root (a read-only dir would
+# not stop root). The restore must still happen on an interrupt (I6), and a
+# finished deploy must still exit 0 (I7).
+mkdir -p "$SANDBOX/tgz-is-a-dir"; : > "$SANDBOX/tgz-is-a-dir/keep"
 echo "--- scenario I6: interrupted, tgz rm fails ---" >&2
 reset_g PREV PREV PREV 3000
-TGZ="$SANDBOX/rodir/x.tgz" run_kill I6 TERM '[ "$(restarts 3000)" = 1 ]'
+TGZ="$SANDBOX/tgz-is-a-dir" run_kill I6 TERM '[ "$(restarts 3000)" = 1 ]'
 assert_eq "[I6] current back on PREV although the tgz rm failed" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
 echo "--- scenario I7: finished deploy, tgz rm fails ---" >&2
 reset_g PREV PREV PREV none
-TGZ="$SANDBOX/rodir/x.tgz" REL=NEWREL NOVADA_MCP_ROLL_SETTLE_S=0 run_g I7
+TGZ="$SANDBOX/tgz-is-a-dir" REL=NEWREL NOVADA_MCP_ROLL_SETTLE_S=0 run_g I7
 assert_eq "[I7] a finished deploy still exits 0 when the tgz rm fails" "0" "$RC_G"
 assert_eq "[I7] DEPLOYED printed" "1" "$(grep -c '^DEPLOYED ' "$OUT_G")"
-chmod 755 "$SANDBOX/rodir"
+[ -e "$SANDBOX/tgz-is-a-dir/keep" ] && echo "ok: [I6/I7] the tgz rm really failed (path still there)" >&2 || fail "[I6/I7] the tgz path was removed -- the failing-rm case was not exercised"
 for port in 3000 3001; do
   [ -f "$STATE/port-${port}.pid" ] && kill "$(cat "$STATE/port-${port}.pid")" 2>/dev/null
 done

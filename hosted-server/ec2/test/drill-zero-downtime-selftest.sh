@@ -21,11 +21,16 @@ set -uo pipefail
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRILL="$SELF_DIR/../drill-zero-downtime.sh"
+# Sandbox guard (sandbox-guard.sh): refuse to run unless it passes its self-check.
+. "$SELF_DIR/sandbox-guard.sh" || { echo "REFUSED: cannot load sandbox-guard.sh" >&2; exit 1; }
+sandbox_guard_selfcheck || { echo "REFUSED: sandbox guard self-check failed -- not running" >&2; exit 1; }
 
 if ! command -v node >/dev/null 2>&1; then
   echo "SKIP: node not found on PATH — drill-zero-downtime-selftest.sh needs it only for its own local mock backends/proxy, never for the real drill" >&2
   exit 0
 fi
+
+OUTDIR="$(make_sandbox drill-selftest)" || exit 1; trap 'safe_rm_sandbox "$OUTDIR"' EXIT
 
 FAILURES=0
 fail() { FAILURES=$((FAILURES + 1)); echo "FAIL: $1" >&2; }
@@ -33,10 +38,10 @@ fail() { FAILURES=$((FAILURES + 1)); echo "FAIL: $1" >&2; }
 run_scenario() {
   local label="$1" url="$2" duration="$3" expect_exit="$4"
   echo "--- scenario: $label ---" >&2
-  "$DRILL" "$url" "$duration" >/tmp/drill-selftest-out.$$ 2>&1
+  "$DRILL" "$url" "$duration" >"$OUTDIR/out" 2>&1
   local code=$?
-  cat /tmp/drill-selftest-out.$$ >&2
-  rm -f /tmp/drill-selftest-out.$$
+  cat "$OUTDIR/out" >&2
+  rm -f "$OUTDIR/out"
   if [ "$code" != "$expect_exit" ]; then
     fail "$label: expected drill exit $expect_exit, got $code"
   else
