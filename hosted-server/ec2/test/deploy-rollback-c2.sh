@@ -41,6 +41,11 @@
 # PREV, exit 1, and the operator message names @3000 as failed and @3001 as
 # never touched.
 #
+# Scenario G (section 9, review 2026-11-26 finding 1): the failed instance
+# had NO prior release -> `current` must end on its pre-deploy target, not on
+# the failed release (G1/G2); with no pre-deploy target it stays and a
+# WARNING says so (G3); a real rollback's repoint is never overridden (G4).
+#
 # Usage: ./deploy-rollback-c2.sh   (exit 0 = PASS; prints a FAIL line and
 # exits 1 on the first violated assertion)
 set -uo pipefail
@@ -490,6 +495,96 @@ if grep -qxF "  already on $ROOT/releases/NEWREL before the failure (kept there,
 else
   fail "C2 run's failure message does not list @3000 as kept on NEWREL / untouched=none"
 fi
+
+# ─── 9. Scenario G (review 2026-11-26 finding 1): the failed instance had NO
+# prior release of its own ─────────────────────────────────────────────────
+# Nothing to roll that instance back to -- but `current` must not be left on
+# the release that just failed (the next restart of ANY instance, e.g. a
+# crash-restart of the untouched one, would start it). Rule: on a failed
+# deploy, `current` ends on its pre-deploy target unless a rollback already
+# repointed it; if there was no pre-deploy target, it is left as is and the
+# operator is told.
+mkdir -p "$ROOT/releases/OLD"
+echo "oldrel" > "$ROOT/releases/OLD/RELEASE"
+# reset_g <current target|""> <@3000 release|""> <@3001 release|""> <failing port>
+# "" for an instance = not running before the deploy (no prior release).
+reset_g() {
+  local cur="$1" r3000="$2" r3001="$3" failport="$4" port rel pid
+  for port in 3000 3001; do
+    [ -f "$STATE/port-${port}.pid" ] && kill "$(cat "$STATE/port-${port}.pid")" 2>/dev/null
+  done
+  rm -f "$STATE"/port-*.pid "$STATE"/pid-*.cwd "$STATE"/restart-count-* "$STATE"/health-fail-* "$STATE/curl-urls"
+  rm -f "$ROOT/current"
+  [ -n "$cur" ] && ln -sfn "$ROOT/releases/$cur" "$ROOT/current"
+  for port in 3000 3001; do
+    if [ "$port" = 3000 ]; then rel="$r3000"; else rel="$r3001"; fi
+    [ -n "$rel" ] || continue
+    ( exec sleep 600 ) &
+    pid=$!
+    disown "$pid" 2>/dev/null || true
+    echo "$pid" > "$STATE/port-${port}.pid"
+    echo "$ROOT/releases/$rel" > "$STATE/pid-${pid}.cwd"
+  done
+  touch "$STATE/health-fail-${failport}-${NEWREL_MARKER_KEY}"
+}
+run_g() {   # $1 = label; sets OUT_G and RC_G
+  OUT_G="$SANDBOX/output-$1.log"
+  PATH="$BIN:$PATH" "$RUNNER_BASH" "$RUNNER" >"$OUT_G" 2>&1
+  RC_G=$?
+  cat "$OUT_G" >&2
+  echo "--- end scenario $1 output (exit code $RC_G) ---" >&2
+}
+port_release() { local p; p="$(cat "$STATE/port-$1.pid" 2>/dev/null)"; cat "$STATE/pid-${p}.cwd" 2>/dev/null; }
+restarts() { cat "$STATE/restart-count-$1" 2>/dev/null || echo 0; }
+
+# G1: @3000 never ran (no prior release), @3001 on PREV, current -> PREV; @3000 fails on NEWREL.
+echo "--- scenario G1: first instance (@3000, no prior release) fails on NEWREL ---" >&2
+reset_g PREV "" PREV 3000
+PID_3001_G1="$(cat "$STATE/port-3001.pid")"
+run_g G1
+assert_eq "[G1] exit code" "1" "$RC_G"
+assert_eq "[G1] current back on its pre-deploy target PREV (not the failed NEWREL)" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
+assert_eq "[G1] @3001 restart count (never touched)" "0" "$(restarts 3001)"
+assert_eq "[G1] @3001 same process, still on PREV" "$PID_3001_G1 $ROOT/releases/PREV" "$(cat "$STATE/port-3001.pid") $(port_release 3001)"
+assert_eq "[G1] @3000 restart count (forward attempt only; nothing to roll back to)" "1" "$(restarts 3000)"
+for m in "novada-mcp@3000: no known prior release recorded (first deploy to this instance?) -- cannot auto-rollback, manual intervention required" \
+         "current was left on the failed release $ROOT/releases/NEWREL -- repointed to its pre-deploy target $ROOT/releases/PREV"; do
+  if grep -qxF "$m" "$OUT_G"; then echo "ok: [G1] line present: [$m]" >&2; else fail "[G1] line missing: [$m]"; fi
+done
+
+# G2 (mirror order): @3000 on PREV converges to NEWREL; @3001 never ran and fails on NEWREL.
+echo "--- scenario G2: second instance (@3001, no prior release) fails on NEWREL ---" >&2
+reset_g PREV PREV "" 3001
+run_g G2
+assert_eq "[G2] exit code" "1" "$RC_G"
+assert_eq "[G2] current back on its pre-deploy target PREV" "$ROOT/releases/PREV" "$(readlink "$ROOT/current")"
+assert_eq "[G2] @3000 restart count (converged once, never touched again)" "1" "$(restarts 3000)"
+assert_eq "[G2] @3000 kept on NEWREL (healthy there)" "$ROOT/releases/NEWREL" "$(port_release 3000)"
+assert_eq "[G2] @3001 restart count (forward attempt only)" "1" "$(restarts 3001)"
+
+# G3 (negative): no `current` at all before the deploy -> nothing to restore;
+# it stays on NEWREL and the operator is told (never invent a target).
+echo "--- scenario G3: no pre-deploy current, @3000 (no prior release) fails ---" >&2
+reset_g "" "" PREV 3000
+run_g G3
+assert_eq "[G3] exit code" "1" "$RC_G"
+assert_eq "[G3] current left on NEWREL (no pre-deploy target to restore)" "$ROOT/releases/NEWREL" "$(readlink "$ROOT/current")"
+m="WARNING: current still points at the failed release $ROOT/releases/NEWREL (no pre-deploy current to restore) -- the next restart of ANY instance would start it; repoint current manually"
+if grep -qxF "$m" "$OUT_G"; then echo "ok: [G3] warning present" >&2; else fail "[G3] line missing: [$m]"; fi
+
+# G4 (guard must not override a rollback): @3000's own prior release is OLD
+# (differs from current=PREV); it fails on NEWREL -> the rollback repoints
+# current to OLD, and that choice stands.
+echo "--- scenario G4: @3000 (prior OLD) fails; rollback's current=OLD must stand ---" >&2
+reset_g PREV OLD PREV 3000
+run_g G4
+assert_eq "[G4] exit code" "1" "$RC_G"
+assert_eq "[G4] @3000 rolled back to its own OLD" "$ROOT/releases/OLD" "$(port_release 3000)"
+assert_eq "[G4] current = the rollback's target OLD (not overridden)" "$ROOT/releases/OLD" "$(readlink "$ROOT/current")"
+if grep -q "repointed to its pre-deploy target" "$OUT_G"; then fail "[G4] restore guard fired although the rollback had already moved current"; else echo "ok: [G4] restore guard did not fire" >&2; fi
+for port in 3000 3001; do
+  [ -f "$STATE/port-${port}.pid" ] && kill "$(cat "$STATE/port-${port}.pid")" 2>/dev/null
+done
 
 echo "" >&2
 if [ "$FAILURES" -gt 0 ]; then

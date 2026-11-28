@@ -200,6 +200,11 @@ for port in $INSTANCE_PORTS; do
   PREV_RELEASE["$port"]="$(instance_release "$port")"
 done
 
+# `current`'s own pre-deploy target: restored on a failed deploy when no
+# rollback repoints it (see the end of the failure block). "" = none existed.
+PREV_CURRENT=""
+[ -e "$NOVADA_MCP_ROOT/current" ] && PREV_CURRENT="$(readlink -f "$NOVADA_MCP_ROOT/current")"
+
 if ! set_current "$R"; then
   exit 1
 fi
@@ -253,6 +258,21 @@ if [ -n "$FAILED_PORT" ]; then
       ROLLBACK_OK=0
     fi
   done
+  # Rule (review 2026-11-26 finding 1): a failed deploy never leaves `current`
+  # on the release that just failed -- the next restart of ANY instance (e.g.
+  # a crash-restart of an untouched one) would start it. A rollback above
+  # repoints it; when none did (the failed instance had no prior release of
+  # its own, or its repoint failed), restore the pre-deploy target. Nothing
+  # is restarted here.
+  if [ "$(readlink -f "$NOVADA_MCP_ROOT/current")" = "$R" ]; then
+    if [ -z "$PREV_CURRENT" ]; then
+      echo "WARNING: current still points at the failed release $R (no pre-deploy current to restore) -- the next restart of ANY instance would start it; repoint current manually" >&2
+    elif set_current "$PREV_CURRENT"; then
+      echo "current was left on the failed release $R -- repointed to its pre-deploy target $PREV_CURRENT" >&2
+    else
+      echo "WARNING: current still points at the failed release $R (could not repoint it to $PREV_CURRENT) -- the next restart of ANY instance would start it; repoint current manually" >&2
+    fi
+  fi
   echo "Final per-instance state (source of truth: instance_release(), NOT the current symlink, which is advisory once instances diverge):" >&2
   print_fleet_status
   [ "$ROLLBACK_OK" = 1 ] && echo "NOTE: the above may be a mixed-version state -- see this file's header comment above INSTANCE_PORTS for why that is an accepted, bounded tradeoff here." >&2
