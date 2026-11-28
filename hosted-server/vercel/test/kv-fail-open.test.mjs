@@ -262,6 +262,18 @@ test("#43 F4 rateLimitExceeded: concurrent batches (jittered, 200 rounds) never 
   assert.ok(sawRefundThenAdmit, "the jitter must actually exercise refund-then-admit orderings at least once in 200 rounds");
 });
 
+test("#43 R2-1 rateLimitExceeded: a minute counter first created by a BATCH still gets its 120 s expiry (both buckets)", async () => {
+  const kv = makeHealthyKv();
+  const expired = [];
+  kv.expire = async (key, seconds) => { expired.push([key.split(":")[0], seconds]); };
+  const fn = extractRateLimitExceeded(kv, kvFailOpen);
+  const env = { RATE_LIMIT_PER_MIN: "10" };
+  assert.equal(await fn("203.0.113.13", env, { toolCalls: 3, messages: 7 }), null, "3 tool calls + 4 protocol messages, all within budget");
+  assert.deepEqual(expired.sort(), [["rl", 120], ["rlp", 120]], "each counter created by a multi-unit charge gets its TTL");
+  await fn("203.0.113.13", env, { toolCalls: 2, messages: 2 });
+  assert.equal(expired.length, 2, "a later charge to an existing counter does not re-set the TTL");
+});
+
 test("#43 rateLimitExceeded: a failing EXPIRE does not un-record the charge (still checked against the ceiling, still refunded)", async () => {
   const kv = makeHealthyKv();
   kv.expire = async () => { throw new Error("simulated EXPIRE timeout"); };

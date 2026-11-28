@@ -1127,7 +1127,7 @@ function rateLimitInstructions(env: Env): string {
   return [
     `Rate limit: ${limit} tool calls per minute per client IP (all keys and sessions behind one IP share it; the window resets each calendar minute).`,
     `Only tools/call messages count against it; a JSON-RPC batch counts each tool call in it. Other MCP messages (initialize, notifications, tools/list, prompts, resources) have a separate allowance of ${limit * RATE_LIMIT_PROTOCOL_FACTOR} per minute.`,
-    `Exception: until your API key has been verified by a first successful request, and whenever key verification is temporarily unavailable, every request from your IP counts toward ${limit} per minute.`,
+    `Exception: your API key is verified on its first request and re-verified every ${TOKEN_VERIFY_CACHE_TTL_S} seconds; a request that needs that check, and every request while key verification is temporarily unavailable, counts toward ${limit} requests per minute per IP instead.`,
     `Parallel calls are fine within the budget. Over it, the call fails with HTTP 429 and error code RATE_LIMITED; wait error.data.retry_after_seconds before retrying.`,
   ].join(" ");
 }

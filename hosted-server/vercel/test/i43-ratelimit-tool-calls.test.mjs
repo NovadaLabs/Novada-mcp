@@ -329,7 +329,9 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
       assert.match(text, /initialize.*tools\/list|tools\/list.*initialize/s, "what does not count");
       assert.match(text, /retry_after_seconds/, "how to back off");
       assert.match(text, new RegExp(`separate allowance of ${LIMIT * PROTOCOL_FACTOR} per minute`), "the protocol allowance");
-      assert.match(text, /until your API key has been verified.*every request from your IP counts/s, "F7: the cold-key / verification-down exception");
+      assert.match(text, /re-verified every 90 seconds/, "R2-2: the verdict is re-checked every 90 s (TOKEN_VERIFY_CACHE_TTL_S), not verified once for good");
+      assert.match(text, /while key verification is temporarily unavailable, counts toward 5 requests per minute per IP/, "F7: the cold-key / verification-down exception");
+      assert.doesNotMatch(text, /first successful request/, "no wording implying verification is permanent");
     });
   } finally {
     await server?.stop();
