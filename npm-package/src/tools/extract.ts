@@ -1511,72 +1511,37 @@ function isEmptyOrPlaceholderCell(text: string): boolean {
   return PLACEHOLDER_CELL_VALUES.has(text.trim().toLowerCase());
 }
 
-/**
- * True when a `<table>` has a real header row (≥2 non-empty header cells — excludes
- * decorative single-column lists, which are a different shape entirely) whose BODY is
- * either entirely absent-but-marked-loading, or whose rows have every cell beyond the
- * first (often itself a row label) empty/placeholder.
- *
- * Gated on label-WITHOUT-value, not value-absence alone (mirror: a genuinely-empty-
- * by-design table must not be flagged): a header with ZERO body rows at all is
- * ambiguous on its own (could legitimately be an empty table) and is only flagged
- * when the table's own markup also carries an explicit loading/skeleton marker — never
- * on row-count absence alone. A "No results found" message rendered as one real-text
- * cell is never in PLACEHOLDER_CELL_VALUES, so it is never mistaken for a hydration gap.
- *
- * Scope: the `table` row of HYDRATION_SHAPE_CHECKS below (I46 added the non-table
- * rows). A plain list (`<ul>/<ol>`) variant is still deliberately NOT a row — ordinary
- * navigation menus are everywhere and have no "label" concept at all.
- */
-function hasTableHydrationGap($doc: CheerioAPI): boolean {
-  let suspect = false;
-  $doc("table").each((_, table) => {
-    if (suspect) return;
-    const $table = $doc(table);
-    const headerCells = $table
-      .find("thead th, tr:first-child th")
-      .toArray()
-      .map((th) => $doc(th).text().trim())
-      .filter((t) => t.length > 0);
-    if (headerCells.length < 2) return; // decorative/single-column — not this signature
+/* The `table` hydration rule (0.9.50, issue #46) now lives inside runCompletenessPass
+ * below (I46 round 3: one bounded pass). Contract unchanged: a <table> with ≥2
+ * non-empty header cells (`thead th`, or `th` in a first-child <tr>) whose body rows
+ * have every cell beyond the first empty/placeholder — or that has NO rows at all AND
+ * an explicit loading/skeleton/aria-busy marker. Never on row absence alone; a real
+ * "No results found" cell is not a placeholder. Plain lists are deliberately not a row. */
 
-    const bodyRows = $table.find("tbody tr").toArray();
-    const rowsToCheck = bodyRows.length > 0 ? bodyRows : $table.find("tr").slice(1).toArray();
-    if (rowsToCheck.length === 0) {
-      if (/loading/i.test($table.text()) || $table.find("[class*=skeleton],[class*=loading],[aria-busy=true]").length > 0) {
-        suspect = true;
-      }
-      return;
-    }
-    for (const row of rowsToCheck) {
-      const cells = $doc(row).find("td").toArray().map((td) => $doc(td).text());
-      if (cells.length === 0) continue;
-      // Skip the first cell (often itself a row label, e.g. the tier name) —
-      // require at least one OTHER cell to judge "value is missing" from.
-      const dataCells = cells.slice(1);
-      if (dataCells.length > 0 && dataCells.every(isEmptyOrPlaceholderCell)) {
-        suspect = true;
-        return;
-      }
-    }
-  });
-  return suspect;
-}
-
-// ─── I46 (0.9.53, issue #46 class 1): non-table value widgets ──────────────────
+// ─── I46 (0.9.53, issue #46): completeness signals — ONE bounded pass ─────────
 //
-// The 0.9.50 rule above covers `<table>` only. The issue's first occurrence is a
-// div/widget calculator: labels arrive in the static HTML, values are filled in by
-// client JS. Same ONE structural rule, applied to a table of shapes (class-not-
-// instance: a new shape is a new row, never a new branch in the gate):
+// Two structural rules, evaluated together in a single linear walk of the parsed tree:
 //
-//   a value-bearing container that the served HTML LABELS but leaves WITHOUT a value.
+//   hydration_suspect — a value-bearing container that the served HTML LABELS but
+//     leaves WITHOUT a value. Shapes (a new shape is a new row in `HydrationShape`
+//     and one branch in `classifyElement`): table (the 0.9.50 rule, unchanged),
+//     definition_list, output, client_binding, unrendered_template, aria_busy.
+//   collapsed_sections — a disclosure region collapsed by default (closed <details>,
+//     hidden tab panel, aria-expanded="false" target), classified by whether its
+//     content is in the served HTML (included) or not (not_loaded).
 //
-// Each row is a markup contract that says "a value belongs here" — not a guess from
-// class names or text patterns. Rows other than `table` ignore regions inside site
-// chrome (nav/header/footer — e.g. an empty cart-count badge) and inside code/pre/
-// template/script containers (docs pages that SHOW binding syntax). Mirrors for every
-// row: tests/tools/extract-issue46-classes.test.ts.
+// Round 3 (review: per-candidate ancestor walks, parent/subtree `.text()` and a
+// backtracking regex let a hostile page freeze the event loop): everything below is
+// O(nodes) with a constant per node —
+//   * pass 1 (pre-order, iterative) carries exclusion/heading/details flags DOWN the
+//     tree, so membership is a bit test, never an ancestor walk;
+//   * pass 2 (reverse pre-order = children before parents) builds a whitespace-
+//     normalised text summary per element, CAPPED at SUMMARY_CAP chars, plus "has a
+//     non-text value" / "has a table" bits — every emptiness and label test reads
+//     these (a label is computed once per parent, not once per sibling);
+//   * no regex runs on uncapped attacker text (binding expressions are length-capped
+//     and the ternary test is an index scan).
+// The whole analysis is wrapped in try/catch and fails OPEN to "no signal".
 
 export type HydrationShape =
   | "table"
@@ -1586,45 +1551,116 @@ export type HydrationShape =
   | "unrendered_template"
   | "aria_busy";
 
-/** Regions whose content is chrome or literal source, never a hydration target. */
-const HYDRATION_EXCLUDED_ANCESTORS =
-  "nav, header, footer, [role=navigation], [role=banner], [role=contentinfo], code, pre, kbd, samp, template, script, style, noscript, textarea";
+const HYDRATION_SHAPE_ORDER: readonly HydrationShape[] = [
+  "table", "definition_list", "output", "client_binding", "unrendered_template", "aria_busy",
+];
 
+export interface CollapsedSections {
+  included: number;
+  not_loaded: number;
+}
+
+interface CompletenessAnalysis {
+  shapes: HydrationShape[];
+  collapsed: CollapsedSections;
+}
+
+/** Minimal domhandler node view (cheerio's parsed tree). */
+interface DomNode {
+  type: string;
+  name?: string;
+  data?: string;
+  attribs?: Record<string, string>;
+  parent?: DomNode | null;
+  children?: DomNode[];
+}
+
+// Flags carried down the tree in pass 1 (self OR any ancestor).
+const F_HYD_EXCLUDED = 1;     // chrome / literal-source regions: never a hydration target
+const F_UI_STATE = 2;         // button/label/dialog/alert/status/aria-live: bound text is UI state
+const F_COL_EXCLUDED = 4;     // chrome / menus / dialogs / trees: never a collapsed section
+const F_IN_HEADING = 8;       // inside h1–h6 / role=heading (WAI accordion pattern)
+const F_IN_CLOSED_DETAILS = 16; // a strict ancestor is a closed <details> (nested: counted once)
+const F_IN_CODE = 32;         // inside code/pre
+const F_IN_BODY = 64;         // a strict descendant of <body>
+const F_NO_TEXT = 128;        // script/style/template/noscript: text is never content
+const F_NEEDS_TEXT = 256;     // self/ancestor is compared by TEXT (output/dd/td/table/bound/aria-busy):
+                              // only these subtrees build text summaries; elsewhere a has-text bit suffices
+
+const HYD_EXCLUDED_TAGS = new Set(["nav", "header", "footer", "code", "pre", "kbd", "samp", "template", "script", "style", "noscript", "textarea"]);
+const HYD_EXCLUDED_ROLES = new Set(["navigation", "banner", "contentinfo"]);
+const UI_STATE_TAGS = new Set(["button", "label", "dialog"]);
+const UI_STATE_ROLES = new Set(["alert", "status", "dialog"]);
+const COL_EXCLUDED_TAGS = new Set(["nav", "header", "footer", "aside", "dialog", "template"]);
+const COL_EXCLUDED_ROLES = new Set(["navigation", "banner", "contentinfo", "complementary", "menu", "menubar", "listbox", "tree", "treegrid", "dialog", "alertdialog"]);
+const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
+const NO_TEXT_TAGS = new Set(["script", "style", "template", "noscript"]);
+/** One lookup per element: tag / role → the flags it sets on itself and its subtree. */
+function buildFlagTable(entries: Array<[Set<string>, number]>): Map<string, number> {
+  const table = new Map<string, number>();
+  for (const [names, flag] of entries) for (const name of names) table.set(name, (table.get(name) ?? 0) | flag);
+  return table;
+}
+const TAG_FLAGS = buildFlagTable([
+  [HYD_EXCLUDED_TAGS, F_HYD_EXCLUDED], [UI_STATE_TAGS, F_UI_STATE], [COL_EXCLUDED_TAGS, F_COL_EXCLUDED],
+  [HEADING_TAGS, F_IN_HEADING], [new Set(["code", "pre"]), F_IN_CODE], [NO_TEXT_TAGS, F_NO_TEXT],
+]);
+const ROLE_FLAGS = buildFlagTable([
+  [HYD_EXCLUDED_ROLES, F_HYD_EXCLUDED], [UI_STATE_ROLES, F_UI_STATE], [COL_EXCLUDED_ROLES, F_COL_EXCLUDED],
+  [new Set(["heading"]), F_IN_HEADING],
+]);
+/** Elements that are a value / content even without text (icon, control, media). */
+const NON_TEXT_VALUE_TAGS = new Set(["input", "select", "textarea", "button", "img", "svg", "picture", "video", "iframe", "canvas", "object", "meter", "progress"]);
+/** aria-busy only means "region still loading" on a container, not an inline spinner. */
+const ARIA_BUSY_CONTAINER_TAGS = new Set(["div", "section", "main", "article", "table", "tbody", "ul", "ol", "dl"]);
+const ARIA_BUSY_CONTAINER_ROLES = new Set(["region", "table", "grid", "list", "feed"]);
+
+/** Text summaries keep at most this many (whitespace-normalised) chars per element. */
+const SUMMARY_CAP = 64;
 /** Attributes whose value tells a client framework to supply the element's text. */
 const CLIENT_TEXT_BINDING_ATTRS = ["x-text", "x-html", "v-text", "v-html", "ng-bind", "ng-bind-html"];
+/** Binding expressions longer than this are not value slots and are never regex-tested. */
+const BINDING_EXPR_MAX = 200;
 /** Knockout's `data-bind` only counts when it binds text/html at the TOP level (not
- *  click/visible, and not a `text:` key nested inside a `css: {…}` object literal). */
+ *  click/visible, and not a `text:` key nested inside a `css: {…}` object literal).
+ *  Only ever run on a ≤BINDING_EXPR_MAX string. */
 const KNOCKOUT_TEXT_BINDING = /(^|,)\s*(text|html)\s*:/;
-/** A text binding that is UI state, not a data value: ternaries (toggle labels) and
- *  error/message/toast slots. */
-const NON_VALUE_TERNARY = /\?(?![.?])[^:]*:/;
 /** …error/message/toast slots, matched as whole identifier segments (`errors.email`,
- *  `flash.message`) so `stats.errorRate` or `plan?.price` stay value bindings (review r2). */
+ *  `flash.message`) so `stats.errorRate` or `plan?.price` stay value bindings. */
 const NON_VALUE_BINDING_SEGMENT = /^(errors?|messages?|msg|toasts?|notifications?|notices?|alerts?|flash)$/i;
-function isNonValueBindingExpr(expr: string): boolean {
-  return NON_VALUE_TERNARY.test(expr) || expr.split(/[^A-Za-z_$]+/).some((seg) => NON_VALUE_BINDING_SEGMENT.test(seg));
-}
-/** Containers where an empty bound element is UI state by design (validation errors,
- *  live-region announcements, button labels) — never a data value slot. */
-const NON_VALUE_BINDING_ANCESTORS = "button, label, dialog, [role=alert], [role=status], [aria-live], [role=dialog]";
 /** A whole-identifier mustache binding — `{{ tier.price }}`, `{{price|currency}}`.
- *  Review r1 CRITICAL (ReDoS): every repeat is length-capped and the filter part
- *  cannot contain `|`, `{` or `}`, so no two repeats can match the same characters —
- *  matching is linear. Do not loosen without re-running the 40-repeat payload test. */
+ *  Linear: every repeat is length-capped and the filter part cannot contain `|`, `{`
+ *  or `}`; it only ever runs on own-text ≤ UNRENDERED_SLOT_MAX_TEXT chars. */
 const UNRENDERED_BINDING = /\{\{\s*[A-Za-z_$][\w$.[\]'"]{0,100}\s*(?:\|[^{}|]{0,80}){0,5}\}\}/;
 const UNRENDERED_BINDING_ALL = new RegExp(UNRENDERED_BINDING.source, "g");
 /** Own-text longer than this is prose, never a value slot — and is never regex-tested. */
 const UNRENDERED_SLOT_MAX_TEXT = 300;
 /** A binding that FILLS a value slot leaves at most a short label beside it
- *  (`{{ tier.price }} per month`); one inside a sentence is prose that MENTIONS a
- *  template variable (live false positive: resend.com/pricing FAQ, 2026-11-28;
- *  review r1: "Use {{ user.name }} to insert the name." is 5 words; review r2:
- *  "Starting at {{ tier.price }} per month" is 4 — so the cap is 4). */
+ *  ("Starting at {{ tier.price }} per month" = 4 words); one inside a sentence is
+ *  prose that MENTIONS a template variable ("Use {{ user.name }} to insert the
+ *  name." = 5; live false positive: resend.com/pricing FAQ, 2026-11-28). */
 const UNRENDERED_SLOT_MAX_LABEL_WORDS = 4;
-/** Inline/presentational elements that are spinners, never "a region still loading". */
-const ARIA_BUSY_CONTAINERS = "div, section, main, article, table, tbody, ul, ol, dl, [role=region], [role=table], [role=grid], [role=list], [role=feed]";
-/** A <dd>/region holding any of these has a value even with no text (icon, control, media). */
-const NON_TEXT_VALUE = "input, select, textarea, button, img, svg, picture, video, iframe, canvas, object, meter, progress";
+/** `style` values longer than this are not inspected for display:none. */
+const STYLE_MAX = 500;
+/** Review r1: bound the per-page aria-controls work (a hostile page can list 10k ids). */
+const COLLAPSED_MAX_CONTROL_IDS = 5000;
+/** Review r1: minimum render/static text-length ratio for gap-driven adoption. */
+const RENDER_ADOPT_MIN_LENGTH_RATIO = 0.8;
+
+/** A ternary (`open ? 'Hide' : 'Show'`) — UI state — by index scan, never a regex:
+ *  some `?` not followed by `.`/`?` (optional chaining / nullish) with a `:` after it. */
+export function hasTernary(expr: string): boolean {
+  const lastColon = expr.lastIndexOf(":");
+  for (let i = expr.indexOf("?"); i !== -1 && i < lastColon; i = expr.indexOf("?", i + 1)) {
+    const next = expr.charAt(i + 1);
+    if (next !== "." && next !== "?") return true;
+  }
+  return false;
+}
+
+function isNonValueBindingExpr(expr: string): boolean {
+  return hasTernary(expr) || expr.split(/[^A-Za-z_$]+/).some((seg) => NON_VALUE_BINDING_SEGMENT.test(seg));
+}
 
 function isUnrenderedValueSlot(ownText: string): boolean {
   if (ownText.length > UNRENDERED_SLOT_MAX_TEXT || !ownText.includes("{{")) return false;
@@ -1633,224 +1669,398 @@ function isUnrenderedValueSlot(ownText: string): boolean {
   return (label ? label.split(/\s+/).length : 0) <= UNRENDERED_SLOT_MAX_LABEL_WORDS;
 }
 
-function isOutsideHydrationExclusions($doc: CheerioAPI, el: Parameters<CheerioAPI>[0]): boolean {
-  return $doc(el).closest(HYDRATION_EXCLUDED_ANCESTORS).length === 0;
+/** The bound expression when `attribs` carry a client-side TEXT binding, else null. */
+function textBindingExpr(attribs: Record<string, string>): string | null {
+  for (const a of CLIENT_TEXT_BINDING_ATTRS) {
+    if (attribs[a] !== undefined) return attribs[a].length <= BINDING_EXPR_MAX ? attribs[a] : null;
+  }
+  const kb = attribs["data-bind"];
+  if (kb === undefined || kb.length > BINDING_EXPR_MAX) return null;
+  const topLevel = kb.replace(/\{[^{}]*\}/g, "");
+  return KNOCKOUT_TEXT_BINDING.test(topLevel) ? topLevel : null;
 }
 
-const HYDRATION_SHAPE_CHECKS: ReadonlyArray<{ shape: HydrationShape; check: ($doc: CheerioAPI) => boolean }> = [
-  { shape: "table", check: hasTableHydrationGap },
-  {
-    // <dl>: ≥2 real <dt> labels and EVERY <dd> empty/placeholder. A dl where only
-    // some values are blank is a by-design blank, not a hydration gap.
-    shape: "definition_list",
-    check: ($doc) => $doc("dl").toArray().some((dl) => {
-      if (!isOutsideHydrationExclusions($doc, dl)) return false;
-      const labels = $doc(dl).find("dt").toArray().filter((dt) => $doc(dt).text().trim().length > 0);
-      const values = $doc(dl).find("dd").toArray();
-      return labels.length >= 2 && values.length >= 2 && values.every((dd) =>
-        isEmptyOrPlaceholderCell($doc(dd).text()) && $doc(dd).find(NON_TEXT_VALUE).length === 0);
-    }),
-  },
-  {
-    // <output> is, by spec, "the result of a calculation" — empty = not computed yet.
-    shape: "output",
-    check: ($doc) => $doc("output").toArray().some((o) =>
-      isOutsideHydrationExclusions($doc, o) && isEmptyOrPlaceholderCell($doc(o).text())),
-  },
-  {
-    // Alpine/Vue/Angular/Knockout text bindings: the framework supplies the text.
-    shape: "client_binding",
-    check: ($doc) => {
-      const selector = [...CLIENT_TEXT_BINDING_ATTRS.map((a) => `[${a}]`), "[data-bind]"].join(", ");
-      return $doc(selector).toArray().some((el) => {
-        const $el = $doc(el);
-        const boundAttr = CLIENT_TEXT_BINDING_ATTRS.find((a) => $el.attr(a) !== undefined);
-        // Knockout: drop nested `{…}` object literals before looking for a top-level text:.
-        const knockout = ($el.attr("data-bind") ?? "").replace(/\{[^{}]*\}/g, "");
-        const expr = boundAttr !== undefined ? ($el.attr(boundAttr) ?? "") : knockout;
-        if (boundAttr === undefined && !KNOCKOUT_TEXT_BINDING.test(knockout)) return false;
-        if (!isEmptyOrPlaceholderCell($el.text()) || isNonValueBindingExpr(expr)) return false;
-        if (!isOutsideHydrationExclusions($doc, el) || $el.closest(NON_VALUE_BINDING_ANCESTORS).length > 0) return false;
-        // Review r1 HIGH: a value slot has a LABEL beside it ("Hello, ___!", "Price per GB ___");
-        // an unlabelled empty bound element (toast body, counter) is UI state.
-        return $el.parent().text().trim().length > 0;
-      });
-    },
-  },
-  {
-    // A literal `{{ binding }}` in visible text: the template was never evaluated.
-    shape: "unrendered_template",
-    check: ($doc) => {
-      if (!$doc("body").text().includes("{{")) return false; // cheap pre-check
-      // A page that SHOWS template syntax as code is documentation about templating;
-      // its other `{{ }}` (tables, short sentences) are mentions too (review r1 MEDIUM).
-      if ($doc("code, pre").toArray().some((c) => $doc(c).text().includes("{{"))) return false;
-      return $doc("body *:not(script, style, template, noscript, textarea)").toArray().some((el) => {
-        const ownText = $doc(el).contents().toArray()
-          .filter((n) => n.type === "text")
-          .map((n) => ("data" in n && typeof n.data === "string" ? n.data : ""))
-          .join("");
-        return isUnrenderedValueSlot(ownText) && isOutsideHydrationExclusions($doc, el);
-      });
-    },
-  },
-  {
-    // aria-busy="true" is the explicit "content is still loading" contract.
-    shape: "aria_busy",
-    check: ($doc) => $doc('[aria-busy="true"]').toArray().some((el) => {
-      if (!$doc(el).is(ARIA_BUSY_CONTAINERS) || !isOutsideHydrationExclusions($doc, el)) return false;
-      const text = $doc(el).text().trim();
-      return isEmptyOrPlaceholderCell(text) || /^loading\b[.…]*$/i.test(text);
-    }),
-  },
-];
+/** The first SUMMARY_CAP+1 chars of `data` with whitespace runs collapsed to one
+ *  space. Regexes only ever see a head of ≤ SUMMARY_CAP*4 chars (linear, bounded);
+ *  a whitespace-only string yields " ", an empty one "". */
+const NORMALIZE_HEAD = SUMMARY_CAP * 4;
+function normalizedHead(data: string): string {
+  if (data.length === 0) return "";
+  let head = data.length > NORMALIZE_HEAD ? data.slice(0, NORMALIZE_HEAD) : data;
+  if (!/\S/.test(head)) {
+    if (head.length === data.length) return " ";
+    const first = data.search(/\S/); // long leading whitespace: skip it (single linear scan)
+    if (first < 0) return " ";
+    head = " " + data.slice(first, first + NORMALIZE_HEAD);
+  }
+  const norm = /\s\s|[\t\n\r\f\u00a0]/.test(head) ? head.replace(/\s+/g, " ") : head;
+  return norm.length > SUMMARY_CAP + 1 ? norm.slice(0, SUMMARY_CAP + 1) : norm;
+}
 
-/** Review r1: minimum render/static text-length ratio for gap-driven adoption. */
-const RENDER_ADOPT_MIN_LENGTH_RATIO = 0.8;
+const analysisCache = new WeakMap<CheerioAPI, CompletenessAnalysis>();
+const NO_SIGNAL: CompletenessAnalysis = { shapes: [], collapsed: { included: 0, not_loaded: 0 } };
+
+/** Fail-open is not silent: every caught pass failure is counted and the last error
+ *  kept (redacted, one line), readable through getCompletenessDiagnostics(). */
+let completenessFailures = 0;
+let lastCompletenessError: string | null = null;
+
+export function getCompletenessDiagnostics(): { failures: number; lastError: string | null } {
+  return { failures: completenessFailures, lastError: lastCompletenessError };
+}
+
+/** One analysis per parsed document (the pre-escalation gate and the final
+ *  disclosure share it when the served doc is the static doc). Fails open. */
+function analyzePageCompleteness($doc: CheerioAPI): CompletenessAnalysis {
+  const cached = analysisCache.get($doc);
+  if (cached) return cached;
+  let result: CompletenessAnalysis;
+  try {
+    result = runCompletenessPass($doc).result;
+  } catch (e) {
+    // never let a detector failure break or block an extract — but record it
+    completenessFailures++;
+    lastCompletenessError = oneLineErr(e);
+    result = NO_SIGNAL;
+  }
+  analysisCache.set($doc, result);
+  return result;
+}
+
+/** Test hook: one UNCACHED pass, with its visit count (element visits by the two
+ *  walks + every classification touch) and the number of elements walked. Used by
+ *  the deterministic linearity gate (visits ≤ 3 × elements) and the scaling check. */
+export function analyzeCompletenessForTest($doc: CheerioAPI): { result: CompletenessAnalysis; visits: number; elements: number } {
+  return runCompletenessPass($doc);
+}
+
+function runCompletenessPass($doc: CheerioAPI): { result: CompletenessAnalysis; visits: number; elements: number } {
+  let visits = 0;
+  const root = $doc.root().get(0) as unknown as DomNode | undefined;
+  if (!root || !root.children) return { result: NO_SIGNAL, visits, elements: 0 };
+
+  // ── pass 1: pre-order (iterative); flags + structural context carried DOWN ──
+  // Elements only (text is read by its parent in pass 2). Per-element data lives in
+  // parallel arrays indexed by pre-order position; the frame stack is parallel
+  // primitive arrays (no per-node tuple allocation).
+  const nodes: DomNode[] = [];
+  const parentOf: number[] = [];
+  const flagsOf: number[] = [];
+  const firstChild: number[] = [];   // first walked element child (pre-order index), -1 = none
+  const nextSibling: number[] = [];  // next walked element sibling, -1 = none
+  const lastChild: number[] = [];
+  const byId = new Map<string, number>();          // first element per id
+  const dlOfDtDd = new Map<number, number>();       // dt/dd → nearest <dl>
+  const headerTh: Array<[number, number]> = [];     // [th, its table]: th in thead or in a first-child tr
+  const tableRows = new Map<number, { body: number[]; all: number[] }>();
+  const rowCells = new Map<number, number[]>();     // tr → its td cells, in order
+  const templateParents: number[] = [];             // elements with a "{{" direct text node
+  const boundCandidates: number[] = [];
+  const outputs: number[] = [];
+  const busy: number[] = [];
+  const controls: number[] = [];
+  const tabpanels: number[] = [];
+  const closedDetails: number[] = [];
+  const tables: number[] = [];
+  let showsTemplateCode = false;
+  // ctx bits: 1 = inside a thead of the nearest table, 2 = inside a tbody of it,
+  //           4 = this node is its parent's first element child, 8 = inside a first-child <tr>
+  const sNode: DomNode[] = [], sFlags: number[] = [], sParent: number[] = [], sDl: number[] = [], sTable: number[] = [], sTr: number[] = [], sCtx: number[] = [];
+  const pushChildren = (kids: DomNode[] | undefined, f: number, p: number, dl: number, table: number, tr: number, ctx: number): void => {
+    if (!kids) return;
+    let firstEl = -1;
+    for (let i = 0; i < kids.length; i++) if (kids[i].type === "tag") { firstEl = i; break; }
+    for (let i = kids.length - 1; i >= 0; i--) {
+      const k = kids[i];
+      if (k.type === "text") {
+        // direct text: only "{{" detection happens here (cheap substring test)
+        const data = k.data;
+        if (data !== undefined && data.length > 1 && data.includes("{{")) {
+          if ((f & F_IN_CODE) !== 0) showsTemplateCode = true;
+          if (p >= 0 && (f & (F_NO_TEXT | F_HYD_EXCLUDED)) === 0 && (f & F_IN_BODY) !== 0 &&
+              templateParents[templateParents.length - 1] !== p) templateParents.push(p);
+        }
+        continue;
+      }
+      if (k.type !== "tag" && k.type !== "script" && k.type !== "style") continue;
+      sNode.push(k); sFlags.push(f); sParent.push(p); sDl.push(dl); sTable.push(table); sTr.push(tr);
+      sCtx.push((ctx & 11) | (i === firstEl ? 4 : 0));
+    }
+  };
+  pushChildren(root.children, 0, -1, -1, -1, -1, 0);
+  while (sNode.length > 0) {
+    visits++;
+    const node = sNode.pop()!, inherited = sFlags.pop()!, p = sParent.pop()!, dl = sDl.pop()!,
+      table = sTable.pop()!, tr = sTr.pop()!, ctx = sCtx.pop()!;
+    const name = node.name ?? "";
+    const attribs = node.attribs ?? {};
+    const role = attribs.role;
+    let f = inherited | (TAG_FLAGS.get(name) ?? 0);
+    if (role !== undefined) f |= ROLE_FLAGS.get(role) ?? 0;
+    if (attribs["aria-live"] !== undefined) f |= F_UI_STATE;
+    if (name === "output" || name === "dd" || name === "td" || name === "table" || attribs["aria-busy"] === "true" ||
+        attribs["data-bind"] !== undefined || attribs["x-text"] !== undefined || attribs["x-html"] !== undefined ||
+        attribs["v-text"] !== undefined || attribs["v-html"] !== undefined || attribs["ng-bind"] !== undefined ||
+        attribs["ng-bind-html"] !== undefined) f |= F_NEEDS_TEXT;
+    const idx = nodes.length;
+    nodes.push(node); parentOf.push(p); flagsOf.push(f);
+    firstChild.push(-1); nextSibling.push(-1); lastChild.push(-1);
+    // children of p are popped in document order, so this links them in order
+    if (p >= 0) {
+      if (lastChild[p] === -1) firstChild[p] = idx; else nextSibling[lastChild[p]] = idx;
+      lastChild[p] = idx;
+    }
+    const id = attribs.id;
+    if (id !== undefined && !byId.has(id)) byId.set(id, idx);
+
+    let childDl = dl, childTable = table, childTr = tr, childCtx = ctx & 11;
+    switch (name) {
+      case "dl": childDl = idx; break;
+      case "dt": case "dd": if (dl >= 0) dlOfDtDd.set(idx, dl); break;
+      case "table": tables.push(idx); tableRows.set(idx, { body: [], all: [] }); childTable = idx; childTr = -1; childCtx = 0; break;
+      case "thead": if (table >= 0) childCtx = (childCtx | 1) & ~10; break;
+      case "tbody": if (table >= 0) childCtx = (childCtx | 2) & ~9; break;
+      case "tr":
+        if (table >= 0) {
+          const rows = tableRows.get(table)!;
+          rows.all.push(idx);
+          if ((ctx & 2) !== 0) rows.body.push(idx);
+          rowCells.set(idx, []);
+          // `tr:first-child th` — remember whether this row is its parent's first element child
+          childCtx = (ctx & 3) | ((ctx & 4) !== 0 ? 8 : 0);
+        }
+        childTr = idx; break;
+      case "th": if (table >= 0 && (ctx & 9) !== 0) headerTh.push([idx, table]); break;
+      case "td": if (tr >= 0) rowCells.get(tr)?.push(idx); break;
+      case "output": outputs.push(idx); break;
+    }
+    if (attribs["aria-busy"] === "true") busy.push(idx);
+    if (attribs["aria-expanded"] === "false" && attribs["aria-controls"] !== undefined) controls.push(idx);
+    if (role === "tabpanel") tabpanels.push(idx);
+    if (name === "details" && attribs.open === undefined && (inherited & F_IN_CLOSED_DETAILS) === 0) closedDetails.push(idx);
+    if ((f & F_NEEDS_TEXT) !== 0 && (attribs["data-bind"] !== undefined || attribs["x-text"] !== undefined || attribs["x-html"] !== undefined ||
+        attribs["v-text"] !== undefined || attribs["v-html"] !== undefined || attribs["ng-bind"] !== undefined ||
+        attribs["ng-bind-html"] !== undefined)) boundCandidates.push(idx);
+
+    let childFlags = f & ~F_IN_BODY;
+    if ((f & F_IN_BODY) !== 0 || name === "body") childFlags |= F_IN_BODY;
+    if (name === "details" && attribs.open === undefined) childFlags |= F_IN_CLOSED_DETAILS;
+    pushChildren(node.children, childFlags, idx, childDl, childTable, childTr, childCtx);
+  }
+
+  // ── pass 2: reverse pre-order (children before parents) ──
+  // Each element appends its children's text IN DOCUMENT ORDER, whitespace-normalised,
+  // and stops appending at SUMMARY_CAP (the remaining children only OR their value
+  // bits in). Element children are found through the first-child / next-sibling
+  // links from pass 1 (the shared parsed document is never mutated).
+  const n = nodes.length;
+  const summary: string[] = new Array(n);
+  const valueBits = new Uint8Array(n);  // 1 = non-text value, 2 = table, 4 = loading marker (descendant), 8 = has visible text
+  const detailsHasBody = new Uint8Array(n); // closed <details>: content outside its <summary>
+  for (let i = n - 1; i >= 0; i--) {
+    visits++;
+    const node = nodes[i];
+    let cursor = firstChild[i];
+    const f = flagsOf[i];
+    const textMode = (f & F_NEEDS_TEXT) !== 0;
+    const name = node.name ?? "";
+    const isClosedDetails = name === "details" && node.attribs?.open === undefined;
+    let text = "";
+    let bodyHas = false;
+    let bits = NON_TEXT_VALUE_TAGS.has(name) ? 1 : 0;
+    if (name === "table") bits |= 2;
+    if ((f & F_NO_TEXT) === 0) {
+      for (const child of node.children ?? []) {
+        let piece = "";
+        let childBits = 0;
+        if (child.type === "text") {
+          const data = child.data ?? "";
+          if (textMode) {
+            if (text.length <= SUMMARY_CAP || (bits & 8) === 0) piece = normalizedHead(data);
+            if (piece !== "" && piece !== " ") childBits = 8;
+          } else if (((bits & 8) === 0 || (isClosedDetails && !bodyHas)) && data.length > 0 && /\S/.test(data)) {
+            childBits = 8;
+          }
+        } else {
+          if (child.type !== "tag" && child.type !== "script" && child.type !== "style") continue; // comments etc.
+          const ci = cursor;
+          if (ci < 0) continue;
+          cursor = nextSibling[ci];
+          if (textMode) piece = summary[ci];
+          childBits = valueBits[ci];
+          const a = child.attribs ?? {};
+          const cls = a.class;
+          if (a["aria-busy"] === "true" || (cls !== undefined && (cls.includes("skeleton") || cls.includes("loading")))) childBits |= 4;
+        }
+        if (piece && text.length <= SUMMARY_CAP) text += piece;
+        bits |= childBits;
+        if (isClosedDetails && !bodyHas && (childBits & 11) !== 0 && !(child.type === "tag" && child.name === "summary")) bodyHas = true;
+      }
+    }
+    summary[i] = text.length > SUMMARY_CAP ? text.slice(0, SUMMARY_CAP + 1) : text;
+    valueBits[i] = bits;
+    if (bodyHas) detailsHasBody[i] = 1;
+  }
+  /** Text of a node compared BY TEXT (F_NEEDS_TEXT subtree); "" elsewhere. */
+  const textAt = (i: number): string => (i >= 0 ? summary[i].trim() : "");
+  /** Any visible text in the subtree — available for every node. */
+  const hasText = (i: number): boolean => i >= 0 && (valueBits[i] & 8) !== 0;
+  const hasContent = (i: number): boolean => hasText(i) || (valueBits[i] & 3) !== 0 ||
+    NON_TEXT_VALUE_TAGS.has(nodes[i].name ?? "");
+
+  // ── classify (constant work per candidate) ──
+  const hit = new Set<HydrationShape>();
+  const hydOk = (i: number): boolean => (flagsOf[i] & F_HYD_EXCLUDED) === 0;
+
+  // table (the 0.9.50 rule, nearest-table attribution): ≥2 non-empty header cells and
+  // either a row whose cells beyond the first are all empty/placeholder, or no rows at
+  // all plus an explicit loading/skeleton marker. Never on row absence alone.
+  const headersByTable = new Map<number, number>();
+  for (const [th, table] of headerTh) {
+    visits++;
+    if (hasText(th)) headersByTable.set(table, (headersByTable.get(table) ?? 0) + 1);
+  }
+  for (const t of tables) {
+    if (hit.has("table")) break;
+    visits++;
+    if ((headersByTable.get(t) ?? 0) < 2) continue;
+    const rows = tableRows.get(t)!;
+    const rowsToCheck = rows.body.length > 0 ? rows.body : rows.all.slice(1);
+    if (rowsToCheck.length === 0) {
+      if (/loading/i.test(summary[t]) || (valueBits[t] & 4) !== 0) hit.add("table");
+      continue;
+    }
+    for (const r of rowsToCheck) {
+      const cells = rowCells.get(r) ?? [];
+      visits += 1 + cells.length;
+      if (cells.length === 0) continue;
+      const dataCells = cells.slice(1);
+      if (dataCells.length > 0 && dataCells.every((c) => isEmptyOrPlaceholderCell(textAt(c)))) { hit.add("table"); break; }
+    }
+  }
+
+  // definition_list: ≥2 real <dt> labels and EVERY <dd> empty/placeholder with no
+  // non-text value (icon, control, media) — a partly-blank dl is by design.
+  const dlLabels = new Map<number, number>();
+  const dlValues = new Map<number, number>();
+  const dlFilled = new Set<number>();
+  for (const [i, dl] of dlOfDtDd) {
+    visits++;
+    if (nodes[i].name === "dt") { if (hasText(i)) dlLabels.set(dl, (dlLabels.get(dl) ?? 0) + 1); continue; }
+    dlValues.set(dl, (dlValues.get(dl) ?? 0) + 1);
+    if (!isEmptyOrPlaceholderCell(textAt(i)) || (valueBits[i] & 1) !== 0) dlFilled.add(dl);
+  }
+  for (const [dl, labels] of dlLabels) {
+    if (labels >= 2 && (dlValues.get(dl) ?? 0) >= 2 && !dlFilled.has(dl) && hydOk(dl)) { hit.add("definition_list"); break; }
+  }
+
+  // output: by spec "the result of a calculation" — empty = not computed yet.
+  for (const i of outputs) {
+    visits++;
+    if (hydOk(i) && isEmptyOrPlaceholderCell(textAt(i))) { hit.add("output"); break; }
+  }
+  // aria_busy: the explicit "still loading" contract, on a container only.
+  for (const i of busy) {
+    visits++;
+    const name = nodes[i].name ?? "";
+    const role = nodes[i].attribs?.role;
+    if (!hydOk(i) || !(ARIA_BUSY_CONTAINER_TAGS.has(name) || (role !== undefined && ARIA_BUSY_CONTAINER_ROLES.has(role)))) continue;
+    const t = textAt(i);
+    if (isEmptyOrPlaceholderCell(t) || /^loading\b[.…]*$/i.test(t)) { hit.add("aria_busy"); break; }
+  }
+
+  // client_binding: an empty element whose text a client framework supplies, with a
+  // LABEL beside it (the parent's capped summary, computed once per parent above),
+  // outside UI-state containers, and not a UI-state expression.
+  for (const i of boundCandidates) {
+    visits++;
+    if (!hydOk(i) || (flagsOf[i] & F_UI_STATE) !== 0) continue;
+    const expr = textBindingExpr(nodes[i].attribs ?? {});
+    if (expr === null || !isEmptyOrPlaceholderCell(textAt(i)) || isNonValueBindingExpr(expr)) continue;
+    if (hasText(parentOf[i])) { hit.add("client_binding"); break; }
+  }
+
+  // unrendered_template: a literal `{{ binding }}` filling a value slot (≤4 label
+  // words) — not on a page that shows template syntax as code (templating docs).
+  if (!showsTemplateCode) {
+    for (const p of templateParents) {
+      visits++;
+      let own = "";
+      for (const child of nodes[p].children ?? []) {
+        if (child.type === "text") own += (child.data ?? "").slice(0, UNRENDERED_SLOT_MAX_TEXT + 1);
+        if (own.length > UNRENDERED_SLOT_MAX_TEXT) break;
+      }
+      if (isUnrenderedValueSlot(own)) { hit.add("unrendered_template"); break; }
+    }
+  }
+
+  // ── collapsed sections ──
+  const collapsed: CollapsedSections = { included: 0, not_loaded: 0 };
+  const seenNode = new Uint8Array(n);
+  const seenMissing = new Set<string>();
+  const seen = { has: (i: number): boolean => seenNode[i] === 1 };
+  const classify = (key: number | string, included: boolean): void => {
+    if (typeof key === "number") { if (seenNode[key] === 1) return; seenNode[key] = 1; }
+    else { if (seenMissing.has(key)) return; seenMissing.add(key); }
+    if (included) collapsed.included++;
+    else collapsed.not_loaded++;
+  };
+  const colExcluded = (i: number): boolean => (flagsOf[i] & F_COL_EXCLUDED) !== 0;
+  let idBudget = COLLAPSED_MAX_CONTROL_IDS;
+  for (const c of controls) {
+    if (idBudget <= 0) break;
+    visits++;
+    const a = nodes[c].attribs ?? {};
+    if (a["aria-haspopup"] !== undefined && a["aria-haspopup"] !== "false") continue;
+    if (a.role === "combobox" || colExcluded(c)) continue;
+    // A missing target only means "loads on expand" for the WAI accordion pattern
+    // (toggle inside a heading, or a data-state disclosure); elsewhere it is a popover
+    // rendered on click (share/menu buttons) — not a collapsed section.
+    const accordionPattern = (flagsOf[c] & F_IN_HEADING) !== 0 || a["data-state"] !== undefined;
+    for (const id of new Set((a["aria-controls"] ?? "").split(/\s+/).filter(Boolean))) {
+      if (idBudget-- <= 0) break;
+      const target = byId.get(id);
+      // a missing-id token touches no node (bounded by COLLAPSED_MAX_CONTROL_IDS instead)
+      if (target !== undefined) visits++;
+      if (target === undefined) {
+        if (accordionPattern) classify(`missing:${id}`, false);
+        continue;
+      }
+      if (seen.has(target) || colExcluded(target)) continue;
+      classify(target, hasContent(target));
+    }
+  }
+  for (const t of tabpanels) {
+    visits++;
+    const a = nodes[t].attribs ?? {};
+    const hidden = a.hidden !== undefined || a["aria-hidden"] === "true" ||
+      (a.style !== undefined && a.style.length <= STYLE_MAX && /display\s*:\s*none/i.test(a.style));
+    if (!hidden || seen.has(t) || colExcluded(t)) continue;
+    classify(t, hasContent(t));
+  }
+  for (const d of closedDetails) {
+    visits++;
+    if (seen.has(d) || colExcluded(d)) continue;
+    classify(d, detailsHasBody[d] === 1);
+  }
+
+  return { result: { shapes: HYDRATION_SHAPE_ORDER.filter((s) => hit.has(s)), collapsed }, visits, elements: n };
+}
 
 /** Every hydration-gap shape present in the document (empty array = none). */
 export function detectHydrationSuspectShapes($doc: CheerioAPI): HydrationShape[] {
-  return HYDRATION_SHAPE_CHECKS.filter(({ check }) => check($doc)).map(({ shape }) => shape);
+  return analyzePageCompleteness($doc).shapes;
 }
 
-/** True when any HYDRATION_SHAPE_CHECKS row fires — the gate the auto escalation and
- *  the `hydration_suspect` disclosure have used since 0.9.50 (table-only until I46). */
+/** True when any shape fires — the gate the auto escalation and the
+ *  `hydration_suspect` disclosure have used since 0.9.50 (table-only until I46). */
 export function detectHydrationSuspect($doc: CheerioAPI): boolean {
-  return HYDRATION_SHAPE_CHECKS.some(({ check }) => check($doc));
+  return analyzePageCompleteness($doc).shapes.length > 0;
 }
 
-// ─── I46 (0.9.53, issue #46 classes 2+3): collapsed-by-default sections ───────
-//
-// ONE structural rule: a disclosure region that is collapsed by default (closed
-// <details>, a hidden tab panel, the target of an aria-expanded="false" control) is
-// classified by whether its content is in the served HTML:
-//   included   — present; it IS in the extracted text, but a browser's visible text
-//                (innerText) omits it — the 2nd occurrence ("static has more").
-//   not_loaded — the region is absent or empty; its content only arrives on expand,
-//                so render mode cannot see it either — the 3rd occurrence.
-// Disclosure only: no escalation (render does not expand accordions).
-// Not counted: chrome (nav/header/footer), menus/listboxes/dialogs/popups and
-// comboboxes — the ordinary aria-expanded users on every page (mirror tests).
-
-export interface CollapsedSections {
-  included: number;
-  not_loaded: number;
-}
-
-const COLLAPSED_EXCLUDED_ANCESTORS =
-  "nav, header, footer, aside, [role=navigation], [role=banner], [role=contentinfo], [role=complementary], [role=menu], [role=menubar], [role=listbox], [role=tree], [role=treegrid], [role=dialog], [role=alertdialog], dialog, template";
-/** Minimal DOM-node view used by the early-exit content walk (domhandler shape). */
-interface CollapsedNode {
-  type: string;
-  name?: string;
-  data?: string;
-  attribs?: Record<string, string>;
-  parent?: CollapsedNode | null;
-  children?: CollapsedNode[];
-}
-/** Review r2 HIGH: one node-visit budget for the whole page's content checks. */
-const COLLAPSED_MAX_NODE_VISITS = 200_000;
-/** Subtrees whose text is never readable content. */
-const COLLAPSED_SKIP_TAGS = new Set(["script", "style", "template", "noscript"]);
-/** Elements that are content even without text (same set as NON_TEXT_VALUE, plus table). */
-const COLLAPSED_VALUE_TAGS = new Set(["input", "select", "textarea", "button", "img", "svg", "picture", "video", "iframe", "canvas", "object", "meter", "progress", "table"]);
-/** Review r1 HIGH: bound the per-page work (a hostile page can list 10k ids). */
-const COLLAPSED_MAX_CONTROL_IDS = 5000;
-/** Below this many characters a region holds no readable content (e.g. a stray icon label). */
-const COLLAPSED_MIN_TEXT = 1;
-
+/** Collapsed-by-default regions in the document — disclosure only, no escalation. */
 export function detectCollapsedSections($doc: CheerioAPI): CollapsedSections {
-  const result: CollapsedSections = { included: 0, not_loaded: 0 };
-  const seen = new Set<unknown>();
-  const inExcluded = (el: Parameters<CheerioAPI>[0]): boolean =>
-    $doc(el).closest(COLLAPSED_EXCLUDED_ANCESTORS).length > 0;
-  // Review r2 HIGH: the content check is an early-exit walk (stops at the first visible
-  // text or non-text value), runs only AFTER the de-dup check, and shares one node-visit
-  // budget for the whole page. When the budget runs out the region counts as included —
-  // the side that never claims content is missing.
-  let visitBudget = COLLAPSED_MAX_NODE_VISITS;
-  const hasCollapsedContent = (region: CollapsedNode, skipSummary: boolean): boolean => {
-    const stack: CollapsedNode[] = [...(region.children ?? [])];
-    while (stack.length > 0) {
-      if (visitBudget-- <= 0) return true;
-      const node = stack.pop()!;
-      if (node.type === "text") {
-        if (typeof node.data === "string" && node.data.trim().length >= COLLAPSED_MIN_TEXT) return true;
-        continue;
-      }
-      const name = node.name;
-      if (name === undefined || COLLAPSED_SKIP_TAGS.has(name) || (skipSummary && name === "summary")) continue;
-      if (COLLAPSED_VALUE_TAGS.has(name)) return true;
-      if (node.children) for (const child of node.children) stack.push(child);
-    }
-    return false;
-  };
-  const classify = (region: CollapsedNode | null, key: unknown, skipSummary = false): void => {
-    if (seen.has(key)) return;
-    seen.add(key);
-    if (region !== null && hasCollapsedContent(region, skipSummary)) result.included++;
-    else result.not_loaded++;
-  };
-  const isHidden = (el: Parameters<CheerioAPI>[0]): boolean => {
-    const $el = $doc(el);
-    return $el.attr("hidden") !== undefined || $el.attr("aria-hidden") === "true" ||
-      /display\s*:\s*none/i.test($el.attr("style") ?? "");
-  };
-
-  // (a) aria-expanded="false" controls → their aria-controls targets.
-  // Review r1 HIGH (quadratic): one id → element map, built only when a control exists,
-  // keeping the FIRST element per id (same as the former `.first()`).
-  const controls = $doc('[aria-expanded="false"][aria-controls]').toArray();
-  const byId = new Map<string, Parameters<CheerioAPI>[0]>();
-  if (controls.length > 0) {
-    $doc("[id]").each((_, el) => {
-      const id = $doc(el).attr("id");
-      if (id !== undefined && !byId.has(id)) byId.set(id, el);
-    });
-  }
-  let idBudget = COLLAPSED_MAX_CONTROL_IDS;
-  controls.forEach((ctrl) => {
-    const $ctrl = $doc(ctrl);
-    if ($ctrl.attr("aria-haspopup") !== undefined && $ctrl.attr("aria-haspopup") !== "false") return;
-    if ($ctrl.attr("role") === "combobox" || inExcluded(ctrl)) return;
-    // A missing target only means "loads on expand" for the WAI accordion pattern
-    // (toggle inside a heading, or a data-state disclosure); elsewhere it is a popover
-    // rendered on click (share/menu buttons) — not a collapsed section (review r1 MEDIUM).
-    const accordionPattern = $ctrl.closest("h1, h2, h3, h4, h5, h6, [role=heading]").length > 0 ||
-      $ctrl.attr("data-state") !== undefined;
-    for (const id of new Set(($ctrl.attr("aria-controls") ?? "").split(/\s+/).filter(Boolean))) {
-      if (idBudget-- <= 0) return;
-      // Map lookup, not a `#id` selector: ids come from the page (untrusted) and may
-      // contain selector metacharacters (Radix ids look like "radix-:r1:").
-      const el = byId.get(id);
-      if (el === undefined) {
-        if (accordionPattern) classify(null, `missing:${id}`);
-        continue;
-      }
-      if (seen.has(el) || inExcluded(el)) continue;
-      classify(el as CollapsedNode, el);
-    }
-  });
-
-  // (b) hidden tab panels not already reached through a control above.
-  $doc("[role=tabpanel]").each((_, panel) => {
-    if (seen.has(panel) || !isHidden(panel) || inExcluded(panel)) return;
-    classify(panel as CollapsedNode, panel);
-  });
-
-  // (c) closed <details> — the content is everything except its <summary>.
-  // Review r2 HIGH: a closed <details> nested in another closed <details> is already
-  // counted by the outer one — skip it before any subtree work (no clone, no .text()).
-  $doc("details:not([open])").each((_, details) => {
-    const node = details as CollapsedNode;
-    for (let up = node.parent; up; up = up.parent) {
-      if (up.name === "details" && up.attribs?.open === undefined) return;
-    }
-    if (seen.has(details) || inExcluded(details)) return;
-    classify(node, details, true);
-  });
-
-  return result;
+  return analyzePageCompleteness($doc).collapsed;
 }
 
 /**
@@ -1877,7 +2087,7 @@ function buildCompletenessNote(
       : ctx.usedMode === "render-failed"
         ? `the render attempt failed — do not resend render="render"; load the page with novada_browser and read the widget`
       : ctx.escalationError
-        ? `the automatic render attempt failed (${ctx.escalationError.slice(0, 160)}) — do not resend render="render"; load the page with novada_browser and read the widget`
+        ? `the automatic render attempt failed (${oneLineErr(ctx.escalationError, 160)}) — do not resend render="render"; load the page with novada_browser and read the widget`
         : renderAlreadyRan
         ? `render did not fill them — load the page with novada_browser and read the widget, or fetch the data endpoint the widget calls`
         : `retry with render="render" to run the page's JavaScript`;
@@ -3039,7 +3249,7 @@ async function extractSingleInner(
   const collapsedSections: CollapsedSections = $doc !== null ? detectCollapsedSections($doc) : { included: 0, not_loaded: 0 };
   const hasCollapsedSections = collapsedSections.included + collapsedSections.not_loaded > 0;
   const completenessNote = buildCompletenessNote(hydrationShapesFinal, collapsedSections, {
-    usedMode, renderMode, escalationAttempted, escalationError: escalationError ? redactSecrets(escalationError) : null,
+    usedMode, renderMode, escalationAttempted, escalationError,
   });
   // A page whose returned HTML is a bot-challenge / anti-bot interstitial is NOT
   // "complete but short" — it is an absence dressed as content. Exclude it so the
