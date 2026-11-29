@@ -39,8 +39,8 @@ const STUB_UPSTREAM = pathToFileURL(join(__dirname, "support", "stub-upstream-re
 
 const LIMIT = 5;
 const PROTOCOL_FACTOR = 4; // must match RATE_LIMIT_PROTOCOL_FACTOR in api/mcp.ts
-const KEY = "i43RateLimitTestKey0123456789"; // format-valid; the probe is stubbed
-const BAD_KEY = "i43REJECTedKey0123456789abcdef"; // format-valid; the stub answers "invalid key"
+const KEY = "i43-test-key-not-real"; // format-valid (16+ chars, [A-Za-z0-9_-]); the probe is stubbed
+const BAD_KEY = "i43-REJECT-test-key-not-real"; // format-valid; the stub answers "invalid key"
 const UNKNOWN_TOOL = "novada_i43_unknown_tool"; // a tools/call that never reaches the network
 const WINDOW_GUARD_MS = 20_000;
 
@@ -52,17 +52,34 @@ async function freePort() {
   });
 }
 
-function waitForLog(child, pattern, timeoutMs = 15000) {
+// Every spawned server is tracked so that NO failure path (start timeout,
+// early exit, a throwing assertion, the runner's own timeout) can leave an
+// orphan whose stdio pipes keep this test file — and `npm test` — alive forever
+// (integration verify 2026-11-29: a load-31 start timeout hung CI for 30 min).
+const liveChildren = new Set();
+function killHard(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    try { child.kill("SIGKILL"); } catch { /* already gone */ }
+  }
+  liveChildren.delete(child);
+}
+process.on("exit", () => { for (const c of liveChildren) killHard(c); });
+
+function waitForLog(child, pattern, timeoutMs) {
   return new Promise((resolve, reject) => {
     let out = "";
     const onData = (c) => { out += c.toString(); if (pattern.test(out)) { cleanup(); resolve(); } };
     const onExit = (code) => { cleanup(); reject(new Error(`exited (${code}) before ${pattern}; out=${out}`)); };
-    const timer = setTimeout(() => { cleanup(); reject(new Error(`timeout waiting for ${pattern}; out=${out}`)); }, timeoutMs);
-    function cleanup() { clearTimeout(timer); child.stdout.off("data", onData); child.off("exit", onExit); }
+    const timer = setTimeout(() => { cleanup(); reject(new Error(`timeout waiting for ${pattern} after ${timeoutMs} ms; out=${out}`)); }, timeoutMs);
+    const onError = (err) => { cleanup(); reject(err); };
+    function cleanup() { clearTimeout(timer); child.stdout.off("data", onData); child.off("exit", onExit); child.off("error", onError); }
     child.stdout.on("data", onData);
     child.on("exit", onExit);
+    child.on("error", onError);
   });
 }
+
+const START_TIMEOUT_MS = 45_000; // generous: the VM saw >15 s starts at load 31
 
 async function startServer(redisUrl) {
   const port = await freePort();
@@ -81,14 +98,24 @@ async function startServer(redisUrl) {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  await waitForLog(child, /listening on/);
+  liveChildren.add(child);
+  child.stderr.resume(); // never let an unread stderr pipe fill and stall the child
+  try {
+    await waitForLog(child, /listening on/, START_TIMEOUT_MS);
+  } catch (err) {
+    killHard(child); // start timeout / early exit / spawn error: no orphan
+    throw err;
+  }
   return {
     base: `http://127.0.0.1:${port}`,
     async stop() {
-      if (child.exitCode !== null) return;
+      if (child.exitCode !== null || child.signalCode !== null) { liveChildren.delete(child); return; }
       const exited = new Promise((r) => child.once("exit", r));
       child.kill("SIGTERM");
+      const forced = setTimeout(() => killHard(child), 5000); // graceful drain, then force
       await exited;
+      clearTimeout(forced);
+      liveChildren.delete(child);
     },
   };
 }
@@ -334,8 +361,10 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
       assert.doesNotMatch(text, /first successful request/, "no wording implying verification is permanent");
     });
   } finally {
-    await server?.stop();
-    await redis.stop();
+    try { await server?.stop(); } finally {
+      for (const c of liveChildren) killHard(c);
+      await redis.stop();
+    }
   }
 });
 
