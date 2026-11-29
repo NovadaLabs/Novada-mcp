@@ -36,6 +36,13 @@ import {
 
 const PERF = process.env.NOVADA_PERF === "1";
 const HOSTILE_MS = 200;
+/** Round 3f limit change: ~1 MB hostile fixtures get 500 ms. Measured on the VM: three
+ *  1,000 KB cases at 213–298 ms (load ~24) and the "flat 1000 KB output / partial dl / …"
+ *  case at 194–262 ms even at load 9 — too close to 200 ms for GitHub's runner. A
+ *  quadratic regression at these sizes costs seconds; the visit gate and t(4N)/t(N) remain
+ *  the real guards. Smaller hostile fixtures keep 200 ms. */
+const HOSTILE_1MB_MS = 500;
+const HOSTILE_1MB_BYTES = 900_000;
 const BACKSTOP_MS = 1000;
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 /** Round 3e rule, enforced: no default-suite I46 test parses a page over ~100 KB (the
@@ -313,8 +320,10 @@ describe.runIf(PERF)("I46 3d [NOVADA_PERF] — scaling: t(4N)/t(N) < 8 (best of 
 
 describe.runIf(PERF)("I46 3d [NOVADA_PERF] — fixed limits", () => {
   for (const [name, build] of Object.entries(hostile(FULL))) {
-    it(`< ${HOSTILE_MS} ms: ${name}`, async () => {
-      expect(await detectorMs(build())).toBeLessThan(HOSTILE_MS);
+    const html = build();
+    const limit = html.length >= HOSTILE_1MB_BYTES ? HOSTILE_1MB_MS : HOSTILE_MS;
+    it(`< ${limit} ms: ${name}`, async () => {
+      expect(await detectorMs(html)).toBeLessThan(limit);
     }, 60_000);
   }
   for (const [name, build] of Object.entries(large(FULL.large))) {
