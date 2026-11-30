@@ -154,7 +154,7 @@
       "openWorldHint": true,
       "readOnlyHint": true
     },
-    "description": "Extract content from any URL. Uses a plain fetch first and switches to JS rendering or a full browser only when the page needs it. Batch mode: pass url as an array for up to 10 pages in parallel.\n\n**Format selection:**\n- `format=\"markdown\"` (default): full-page content for reading/analysis.\n- `format=\"json\"`: structured object (url, title, content, quality, links, structured_data, fields, hints, mode, fetched_at). Use with `fields=[\"price\",\"title\"]` to populate `fields`. Common mistake: using markdown when you need specific fields \u2014 use format=\"json\"+fields instead.\n- `format=\"html\"`: raw HTML (truncated at 100K chars by default; adjust via max_chars).\n- `clean=true`: strip nav/sidebar, main content only (~15K chars vs ~100K full page).\n\n**Use for:** reading pages, batch-extracting search results, structured fields (price, author, date) \u2014 including JavaScript-heavy pages.\n**Not for:** multi-page crawl (novada_crawl), URL discovery (novada_map), structured platform data like Amazon/LinkedIn (novada_scrape).\n**Key rule:** leave render=\"auto\" (default) \u2014 it uses a plain fetch when that is enough and escalates to JS rendering only when the page needs it; set render=\"render\" only for known JS-heavy SPAs.\n**Geo-routing:** `country=\"de\"` (ISO 2-letter) routes render fetches through that country's exit IP \u2014 for localized pricing or geo-restricted content.",
+    "description": "Extract content from any URL. Uses a plain fetch first and switches to JS rendering or a full browser only when the page needs it. Batch mode: pass url as an array for up to 10 pages in parallel.\n**Batch mode does not auto-escalate:** with 2+ URLs and render=\"auto\" (default), each page is fetched once at its starting tier \u2014 a plain fetch, or the tier the site is registered/remembered to need (render when that is browser and no browser is configured) \u2014 and never switches tiers or tries the archive.org fallback on its own. A page that needed another tier, or came back near-empty, is flagged `escalation_skipped:true` with the exact follow-up call, which keeps the caller's other parameters (e.g. novada_extract on that single URL, or with render=\"render\"/\"browser\"). Pass render=\"render\"/\"browser\" to fetch every URL in the batch that way.\n\n**Format selection:**\n- `format=\"markdown\"` (default): full-page content for reading/analysis.\n- `format=\"json\"`: structured object (url, title, content, quality, links, structured_data, fields, hints, mode, fetched_at). Use with `fields=[\"price\",\"title\"]` to populate `fields`. Common mistake: using markdown when you need specific fields \u2014 use format=\"json\"+fields instead.\n- `format=\"html\"`: raw HTML (truncated at 100K chars by default; adjust via max_chars).\n- `clean=true`: strip nav/sidebar, main content only (~15K chars vs ~100K full page).\n\n**Use for:** reading pages, batch-extracting search results, structured fields (price, author, date) \u2014 including JavaScript-heavy pages.\n**Not for:** multi-page crawl (novada_crawl), URL discovery (novada_map), structured platform data like Amazon/LinkedIn (novada_scrape).\n**Key rule:** leave render=\"auto\" (default) \u2014 on a single URL it uses a plain fetch when that is enough and escalates to JS rendering only when the page needs it; set render=\"render\" only for known JS-heavy SPAs.\n**Geo-routing:** `country=\"de\"` (ISO 2-letter) routes render fetches through that country's exit IP \u2014 for localized pricing or geo-restricted content.",
     "inputSchema": {
       "properties": {
         "clean": {
@@ -162,7 +162,7 @@
           "type": "boolean"
         },
         "country": {
-          "description": "ISO 3166-1 alpha-2 country code (e.g. 'de','us','gb') to route the fetch through an exit IP there \u2014 for localized pricing, geo-restricted content, or per-country comparisons. Only applies to render/unblocker fetches (render=\"render\"|\"js\" or auto-escalation to render); no effect on a pure static fetch. Batch mode (url array) applies the same country to all URLs.",
+          "description": "ISO 3166-1 alpha-2 country code (e.g. 'de','us','gb') to route the fetch through an exit IP there \u2014 for localized pricing, geo-restricted content, or per-country comparisons. Only applies to render/unblocker fetches (render=\"render\"|\"js\" or auto-escalation to render); no effect on a pure static fetch. Batch mode (url array) applies the same country to all URLs; a batch with render=\"auto\" does not auto-escalate, so pass render=\"render\" for country to take effect there.",
           "maxLength": 2,
           "minLength": 2,
           "type": "string"
@@ -199,7 +199,7 @@
         },
         "render": {
           "default": "auto",
-          "description": "Rendering mode. 'auto' (default): tries static first, escalates if JS-heavy. 'static': static HTML only. 'js' (or 'render'): force JS rendering via Web Unblocker. 'browser': force full-browser rendering (Browser API).",
+          "description": "Rendering mode. 'auto' (default): tries static first, escalates if JS-heavy \u2014 single URL only; in batch mode (2+ URLs) 'auto' fetches each URL once at its starting tier (static, or the site's registered/remembered tier \u2014 render when that is browser and no browser is configured) and never switches tiers or tries the archive.org fallback on its own, flagging pages that needed another tier or came back near-empty with escalation_skipped:true. 'static': static HTML only. 'js' (or 'render'): force JS rendering via Web Unblocker (applies to every URL in a batch). 'browser': force full-browser rendering (Browser API).",
           "enum": [
             "auto",
             "static",
@@ -225,7 +225,7 @@
               "type": "array"
             }
           ],
-          "description": "URL or array of URLs (max 10) to extract. Batch mode processes in parallel. Accepted shapes: single string, array of strings, or use the urls alias."
+          "description": "URL or array of URLs (max 10) to extract. Batch mode processes in parallel and does not auto-escalate render=\"auto\" (see render). Accepted shapes: single string, array of strings, or use the urls alias."
         },
         "urls": {
           "description": "Array of URLs to extract in parallel (max 10). Alias for url when passing multiple URLs. Use for batch research workflows extracting from several pages in one call. Returns a structured markdown document with one labeled section per URL (### [1/N] url). Single url param still returns a single markdown document.",
