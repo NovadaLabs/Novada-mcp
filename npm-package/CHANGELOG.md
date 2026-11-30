@@ -6,6 +6,12 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+---
+
+## [0.9.53] — 2026-11-30
+
+Batch extracts fetch each page exactly once, incomplete pages are disclosed beyond empty tables, the hosted rate limit counts tool calls only, and scraper errors carry the upstream code.
+
 ### Fixed
 - **`novada_extract` now discloses incomplete pages beyond empty tables** (issue #46): JS-filled values outside tables (calculator `<output>`, client-side bindings, `aria-busy` regions) set `hydration_suspect` and, with `render="auto"`, escalate as before; collapsed sections are reported as `collapsed_sections` (`included` / `not_loaded`), and content a render could not load returns `status:partial` instead of `success`. If the check itself fails, the result says `completeness_check:failed` instead of looking complete. The detectors run as one bounded pass over the page.
 - **Scraper code 11007 ("Scene error") is reported as a structured, non-retryable scrape error** instead of an unknown failure.

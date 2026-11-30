@@ -1,7 +1,7 @@
 import axios, { AxiosError } from "axios";
 import * as cheerio from "cheerio";
 import https from "https";
-import { rerankResults, detectIntent, isSocialOrPr, SOCIAL_PR_DOMAINS, decodeBingRedirect, resolveGoogleLinksInPlace } from "../utils/index.js";
+import { rerankResults, detectIntent, isSocialOrPr, SOCIAL_PR_DOMAINS, decodeBingRedirect, resolveGoogleLinksInPlace, serpResultUrl } from "../utils/index.js";
 import { SCRAPER_API_BASE, SCRAPER_DOWNLOAD_BASE, TIMEOUTS, toolCallDeadline } from "../config.js";
 import { saveOutput } from "../utils/output.js";
 import { telemetryHeaders } from "../utils/http.js";
@@ -447,8 +447,8 @@ export function parseScraperSearchResults(data) {
     return organic.map(item => ({
         ...(typeof item.redirect_link === "string" ? { redirect_link: item.redirect_link } : {}),
         title: item.title ?? "",
-        url: item.url ?? item.link ?? item.source?.link ?? "",
-        link: item.link ?? item.url ?? item.source?.link ?? "",
+        url: serpResultUrl(item, "url") ?? "",
+        link: serpResultUrl(item, "link") ?? "",
         snippet: item.snippet ?? item.description ?? "",
         description: item.description ?? item.snippet ?? "",
         published: item.published ?? item.date,

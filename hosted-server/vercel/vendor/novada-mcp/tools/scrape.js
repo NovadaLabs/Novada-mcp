@@ -12,6 +12,7 @@ import { devApiPost } from "../_core/developer_api.js";
 import { extractRawTaskStatus } from "./scraper_status.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
 import { resolveGoogleLinksInPlace } from "../utils/google_redirect.js";
+import { serpResultUrl } from "../utils/url.js";
 const SCRAPE_ENDPOINT = `${SCRAPER_API_BASE}/request`;
 // How long the SYNC novada_scrape path will poll before returning a structured
 // (non-error) "still processing" result. 0.9.5: raised from 14s → 45s so slow
@@ -129,6 +130,121 @@ function classifyScraperTimeoutOrNetworkError(error, phase, taskId) {
     }
     return makeNovadaError(NovadaErrorCode.API_DOWN, `Scraper ${verb} request failed — no response from the server (network error: ${sanitizeServerMsg(error.message)}). ${resumeNote}`, `${phase}_network_error`);
 }
+// ─── Scrape-local business code 11007 ("Scene error") ────────────────────────
+//
+// Live 2026-11-25 (direct POST scraper.novada.com/request): youtube_product-videoid,
+// perplexity_answer_searchterm and yandex (yandex_domain=yandex.ru) return HTTP 400
+// + {"code":11007,"data":null,"msg":"Scene error"} in ~0.5s. The meaning is NOT yet
+// confirmed by the backend team: either the scene is not enabled for this account,
+// or the scraper_id was changed/retired. Both are permanent + non-retryable.
+// SCRAPE-LOCAL on purpose (like 11008): it is deliberately absent from the global
+// BUSINESS_CODE_MAP (_core/errors.ts) — it has only been observed on this
+// endpoint, and a global row would also reclassify novada_search (which must keep
+// racing its other engines on an unknown submit code) and browser_flow.
+// The message states the (unconfirmed) cause; the agent_instruction says what to
+// do — neither repeats the other.
+const SCENE_ERROR_CODE = 11007;
+/** `detail` marker of a sceneError() — lets novadaScrape's catch pass it through untouched. */
+const SCENE_ERROR_DETAIL = `code ${SCENE_ERROR_CODE}`;
+const SCENE_ERROR_INSTRUCTION = `Do NOT retry the same call — code ${SCENE_ERROR_CODE} will fail the same way. ` +
+    `Use a different operation or tool instead: e.g. novada_extract on the target URL, or novada_search for a web query. ` +
+    `Need this exact operation? Contact support@novada.com with error code ${SCENE_ERROR_CODE} and the operation name.`;
+function sceneError(upstreamMsg) {
+    return new NovadaError({
+        code: NovadaErrorCode.PRODUCT_UNAVAILABLE,
+        message: `Scraper error (code ${SCENE_ERROR_CODE}): ${sanitizeServerMsg(upstreamMsg?.trim() || "Scene error")} — ` +
+            `the scraper rejected this scraper scene. Unconfirmed cause: (1) this scene/operation is not enabled for this account, ` +
+            `or (2) this scraper_id was changed or retired upstream.`,
+        agent_instruction: SCENE_ERROR_INSTRUCTION,
+        retryable: false,
+        detail: SCENE_ERROR_DETAIL,
+        businessCode: SCENE_ERROR_CODE,
+    });
+}
+/**
+ * The status-based half of classifyScraperHttpError: what the HTTP status ALONE
+ * says, before any response-body lookup.
+ */
+function classifyScraperHttpStatus(error, taskId) {
+    const status = error.response?.status;
+    // M1, shared by submit AND poll (2026-10-26: previously special-cased at the
+    // submit site only, so a poll-time 403 fell through to classifyError as a
+    // permanent UNKNOWN). 401 is a real, permanent auth failure (bad/missing key).
+    // 403 at a scraper edge is frequently transient — geo/WAF/rate shielding —
+    // NOT proof the key is invalid. classifyError() cannot tell these apart from
+    // axios's bare "Request failed with status code N" text, so decide here.
+    if (status === 401) {
+        return makeNovadaError(NovadaErrorCode.INVALID_API_KEY, "Invalid or missing NOVADA_API_KEY for platform scrapers.", "HTTP 401");
+    }
+    if (status === 403) {
+        return makeNovadaError(NovadaErrorCode.API_DOWN, taskId
+            ? "Scraper result request was blocked (HTTP 403) — often a transient geo/WAF/rate block at the scraper edge rather than an invalid key. If it persists on every call, verify the key has scraper permission via novada_account(section=\"summary\")."
+            : "Scraper request was blocked (HTTP 403) — often a transient geo/WAF/rate block at the scraper edge rather than an invalid key. Retry once; if it persists on every call, verify the key has scraper permission via novada_account(section=\"summary\").", "HTTP 403");
+    }
+    return classifyError(error);
+}
+/** HTTP statuses whose class is decided by the status alone — a body never overrides them. */
+const STATUS_DECIDED_HTTP = new Set([401, 403, 429]);
+/** Max chars of an untrusted upstream `msg` echoed into an error message. */
+const MAX_UPSTREAM_MSG_CHARS = 300;
+/** The envelope `code` of an untrusted non-2xx body: a non-zero integer (or all-digit string), else null. */
+function nonOkEnvelopeCode(data) {
+    if (typeof data !== "object" || data === null)
+        return null;
+    const raw = data.code;
+    const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d{1,9}$/.test(raw) ? Number(raw) : NaN;
+    return Number.isInteger(n) && n !== 0 ? n : null;
+}
+/**
+ * THE single non-2xx scraper response-BODY lookup, shared by
+ * classifyScraperHttpError (novadaScrape submit + poll) and scraper_submit.ts
+ * (the novadaScraperSubmit() library export). axios throws on a non-2xx status
+ * before submitScrapeTask's envelope checks run, so a body like
+ * {"code":11007,"msg":"Scene error"} or bing's 502 {"code":10000,"msg":"serp
+ * capture failed"} was never read.
+ *
+ * SUBMIT context (0.9.53 lane S — `submitCtx` given): an envelope code is read
+ * through the SAME table as the HTTP-200 envelope (scraperEnvelopeError), and
+ * the code always reaches the agent (businessCode + detail "code N"). Class rule:
+ *   - 401/403/429: the status decides, body ignored (returns null).
+ *   - a KNOWN code (a table row): the row decides class + retryable whatever
+ *     the status — 502 + {code:11000} is a permanent invalid key, never "retry"
+ *     (round 2, review F1).
+ *   - an UNKNOWN code: the status keeps its class (5xx → API_DOWN retryable,
+ *     400 → UNKNOWN); the code + msg are surfaced in message/detail/businessCode.
+ * POLL context (no `submitCtx`): download-endpoint codes mean other things
+ * (10000 there = "result data not exist"), so only B's scrape-local 11007 is
+ * mapped, and only when the status alone yields UNKNOWN (unchanged since B).
+ * A body without an envelope code returns null everywhere (today's behaviour).
+ */
+export function scrapeLocalHttpBodyError(error, statusClassified = classifyScraperHttpStatus(error, undefined), submitCtx) {
+    const data = error.response?.data;
+    const code = nonOkEnvelopeCode(data);
+    if (code === null)
+        return null;
+    const rawMsg = data.msg;
+    const upstreamMsg = typeof rawMsg === "string" ? rawMsg : undefined;
+    if (!submitCtx) {
+        // POLL: only B's 11007, read through the table's own 11007 row (which also
+        // applies the msg cap); that row does not use the scraper name/id.
+        return statusClassified.code === NovadaErrorCode.UNKNOWN && code === SCENE_ERROR_CODE
+            ? scraperEnvelopeError(code, upstreamMsg, "", "")
+            : null;
+    }
+    if (STATUS_DECIDED_HTTP.has(error.response?.status ?? 0))
+        return null;
+    const fromTable = scraperEnvelopeError(code, upstreamMsg, submitCtx.scraperName, submitCtx.scraperId);
+    if (fromTable instanceof NovadaError)
+        return fromTable;
+    return new NovadaError({
+        code: statusClassified.code,
+        message: fromTable.message,
+        agent_instruction: statusClassified.agent_instruction,
+        retryable: statusClassified.retryable,
+        detail: `code ${code}`,
+        businessCode: code,
+    });
+}
 /**
  * Classify an AxiosError raised by one of the two raw HTTP calls in this file
  * (submit's axios.post, poll's axios.get) that DOES carry a real HTTP response
@@ -168,22 +284,9 @@ function classifyScraperTimeoutOrNetworkError(error, phase, taskId) {
  * will help" — for those, classifyError()'s own agent_instruction (not
  * "resume") is the correct and only action.
  */
-function classifyScraperHttpError(error, taskId) {
-    const status = error.response?.status;
-    // M1, shared by submit AND poll (2026-10-26: previously special-cased at the
-    // submit site only, so a poll-time 403 fell through to classifyError as a
-    // permanent UNKNOWN). 401 is a real, permanent auth failure (bad/missing key).
-    // 403 at a scraper edge is frequently transient — geo/WAF/rate shielding —
-    // NOT proof the key is invalid. classifyError() cannot tell these apart from
-    // axios's bare "Request failed with status code N" text, so decide here.
-    if (status === 401) {
-        return makeNovadaError(NovadaErrorCode.INVALID_API_KEY, "Invalid or missing NOVADA_API_KEY for platform scrapers.", "HTTP 401");
-    }
-    const classified = status === 403
-        ? makeNovadaError(NovadaErrorCode.API_DOWN, taskId
-            ? "Scraper result request was blocked (HTTP 403) — often a transient geo/WAF/rate block at the scraper edge rather than an invalid key. If it persists on every call, verify the key has scraper permission via novada_account(section=\"summary\")."
-            : "Scraper request was blocked (HTTP 403) — often a transient geo/WAF/rate block at the scraper edge rather than an invalid key. Retry once; if it persists on every call, verify the key has scraper permission via novada_account(section=\"summary\").", "HTTP 403")
-        : classifyError(error);
+function classifyScraperHttpError(error, taskId, submitCtx) {
+    const statusClassified = classifyScraperHttpStatus(error, taskId);
+    const classified = scrapeLocalHttpBodyError(error, statusClassified, submitCtx) ?? statusClassified;
     if (!taskId || !classified.retryable)
         return classified;
     return new NovadaError({
@@ -194,6 +297,73 @@ function classifyScraperHttpError(error, taskId) {
         detail: classified.detail,
         businessCode: classified.businessCode,
     });
+}
+/**
+ * THE scraper /request envelope-code table: maps a non-zero submit envelope
+ * `code` to the error submitScrapeTask throws for it. Rows return a typed
+ * NovadaError; an unmapped code returns a plain Error (the dispatch layer's
+ * classifyError prose pass still applies to it — unchanged since B1).
+ *
+ * One table for BOTH wire shapes (0.9.53 lane S): the HTTP-200 envelope
+ * (submitScrapeTask below) and an envelope carried on a non-2xx response
+ * (scrapeLocalHttpBodyError, submit context only) — the code means the same
+ * thing whatever the HTTP status. Extend by adding a row here, never a second
+ * lookup elsewhere.
+ */
+function scraperEnvelopeError(code, rawUpstreamMsg, scraper_name, scraper_id) {
+    // Round 2 (review F3): THE one place an untrusted upstream msg is capped —
+    // every wire shape (HTTP 200, non-2xx submit, poll 11007) passes through here.
+    const upstreamMsg = rawUpstreamMsg?.slice(0, MAX_UPSTREAM_MSG_CHARS);
+    // Every row carries its code (businessCode + detail "code N") so the code
+    // always reaches the agent (round 2, review F2).
+    // Auth error codes (returned as HTTP 200 with a non-zero body code)
+    if (code === 50001 || code === 50002 || code === 50003) {
+        return makeNovadaError(NovadaErrorCode.INVALID_API_KEY, `Scraper API auth error (code: ${code})`, `code ${code}`, code);
+    }
+    if (code === 500) {
+        return makeNovadaError(NovadaErrorCode.API_DOWN, `Scraper API server error (code 500)`, "code 500", 500);
+    }
+    // H5: typed NovadaError for 11006/11008 — no brittle string matching needed at catch site
+    if (code === 11006) {
+        return makeNovadaError(NovadaErrorCode.PRODUCT_UNAVAILABLE, `Scraper returned code 11006 for operation '${scraper_id}'. This means either: (1) the operation ID is invalid or unsupported for this account, or (2) Scraper API access is not activated. Verify the operation ID against novada://scraper-platforms before assuming it is an account issue.`, "code 11006", 11006);
+    }
+    // 2026-11-26: scrape-local 11007 ("Scene error") — see sceneError's doc
+    // comment above; never routed through the global BUSINESS_CODE_MAP.
+    if (code === SCENE_ERROR_CODE) {
+        return sceneError(upstreamMsg);
+    }
+    if (code === 11008) {
+        return makeNovadaError(NovadaErrorCode.INVALID_PARAMS, `Unknown platform '${scraper_name}'. Use the exact domain (e.g. 'amazon.com', 'walmart.com'). To find valid operation IDs: read the novada://scraper-platforms resource — operation names are exact and cannot be guessed.`, "code 11008", 11008);
+    }
+    const errorMessages = {
+        10001: "Missing required parameters. Check platform and operation fields.",
+        11000: "Invalid API key.",
+    };
+    const msg = errorMessages[code] ?? upstreamMsg ?? "Unknown scraper error";
+    // Round 3 item 3 (S1-connector, live-verified 2026-10-13): code 10000 ("serp
+    // capture failed" for search engines; "result data not exist" for other
+    // platforms) is NOT in BUSINESS_CODE_MAP because its right agent_instruction
+    // is per-PLATFORM, not a single flat message — see serpCaptureFailedHint's
+    // doc comment (_core/errors.ts) for the class rule. Checked BEFORE the
+    // generic classifyBusinessCode fallback so this specific, more actionable
+    // message wins over the plain-Error fallback every unmapped code would
+    // otherwise get.
+    if (code === 10000) {
+        return makeNovadaError(NovadaErrorCode.API_DOWN, `Scraper error (code 10000): ${sanitizeServerMsg(msg)} — ${serpCaptureFailedHint(scraper_name)}.`, "code 10000", 10000);
+    }
+    // B1 (2026-09-21): classify the envelope code through the ONE shared
+    // BUSINESS_CODE_MAP (errors.ts) before falling back to a plain Error.
+    // 11004 ("Insufficient balance") previously fell through here to
+    // classifyError → UNKNOWN/"contact support" — now it throws the typed
+    // INSUFFICIENT_BALANCE (permanent, no-retry, top-up instruction), matching
+    // the proxy preflight's reference shape. Unmapped codes keep the existing
+    // plain-Error path unchanged so the dispatch layer's classifyError prose
+    // pass still applies to them.
+    const mapped = classifyBusinessCode(code, upstreamMsg);
+    if (mapped !== NovadaErrorCode.UNKNOWN) {
+        return makeNovadaError(mapped, `Scraper error (code ${code}): ${sanitizeServerMsg(msg)}`, `code ${code}`, code);
+    }
+    return new Error(`Scraper error (code ${code}): ${sanitizeServerMsg(msg)}`);
 }
 /**
  * Submit a scraper task. Returns a discriminated SubmitOutcome:
@@ -273,50 +443,8 @@ timeoutMs = TIMEOUTS.SUBMIT_TIMEOUT_LOCAL) {
         timeout: timeoutMs,
     });
     const body = resp.data;
-    // Auth error codes returned as HTTP 200 with non-zero body code
-    if (body.code === 50001 || body.code === 50002 || body.code === 50003) {
-        throw makeNovadaError(NovadaErrorCode.INVALID_API_KEY, `Scraper API auth error (code: ${body.code})`);
-    }
-    if (body.code === 500) {
-        throw makeNovadaError(NovadaErrorCode.API_DOWN, `Scraper API server error`);
-    }
     if (body.code !== 0) {
-        // H5: throw typed NovadaError for 11006/11008 — no brittle string matching needed at catch site
-        if (body.code === 11006) {
-            throw makeNovadaError(NovadaErrorCode.PRODUCT_UNAVAILABLE, `Scraper returned code 11006 for operation '${scraper_id}'. This means either: (1) the operation ID is invalid or unsupported for this account, or (2) Scraper API access is not activated. Verify the operation ID against novada://scraper-platforms before assuming it is an account issue.`, "code 11006");
-        }
-        if (body.code === 11008) {
-            throw makeNovadaError(NovadaErrorCode.INVALID_PARAMS, `Unknown platform '${scraper_name}'. Use the exact domain (e.g. 'amazon.com', 'walmart.com'). To find valid operation IDs: read the novada://scraper-platforms resource — operation names are exact and cannot be guessed.`, "code 11008");
-        }
-        const errorMessages = {
-            10001: "Missing required parameters. Check platform and operation fields.",
-            11000: "Invalid API key.",
-        };
-        const msg = errorMessages[body.code] ?? body.msg ?? "Unknown scraper error";
-        // Round 3 item 3 (S1-connector, live-verified 2026-10-13): code 10000 ("serp
-        // capture failed" for search engines; "result data not exist" for other
-        // platforms) is NOT in BUSINESS_CODE_MAP because its right agent_instruction
-        // is per-PLATFORM, not a single flat message — see serpCaptureFailedHint's
-        // doc comment (_core/errors.ts) for the class rule. Checked BEFORE the
-        // generic classifyBusinessCode fallback so this specific, more actionable
-        // message wins over the plain-Error fallback every unmapped code would
-        // otherwise get.
-        if (body.code === 10000) {
-            throw makeNovadaError(NovadaErrorCode.API_DOWN, `Scraper error (code 10000): ${sanitizeServerMsg(msg)} — ${serpCaptureFailedHint(scraper_name)}.`, "code 10000", 10000);
-        }
-        // B1 (2026-09-21): classify the envelope code through the ONE shared
-        // BUSINESS_CODE_MAP (errors.ts) before falling back to a plain Error.
-        // 11004 ("Insufficient balance") previously fell through here to
-        // classifyError → UNKNOWN/"contact support" — now it throws the typed
-        // INSUFFICIENT_BALANCE (permanent, no-retry, top-up instruction), matching
-        // the proxy preflight's reference shape. Unmapped codes keep the existing
-        // plain-Error path unchanged so the dispatch layer's classifyError prose
-        // pass still applies to them.
-        const mapped = classifyBusinessCode(body.code, body.msg);
-        if (mapped !== NovadaErrorCode.UNKNOWN) {
-            throw makeNovadaError(mapped, `Scraper error (code ${body.code}): ${sanitizeServerMsg(msg)}`, `code ${body.code}`, body.code);
-        }
-        throw new Error(`Scraper error (code ${body.code}): ${sanitizeServerMsg(msg)}`);
+        throw scraperEnvelopeError(body.code, body.msg, scraper_name, scraper_id);
     }
     // Real upstream shapes (verified live 2026-07-04 against scraper.novada.com/request):
     //   Normal search : body.data = { code:200, msg:"success", data:{ json:[{spider_code:200, rest:{...}}], task_id:"..." } }
@@ -886,6 +1014,19 @@ function derivePrice(r) {
         }
     }
     return null;
+}
+/**
+ * 0.9.53 lane S: a SERP record that exposes NO top-level URL (neither `link` nor
+ * `url`) gets `link` from the shared SERP mapping (utils/url.ts serpResultUrl —
+ * the same one novada_search uses), i.e. from `source.link`. duckduckgo (live
+ * 2026-11-28) returns the URL ONLY there. Records that already carry `link` or
+ * `url` are returned untouched (same reference); nothing is renamed or removed.
+ */
+export function recordWithSourceLink(raw) {
+    if (raw.link != null || raw.url != null)
+        return raw;
+    const link = serpResultUrl(raw, "link");
+    return typeof link === "string" && link.length > 0 ? { ...raw, link } : raw;
 }
 /**
  * Reconcile price + availability on a product record in place-safe fashion
@@ -1780,8 +1921,11 @@ export async function novadaScrape(params, apiKey) {
                     // A real HTTP response WAS received (status is well-defined) — classify
                     // it via classifyScraperHttpError (401/403 handling + the full 2026-10-26
                     // nightly-canary fix rationale live in its doc comment above). No task_id
-                    // exists yet at submit-time, so there is nothing to resume.
-                    throw classifyScraperHttpError(error, undefined);
+                    // exists yet at submit-time, so there is nothing to resume. The submit
+                    // context lets an envelope body ({code,msg}) be read via the shared
+                    // table (0.9.53 lane S) — classified here, OUTSIDE the transient-retry
+                    // wrapper, so it never adds a second submit.
+                    throw classifyScraperHttpError(error, undefined, { scraperName: platform, scraperId: operation });
                 }
                 throw error;
             }
@@ -1917,7 +2061,7 @@ export async function novadaScrape(params, apiKey) {
         // records, so json / markdown / csv / excel / html / toon all surface the real
         // price and a trustworthy is_available. Pure projection of the API json — no-op
         // for platforms (e.g. Walmart) whose flat fields are already populated.
-        rawRecords = rawRecords.map(r => normalizeProductRecord(r));
+        rawRecords = rawRecords.map(r => recordWithSourceLink(normalizeProductRecord(r)));
         // search-goto-links-2026-11-04: Google SERP operations (novada_scrape_google
         // web_search, etc.) can return a `link` that is a relative Google click-tracking
         // path ("/goto?url=CAES...") instead of a real URL. Resolve through the SAME
@@ -2215,12 +2359,22 @@ export async function novadaScrape(params, apiKey) {
         // NOTE: no custom agent_instruction added here (house rule — reserved for
         // the 5 universal API-key errors). Structured message + detail is enough.
         // H5 / H-7: Re-throw as NovadaError so index.ts sets isError: true.
-        if (err instanceof NovadaError && err.code === NovadaErrorCode.PRODUCT_UNAVAILABLE) {
+        // 2026-11-26: a sceneError (scrape-local 11007) already states its own cause
+        // and action — the 11006 split below would replace it with "not_activated …
+        // then retry", so it skips the split and falls through unchanged (like 11008).
+        if (err instanceof NovadaError &&
+            err.code === NovadaErrorCode.PRODUCT_UNAVAILABLE &&
+            err.detail !== SCENE_ERROR_DETAIL) {
+            // Round 2 (review F2): the rewrite keeps the upstream code — appended to
+            // the message and carried as businessCode — so "the code is always
+            // surfaced" holds through it too (400/504 + 11006, 402 + an unknown code…).
+            const upstreamCode = err.businessCode;
+            const codeNote = upstreamCode !== undefined ? ` (upstream code ${upstreamCode})` : "";
             if (catalogEntry !== undefined) {
                 // Op IS in the catalog — the account just hasn't activated the product.
                 throw makeNovadaError(NovadaErrorCode.PRODUCT_UNAVAILABLE, `not_activated: Scraper operation '${operation}' on '${platform}' is in the active catalog ` +
                     `but the Scraper API product is not activated on this account. ` +
-                    `Activate at https://dashboard.novada.com/overview/products/ then retry.`, "not_activated");
+                    `Activate at https://dashboard.novada.com/overview/products/ then retry.${codeNote}`, "not_activated", upstreamCode);
             }
             else {
                 // Op NOT in catalog (inactive platform / roadmap shell).
@@ -2231,7 +2385,7 @@ export async function novadaScrape(params, apiKey) {
                 const hint = platformOps
                     ? `Valid operations for ${platform}: ${platformOps}`
                     : `Platform '${platform}' is not in the 16 active catalog platforms. Read novada://scraper-platforms for supported platforms.`;
-                throw makeNovadaError(NovadaErrorCode.INVALID_PARAMS, `unknown_operation: '${operation}' for platform '${platform}' is not a recognized scraper operation. ${hint}`, "unknown_operation");
+                throw makeNovadaError(NovadaErrorCode.INVALID_PARAMS, `unknown_operation: '${operation}' for platform '${platform}' is not a recognized scraper operation. ${hint}${codeNote}`, "unknown_operation", upstreamCode);
             }
         }
         // H-7: Re-throw 11008 as NovadaError so index.ts sets isError: true
@@ -2251,6 +2405,7 @@ export async function novadaScrape(params, apiKey) {
                     agent_instruction: `${brokenWarning}\n\n${err.agent_instruction}`,
                     retryable: err.retryable,
                     detail: err.detail,
+                    businessCode: err.businessCode,
                 });
             }
             if (err instanceof Error) {

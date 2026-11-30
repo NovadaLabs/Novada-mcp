@@ -33,4 +33,14 @@ export declare function normalizeUrlForResultDedup(urlStr: string): string;
 export declare function decodeBingRedirect(url: string): string;
 /** Filter out boilerplate links (assets, tracking, auth, etc.) */
 export declare function isContentLink(href: string): boolean;
+/**
+ * THE SERP-result URL mapping, shared by novada_search (search.ts
+ * parseScraperSearchResults) and novada_scrape's record normalization
+ * (scrape.ts recordWithSourceLink). Engines put the result URL at the top level
+ * (`url` / `link`) or — duckduckgo, live 2026-11-28 — only at `source.link`.
+ * `prefer` picks which top-level key wins when both are present; `source.link`
+ * is the last resort. `??` semantics on purpose (an explicit "" is kept, so a
+ * Google /goto record already cleared to "" is never back-filled).
+ */
+export declare function serpResultUrl(item: Record<string, unknown>, prefer: "url" | "link"): string | undefined;
 //# sourceMappingURL=url.d.ts.map

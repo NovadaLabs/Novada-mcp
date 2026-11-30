@@ -1,3 +1,4 @@
+import { AxiosError } from "axios";
 import { NovadaError } from "../_core/errors.js";
 import type { ScrapeParams, ScrapeParamsFullType } from "./types.js";
 type DownloadResultItem = {
@@ -17,6 +18,34 @@ type SubmitOutcome = {
     kind: "task";
     taskId: string;
 };
+/** Which scraper call a non-2xx body came from — present only for the SUBMIT call (scraper /request). */
+export interface ScraperSubmitContext {
+    scraperName: string;
+    scraperId: string;
+}
+/**
+ * THE single non-2xx scraper response-BODY lookup, shared by
+ * classifyScraperHttpError (novadaScrape submit + poll) and scraper_submit.ts
+ * (the novadaScraperSubmit() library export). axios throws on a non-2xx status
+ * before submitScrapeTask's envelope checks run, so a body like
+ * {"code":11007,"msg":"Scene error"} or bing's 502 {"code":10000,"msg":"serp
+ * capture failed"} was never read.
+ *
+ * SUBMIT context (0.9.53 lane S — `submitCtx` given): an envelope code is read
+ * through the SAME table as the HTTP-200 envelope (scraperEnvelopeError), and
+ * the code always reaches the agent (businessCode + detail "code N"). Class rule:
+ *   - 401/403/429: the status decides, body ignored (returns null).
+ *   - a KNOWN code (a table row): the row decides class + retryable whatever
+ *     the status — 502 + {code:11000} is a permanent invalid key, never "retry"
+ *     (round 2, review F1).
+ *   - an UNKNOWN code: the status keeps its class (5xx → API_DOWN retryable,
+ *     400 → UNKNOWN); the code + msg are surfaced in message/detail/businessCode.
+ * POLL context (no `submitCtx`): download-endpoint codes mean other things
+ * (10000 there = "result data not exist"), so only B's scrape-local 11007 is
+ * mapped, and only when the status alone yields UNKNOWN (unchanged since B).
+ * A body without an envelope code returns null everywhere (today's behaviour).
+ */
+export declare function scrapeLocalHttpBodyError(error: AxiosError, statusClassified?: NovadaError, submitCtx?: ScraperSubmitContext): NovadaError | null;
 /**
  * Submit a scraper task. Returns a discriminated SubmitOutcome:
  *   - inline records (skip poll), empty serp (graceful no-results), or a task_id to poll.
@@ -49,6 +78,14 @@ export declare function pollForResult(apiKey: string, taskId: string, timeoutMs?
  * pipeline. Exported for direct unit coverage; also used by processingEnvelope() below.
  */
 export declare function ageBucketInstruction(ageS: number): string;
+/**
+ * 0.9.53 lane S: a SERP record that exposes NO top-level URL (neither `link` nor
+ * `url`) gets `link` from the shared SERP mapping (utils/url.ts serpResultUrl —
+ * the same one novada_search uses), i.e. from `source.link`. duckduckgo (live
+ * 2026-11-28) returns the URL ONLY there. Records that already carry `link` or
+ * `url` are returned untouched (same reference); nothing is renamed or removed.
+ */
+export declare function recordWithSourceLink(raw: Record<string, unknown>): Record<string, unknown>;
 /**
  * Reconcile price + availability on a product record in place-safe fashion
  * (returns a NEW object; never mutates the input). Fills `final_price` (and

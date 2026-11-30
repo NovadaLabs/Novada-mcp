@@ -145,23 +145,38 @@ export declare function looksLikeMarkdown(body: string): boolean;
 export declare function bodyLooksLikeHtml(body: string): boolean;
 /** Derive a title from the body's first ATX H1 (`# Heading`). Null when none is found. */
 export declare function deriveTitleFromMarkdown(body: string): string | null;
-/**
- * True when a `<table>` has a real header row (≥2 non-empty header cells — excludes
- * decorative single-column lists, which are a different shape entirely) whose BODY is
- * either entirely absent-but-marked-loading, or whose rows have every cell beyond the
- * first (often itself a row label) empty/placeholder.
- *
- * Gated on label-WITHOUT-value, not value-absence alone (mirror: a genuinely-empty-
- * by-design table must not be flagged): a header with ZERO body rows at all is
- * ambiguous on its own (could legitimately be an empty table) and is only flagged
- * when the table's own markup also carries an explicit loading/skeleton marker — never
- * on row-count absence alone. A "No results found" message rendered as one real-text
- * cell is never in PLACEHOLDER_CELL_VALUES, so it is never mistaken for a hydration gap.
- *
- * Scope: `<table>` only (issue #46's own repros are all tables). A list (`<ul>/<ol>`)
- * variant is a materially different, higher-false-positive-risk shape — ordinary
- * navigation menus are everywhere and have no "header" concept at all — and is left
- * for a follow-up rather than risked here; flagged explicitly, not silently dropped.
- */
+export type HydrationShape = "table" | "definition_list" | "output" | "client_binding" | "unrendered_template" | "aria_busy";
+export interface CollapsedSections {
+    included: number;
+    not_loaded: number;
+}
+interface CompletenessAnalysis {
+    shapes: HydrationShape[];
+    collapsed: CollapsedSections;
+    /** The pass threw on THIS document: signals are unknown, not absent. */
+    failed?: true;
+}
+/** A ternary (`open ? 'Hide' : 'Show'`) — UI state — by index scan, never a regex:
+ *  some `?` not followed by `.`/`?` (optional chaining / nullish) with a `:` after it. */
+export declare function hasTernary(expr: string): boolean;
+export declare function setCompletenessFaultForTest(fault: (() => void) | null): void;
+export declare function getCompletenessDiagnostics(): {
+    failures: number;
+    lastError: string | null;
+};
+/** Test hook: one UNCACHED pass, with its visit count (element visits by the two
+ *  walks + every classification touch) and the number of elements walked. Used by
+ *  the deterministic linearity gate (visits ≤ 3 × elements) and the scaling check. */
+export declare function analyzeCompletenessForTest($doc: CheerioAPI): {
+    result: CompletenessAnalysis;
+    visits: number;
+    elements: number;
+};
+/** Every hydration-gap shape present in the document (empty array = none). */
+export declare function detectHydrationSuspectShapes($doc: CheerioAPI): HydrationShape[];
+/** True when any shape fires — the gate the auto escalation and the
+ *  `hydration_suspect` disclosure have used since 0.9.50 (table-only until I46). */
 export declare function detectHydrationSuspect($doc: CheerioAPI): boolean;
+/** Collapsed-by-default regions in the document — disclosure only, no escalation. */
+export declare function detectCollapsedSections($doc: CheerioAPI): CollapsedSections;
 //# sourceMappingURL=extract.d.ts.map
