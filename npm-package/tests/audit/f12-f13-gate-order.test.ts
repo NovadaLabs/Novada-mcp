@@ -57,9 +57,14 @@ describe("F13: tool-name resolution runs before the API-key gate", () => {
   let invalidKey: { client: Client; close: () => Promise<void> };
 
   beforeAll(async () => {
-    keyless = await spawnClient();
-    invalidKey = await spawnClient({ NOVADA_API_KEY: INVALID_KEY });
-  }, 30_000);
+    // Start both servers in PARALLEL: setup wall time ≈ one vite-node start, not two
+    // (sequential starts took 21–22.5 s of a 30 s limit on a loaded VM). allSettled so a
+    // server that did start is still assigned — and closed by afterAll — if the other fails.
+    const [k, i] = await Promise.allSettled([spawnClient(), spawnClient({ NOVADA_API_KEY: INVALID_KEY })]);
+    if (k.status === "fulfilled") keyless = k.value;
+    if (i.status === "fulfilled") invalidKey = i.value;
+    for (const r of [k, i]) if (r.status === "rejected") throw r.reason;
+  }, 60_000);
 
   afterAll(async () => {
     await keyless?.close();

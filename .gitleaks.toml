@@ -63,6 +63,12 @@ regexes = [
   # format-valid key for the local OAuth e2e; it is never sent upstream (the
   # test seeds the key-verification cache in a local KV stub).
   '''FAKE_API_KEY = "e2eSurfaceTestKey0123456789"''',
+  # hosted-server/vercel/test/i43-ratelimit-tool-calls.test.mjs — synthetic,
+  # format-valid test keys from the #43 lane's first two commits (fd2ea33,
+  # 792969c). The current tree uses non-key-shaped values (bdbaa1d); these two
+  # rows only keep the PR-range history scan green. Anchored to the exact match.
+  '''^KEY = "i43RateLimitTestKey0123456789"$''',
+  '''^BAD_KEY = "i43REJECTedKey0123456789abcdef"$''',
   # npm-package/tests/utils/google_redirect.test.ts — a Google SERP
   # click-tracking token (the opaque `url=` value of a /goto link), not a
   # credential.

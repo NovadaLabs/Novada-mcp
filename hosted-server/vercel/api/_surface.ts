@@ -111,6 +111,8 @@ export interface SurfacePolicy {
   mentionLocalServer: boolean;
   /** MCP `instructions` returned from initialize, if any. */
   instructions?: string;
+  /** Whether initialize `instructions` also state the per-IP tool-call rate limit (#43; text built in mcp.ts from RATE_LIMIT_PER_MIN). */
+  rateLimitNotice: boolean;
   /** Text returned when a client calls a tool this surface does not list; undefined = mcp.ts's default text. */
   notOnSurfaceMessage?: (toolName: string) => string;
 }
@@ -134,6 +136,7 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     firstRunNotice: true,
     promptsAndResources: true,
     mentionLocalServer: true,
+    rateLimitNotice: true,
   },
   openai: {
     tools: OPENAI_SURFACE_TOOLS,
@@ -148,6 +151,9 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     firstRunNotice: false,
     promptsAndResources: false,
     mentionLocalServer: false,
+    // Off here on purpose: the ChatGPT app's instructions are the text under
+    // OpenAI plugin review — changing them is an owner call (#43 lane, 2026-11-28).
+    rateLimitNotice: false,
     instructions: OPENAI_INSTRUCTIONS,
     notOnSurfaceMessage: (toolName) =>
       `Error [TOOL_NOT_ENABLED]: '${toolName}' is not available in this app.\nagent_instruction: Use one of the tools returned by tools/list.`,

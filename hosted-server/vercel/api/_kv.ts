@@ -1,8 +1,8 @@
 /**
  * _kv.ts — the ONE key-value backend seam for the hosted server.
  *
- * Two backends behind the same 5-method surface mcp.ts uses
- * (get / set / getdel / incr / expire):
+ * Two backends behind the same 7-method surface mcp.ts uses
+ * (get / set / getdel / incr / incrby / decrby / expire):
  *
  *   REDIS_URL set    → node-redis over TCP (the EC2 box's local redis-server).
  *   REDIS_URL unset  → the original `@vercel/kv` (Upstash REST) client,
@@ -272,6 +272,20 @@ export const kv = {
     const url = redisUrl();
     if (!url) return vercelKv.incr(key);
     return (await redisCommand(url, ["INCR", key])) as number;
+  },
+
+  /** Atomic INCRBY — #43 round 2: a batch is charged in ONE atomic step. */
+  async incrby(key: string, by: number): Promise<number> {
+    const url = redisUrl();
+    if (!url) return vercelKv.incrby(key, by);
+    return (await redisCommand(url, ["INCRBY", key, String(by)])) as number;
+  },
+
+  /** Atomic DECRBY — #43 round 2: refunds a rejected request's charge. */
+  async decrby(key: string, by: number): Promise<number> {
+    const url = redisUrl();
+    if (!url) return vercelKv.decrby(key, by);
+    return (await redisCommand(url, ["DECRBY", key, String(by)])) as number;
   },
 
   async expire(key: string, seconds: number): Promise<unknown> {

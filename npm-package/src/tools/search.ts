@@ -1,7 +1,7 @@
 import axios, { AxiosError } from "axios";
 import * as cheerio from "cheerio";
 import https from "https";
-import { USER_AGENT, rerankResults, detectIntent, isSocialOrPr, SOCIAL_PR_DOMAINS, decodeBingRedirect, resolveGoogleLinksInPlace, type SearchIntent } from "../utils/index.js";
+import { USER_AGENT, rerankResults, detectIntent, isSocialOrPr, SOCIAL_PR_DOMAINS, decodeBingRedirect, resolveGoogleLinksInPlace, serpResultUrl, type SearchIntent } from "../utils/index.js";
 import { SCRAPER_API_BASE, SCRAPER_DOWNLOAD_BASE, TIMEOUTS, toolCallDeadline } from "../config.js";
 import { saveOutput } from "../utils/output.js";
 import { telemetryHeaders } from "../utils/http.js";
@@ -551,8 +551,8 @@ export function parseScraperSearchResults(data: Record<string, unknown>): Novada
   return (organic as Record<string, unknown>[]).map(item => ({
     ...(typeof item.redirect_link === "string" ? { redirect_link: item.redirect_link } : {}),
     title: (item.title as string | undefined) ?? "",
-    url: (item.url as string | undefined) ?? (item.link as string | undefined) ?? ((item.source as Record<string, unknown> | undefined)?.link as string | undefined) ?? "",
-    link: (item.link as string | undefined) ?? (item.url as string | undefined) ?? ((item.source as Record<string, unknown> | undefined)?.link as string | undefined) ?? "",
+    url: serpResultUrl(item, "url") ?? "",
+    link: serpResultUrl(item, "link") ?? "",
     snippet: (item.snippet as string | undefined) ?? (item.description as string | undefined) ?? "",
     description: (item.description as string | undefined) ?? (item.snippet as string | undefined) ?? "",
     published: (item.published as string | undefined) ?? (item.date as string | undefined),

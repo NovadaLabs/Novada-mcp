@@ -12,7 +12,10 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$HERE/../restart-rolling.sh"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+# Sandbox guard (sandbox-guard.sh): refuse to run unless it passes its self-check.
+. "$HERE/sandbox-guard.sh" || { echo "REFUSED: cannot load sandbox-guard.sh" >&2; exit 1; }
+sandbox_guard_selfcheck || { echo "REFUSED: sandbox guard self-check failed -- not running" >&2; exit 1; }
+T="$(make_sandbox roll-settle-selftest)" || exit 1; trap 'safe_rm_sandbox "$T"' EXIT
 LOG="$T/calls.log"; : > "$LOG"
 mkdir -p "$T/bin"
 for c in sudo curl flock; do printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 0\n' "$c" "$LOG" > "$T/bin/$c"; done
@@ -52,6 +55,7 @@ DEF="$(grep -oE 'NOVADA_MCP_ROLL_SETTLE_S:-[0-9]+' "$SCRIPT" | head -1 | cut -d-
 check '[ -n "$DEF" ] && [ "$DEF" -ge $((FT + 2)) ]' "default settle (${DEF}s) >= max nginx fail_timeout (${FT}s, effectively up to $((FT+1))s) + margin"
 
 echo "[roll-settle] deploy-ec2.sh carries the same settle (static)"
+# shellcheck disable=SC2034  # D is used inside the eval'd check string below
 D="$HERE/../deploy-ec2.sh"
 check 'grep -q "ROLL_SETTLE_S" "$D" && grep -q "LAST_CONVERGE_RESTARTED" "$D"' "deploy-ec2.sh defines the settle and tracks whether the previous instance was actually restarted"
 

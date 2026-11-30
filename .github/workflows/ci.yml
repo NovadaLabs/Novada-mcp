@@ -32,6 +32,9 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # I46 3d: a synchronous hang (e.g. a backtracking-regex regression in a test) cannot be
+    # interrupted by vitest's testTimeout — fail the job in 30 min, not GitHub's 6 h default.
+    timeout-minutes: 30
 
     strategy:
       matrix:
@@ -72,6 +75,16 @@ jobs:
       # distribution step in it at all.
       - name: Test (with coverage thresholds)
         run: npm run test:coverage
+
+      # I46 (issue #46, round 3c): wall-clock and t(4N)/t(N) scaling checks for the
+      # extract completeness detectors. Opt-in (NOVADA_PERF=1) and WITHOUT coverage: v8
+      # instrumentation roughly doubles timings, and milliseconds measure the machine.
+      # The deterministic visit-count gate for the same detectors runs in the default
+      # suite above (coverage included).
+      - name: Extract detector timing (opt-in, no coverage)
+        env:
+          NOVADA_PERF: "1"
+        run: npx vitest run tests/tools/extract-issue46-perf.test.ts
 
       - name: Lint
         run: npm run lint

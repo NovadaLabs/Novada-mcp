@@ -247,4 +247,11 @@ test("default policy is today's behavior (all switches on, no instructions, no o
   assert.equal(d.mentionLocalServer, true);
   assert.equal(d.instructions, undefined);
   assert.equal(d.notOnSurfaceMessage, undefined);
+  // #43: the default surface states the per-IP tool-call limit in initialize
+  // (text built in mcp.ts from RATE_LIMIT_PER_MIN, not stored on the policy).
+  assert.equal(d.rateLimitNotice, true);
+});
+
+test("#43 openai policy keeps its reviewed instructions unchanged (no rate-limit notice appended)", () => {
+  assert.equal(SURFACE_POLICIES.openai.rateLimitNotice, false);
 });

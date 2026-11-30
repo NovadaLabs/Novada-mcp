@@ -157,7 +157,7 @@ const _ExtractParamsInner = z.object({
     z.array(safeUrl).min(1).max(10),
   ]).describe(
     "URL or array of URLs (max 10) to extract. " +
-    "Batch mode processes in parallel. " +
+    "Batch mode processes in parallel and does not auto-escalate render=\"auto\" (see render). " +
     "Accepted shapes: single string, array of strings, or use the urls alias."
   ),
   urls: z.array(safeUrl).min(1).max(10).optional()
@@ -172,7 +172,7 @@ const _ExtractParamsInner = z.object({
   query: z.string().optional()
     .describe("Optional query for relevance context. Helps the calling agent focus on relevant sections."),
   render: z.enum(["auto", "static", "render", "js", "browser"]).default("auto")
-    .describe("Rendering mode. 'auto' (default): tries static first, escalates if JS-heavy. 'static': static HTML only. 'js' (or 'render'): force JS rendering via Web Unblocker. 'browser': force full-browser rendering (Browser API)."),
+    .describe("Rendering mode. 'auto' (default): tries static first, escalates if JS-heavy — single URL only; in batch mode (2+ URLs) 'auto' fetches each URL once at its starting tier (static, or the site's registered/remembered tier — render when that is browser and no browser is configured) and never switches tiers or tries the archive.org fallback on its own, flagging pages that needed another tier or came back near-empty with escalation_skipped:true. 'static': static HTML only. 'js' (or 'render'): force JS rendering via Web Unblocker (applies to every URL in a batch). 'browser': force full-browser rendering (Browser API)."),
   fields: z.array(z.string().min(1)).max(20).optional()
     .describe("Specific fields to extract (e.g. ['price','author','availability','rating']). ADVISORY/confidence-gated: each returns {value, source, confidence}. Source priority: JSON-LD → infobox/table/microdata → anchored pattern → loose scan (last resort). Below the confidence floor, the match is SUPPRESSED (value=null, low_confidence:true, raw candidate in low_confidence_value) instead of a confidently-wrong guess. Treat a resolved value as a hint, not ground truth — check source/confidence and retry with render='render' when null/low_confidence."),
   max_chars: z.number().int().min(1000).max(100000).optional()
@@ -191,7 +191,8 @@ const _ExtractParamsInner = z.object({
       "ISO 3166-1 alpha-2 country code (e.g. 'de','us','gb') to route the fetch through an exit IP " +
       "there — for localized pricing, geo-restricted content, or per-country comparisons. Only applies " +
       "to render/unblocker fetches (render=\"render\"|\"js\" or auto-escalation to render); no effect on a " +
-      "pure static fetch. Batch mode (url array) applies the same country to all URLs."
+      "pure static fetch. Batch mode (url array) applies the same country to all URLs; a batch with " +
+      "render=\"auto\" does not auto-escalate, so pass render=\"render\" for country to take effect there."
     ),
   project: z.string().max(30).optional()
     .describe("Group outputs in a subfolder, e.g. 'france-vs-norway'. Local stdio only — no effect on hosted."),

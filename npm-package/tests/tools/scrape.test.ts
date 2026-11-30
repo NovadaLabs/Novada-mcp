@@ -1452,3 +1452,576 @@ describe("novadaScrape — C1 fix: friendly operation name on no-data return pat
     expect(result).not.toContain("operation: amazon_product_asin");
   });
 });
+
+// ─── 2026-11-26: upstream business code 11007 ("Scene error") ────────────────
+// Live evidence (2026-11-25, direct POST https://scraper.novada.com/request):
+// youtube_product-videoid, perplexity_answer_searchterm and yandex
+// (yandex_domain=yandex.ru) return HTTP 400 with body
+// {"code":11007,"data":null,"msg":"Scene error"} in ~0.5s. The dedicated tools
+// surfaced the generic `Error [UNKNOWN]: Request failed with status code 400`
+// because the 400 body's envelope code was never read. The meaning of 11007 is
+// NOT yet confirmed by the backend team — it is either "scene not enabled for
+// this account" or "scraper_id changed/retired" — so the MESSAGE names both
+// causes and the AGENT_INSTRUCTION says what to do (no retry; another
+// operation/tool; support). 11007 is SCRAPE-LOCAL (like 11008): it is not in the
+// global BUSINESS_CODE_MAP — see business-code-classification.test.ts for the
+// search/browser_flow "unchanged" guards.
+// Rows = every scrape entry point; wire shapes = the observed HTTP-400 body plus
+// the same code inside an HTTP-200 envelope (both must classify identically).
+describe("novadaScrape — upstream business code 11007 ('Scene error')", () => {
+  const SCENE_ERROR_ROWS: Array<{ tool: string; run: () => Promise<unknown> }> = [
+    {
+      tool: "novada_scrape_youtube (video_by_id → youtube_product-videoid)",
+      run: async () => {
+        const m = await import("../../src/tools/scrape_youtube.js");
+        return m.novadaScrapeYoutube(
+          m.validateScrapeYoutubeParams({ operation: "video_by_id", params: { video_id: "HAwTwmzgNc4" } }),
+          "test-key",
+        );
+      },
+    },
+    {
+      tool: "novada_scrape_perplexity (answer_by_search_term → perplexity_answer_searchterm)",
+      run: async () => {
+        const m = await import("../../src/tools/scrape_perplexity.js");
+        return m.novadaScrapePerplexity(
+          m.validateScrapePerplexityParams({ operation: "answer_by_search_term", params: { search_terms: "Today's weather" } }),
+          "test-key",
+        );
+      },
+    },
+    {
+      tool: "novada_scrape_yandex (web_search → yandex, yandex_domain=yandex.ru)",
+      run: async () => {
+        const m = await import("../../src/tools/scrape_yandex.js");
+        return m.novadaScrapeYandex(
+          m.validateScrapeYandexParams({ operation: "web_search", params: { q: "apple", yandex_domain: "yandex.ru" } }),
+          "test-key",
+        );
+      },
+    },
+    {
+      // The MCP tool name novada_scraper_submit is a hidden alias that core.ts
+      // dispatches to novadaScrape — exercised through the real dispatch() here.
+      tool: "novada_scraper_submit MCP alias (core.ts dispatch → novadaScrape)",
+      run: async () => {
+        const { dispatch } = await import("../../src/core.js");
+        return dispatch(
+          "novada_scraper_submit",
+          { platform: "youtube.com", operation: "youtube_product-videoid", params: { video_id: "HAwTwmzgNc4" } },
+          "test-key",
+        );
+      },
+    },
+    {
+      // The exported LIBRARY function (src/tools/index.ts) — not reached by any
+      // MCP tool name; it re-threw the raw AxiosError before this fix.
+      tool: "novadaScraperSubmit() library export (youtube.com / youtube_product-videoid)",
+      run: async () => {
+        const m = await import("../../src/tools/scraper_submit.js");
+        return m.novadaScraperSubmit(
+          m.validateScraperSubmitParams({ platform: "youtube.com", operation: "youtube_product-videoid", params: { video_id: "HAwTwmzgNc4" } }),
+          "test-key",
+        );
+      },
+    },
+  ];
+
+  /** The exact live shape: axios rejects on HTTP 4xx; the envelope (if any) lives on error.response.data. */
+  function makeHttpError(data: unknown, status = 400): AxiosError {
+    // Under vi.mock("axios") automock the AxiosError constructor body is
+    // replaced — set .message/.response directly (same pattern as the 429 test above).
+    const err = new AxiosError("orig", "ERR_BAD_REQUEST");
+    err.message = `Request failed with status code ${status}`;
+    Object.defineProperty(err, "response", { value: { status, data } });
+    return err;
+  }
+  function mockHttpError(data: unknown, status = 400): AxiosError {
+    const err = makeHttpError(data, status);
+    mockedAxios.post.mockRejectedValue(err);
+    return err;
+  }
+
+  const WIRE_SHAPES: Array<{ name: string; mock: () => void }> = [
+    { name: "HTTP 400 + envelope body (live-observed)", mock: () => { mockHttpError({ code: 11007, data: null, msg: "Scene error" }); } },
+    { name: "HTTP 200 + envelope code", mock: () => mockApiError(11007, "Scene error") },
+  ];
+
+  async function captureThrown(run: () => Promise<unknown>): Promise<unknown> {
+    try {
+      await run();
+    } catch (e) {
+      return e;
+    }
+    return undefined;
+  }
+
+  for (const row of SCENE_ERROR_ROWS) {
+    for (const shape of WIRE_SHAPES) {
+      it(`${row.tool} — ${shape.name}: PRODUCT_UNAVAILABLE, non-retryable; message = cause, instruction = action`, async () => {
+        shape.mock();
+        const thrown = await captureThrown(row.run);
+
+        expect(thrown).toBeInstanceOf(NovadaError);
+        const err = thrown as NovadaError;
+        expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+        expect(err.retryable).toBe(false);
+        expect(err.businessCode).toBe(11007);
+        // Non-retryable in fact, not just in prose: exactly one submit.
+        expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+
+        // MESSAGE — what happened: the code, upstream msg, and BOTH unconfirmed
+        // causes (never collapsed into one guess). Asserted on err.message itself.
+        const msg = err.message;
+        expect(msg).toContain("code 11007");
+        expect(msg).toContain("Scene error");
+        expect(msg).toMatch(/not enabled for this account/i);
+        expect(msg).toMatch(/changed or retired/i);
+        expect(msg).not.toContain("Request failed with status code 400");
+        // …and it does not repeat the instruction's action text.
+        expect(msg).not.toMatch(/do not retry/i);
+        expect(msg).not.toContain("support@novada.com");
+
+        // AGENT_INSTRUCTION — what to do. Asserted on err.agent_instruction itself.
+        const instr = err.agent_instruction;
+        expect(instr).toMatch(/do not retry the same call/i);
+        expect(instr).toContain("novada_extract");
+        expect(instr).toContain("novada_search");
+        expect(instr).toContain("support@novada.com");
+        expect(instr).toContain("11007");
+        // Never the shared PRODUCT_UNAVAILABLE template ("enable … then retry").
+        expect(instr).not.toContain("Enable the required product");
+        // No retry encouragement once the explicit prohibition is removed.
+        expect(instr.replace(/do not retry the same call/gi, "")).not.toMatch(/retr(y|ies|ying)|try again/i);
+        // …and it does not repeat the message's cause text.
+        expect(instr).not.toMatch(/changed or retired/i);
+
+        const s = err.toAgentString();
+        expect(s).toContain("Error [PRODUCT_UNAVAILABLE]");
+        expect(s).toContain("failure_class: permanent");
+        expect(s).toContain("retry_recommended: false");
+        expect(s).not.toContain("Error [UNKNOWN]");
+        // novadaScrape's 11006 "not_activated … then retry" rewrite must not clobber it.
+        expect(s).not.toContain("not_activated");
+      });
+    }
+  }
+
+  // ── Regression guards: everything except the scrape-local 11007 keeps base behavior ──
+
+  it("guard: HTTP 400 with a non-envelope body still classifies as UNKNOWN (unchanged)", async () => {
+    mockHttpError("Bad Request");
+    const err = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.UNKNOWN);
+    expect(err.message).toContain("Request failed with status code 400");
+  });
+
+  it("HTTP 400 with an UNMAPPED envelope code keeps the status class (UNKNOWN) but surfaces code + msg", async () => {
+    mockHttpError({ code: 77777, data: null, msg: "mystery condition" });
+    const err = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.UNKNOWN);
+    // 0.9.53 lane S (supersedes B's narrower guard): the upstream code and msg
+    // reach the agent instead of axios's bare "Request failed with status code 400".
+    expect(err.message).toContain("code 77777");
+    expect(err.message).toContain("mystery condition");
+    expect(err.message).not.toContain("Request failed with status code 400");
+    expect(err.businessCode).toBe(77777);
+  });
+
+  // 0.9.53 lane S (supersedes B's "keeps base behavior" guard for these codes):
+  // a submit envelope on an HTTP status that alone says nothing specific (400 →
+  // UNKNOWN) is classified by the SAME table as the identical envelope on
+  // HTTP 200 — one table, status-independent.
+  // Round 2 (review F1): extended to 5xx — a KNOWN code takes the table's class
+  // and retryable flag whatever the status (502 + 11000 is a permanent invalid
+  // key, never "retry"); codes the table maps to API_DOWN stay retryable.
+  for (const status of [400, 502]) {
+    for (const code of [11006, 11009, 11004, 11000, 11007, 11008, 50001, 500, 10000]) {
+      it(`HTTP ${status} with body {code:${code}} classifies exactly like the HTTP-200 envelope {code:${code}}`, async () => {
+        mockApiError(code, `upstream ${code}`);
+        const viaOk = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+        vi.clearAllMocks();
+        mockHttpError({ code, data: null, msg: `upstream ${code}` }, status);
+        const viaHttp = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+        expect(viaHttp).toBeInstanceOf(NovadaError);
+        expect(viaOk).toBeInstanceOf(NovadaError);
+        expect(viaHttp.code).toBe(viaOk.code);
+        expect(viaHttp.retryable).toBe(viaOk.retryable);
+        expect(viaHttp.detail).toBe(viaOk.detail);
+        expect(viaHttp.message).toBe(viaOk.message);
+        expect(viaHttp.businessCode).toBe(code);
+        expect(viaHttp.message).not.toContain(`Request failed with status code ${status}`);
+        expect(viaHttp.message).not.toContain("temporarily unavailable");
+      });
+    }
+  }
+
+  it("guard: HTTP 429 carrying {code:11007} stays RATE_LIMITED — the status-based classification wins", async () => {
+    mockHttpError({ code: 11007, data: null, msg: "Scene error" }, 429);
+    const err = (await captureThrown(SCENE_ERROR_ROWS[0].run)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.RATE_LIMITED);
+  });
+
+  it("guard: HTTP-200 code 11009 for a catalog op is still rewritten to detail 'not_activated'", async () => {
+    mockApiError(11009, "Failed to obtain user information");
+    const err = (await captureThrown(() =>
+      novadaScrape(
+        { platform: "amazon.com", operation: "amazon_product_by-keywords", params: { keyword: "iphone" }, format: "markdown", limit: 20 },
+        "test-key",
+      ),
+    )) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.detail).toBe("not_activated");
+  });
+
+  // novadaScraperSubmit() library export: every non-11007 HTTP error is
+  // re-thrown as the SAME raw AxiosError object, exactly as before this change.
+  for (const [label, data, status] of [
+    ["401", { code: 11007, msg: "Scene error" }, 401],
+    ["403", { code: 11007, msg: "Scene error" }, 403],
+    ["429", { code: 11007, msg: "Scene error" }, 429],
+    ["non-envelope 400", "Bad Request", 400],
+  ] as const) {
+    it(`guard: novadaScraperSubmit() re-throws the raw AxiosError unchanged for HTTP ${label}`, async () => {
+      const axiosErr = mockHttpError(data, status);
+      const thrown = await captureThrown(SCENE_ERROR_ROWS[4].run);
+      expect(thrown).toBe(axiosErr);
+    });
+  }
+});
+
+// ─── 0.9.53 lane S: upstream {code,msg} on a non-2xx SUBMIT response ─────────
+// Live 2026-11-28 13:09:11Z (direct POST scraper.novada.com/request, bing_search):
+// HTTP 502 + {"code":10000,"data":{"code":400,...,"msg":"serp capture failed"},
+// "msg":"serp capture failed"}. axios threw before submitScrapeTask read the
+// body, so novada_scrape_bing surfaced "Novada API is temporarily unavailable."
+// Rule: a non-2xx submit body carrying an envelope code is always surfaced (code
+// + msg + businessCode). The CLASS comes from the HTTP status when the status
+// alone is specific (5xx → API_DOWN retryable), else from the shared envelope
+// table (same rows as HTTP 200). 401/403/429 and non-envelope bodies: unchanged.
+describe("novadaScrape — upstream envelope code on a non-2xx submit (lane S)", () => {
+  function makeHttpError(data: unknown, status: number): AxiosError {
+    const err = new AxiosError("orig", "ERR_BAD_RESPONSE");
+    err.message = `Request failed with status code ${status}`;
+    Object.defineProperty(err, "response", { value: { status, data } });
+    return err;
+  }
+  async function captureThrown(run: () => Promise<unknown>): Promise<unknown> {
+    try {
+      await run();
+    } catch (e) {
+      return e;
+    }
+    return undefined;
+  }
+  const runBing = async () => {
+    const m = await import("../../src/tools/scrape_bing.js");
+    return m.novadaScrapeBing(m.validateScrapeBingParams({ operation: "web_search", params: { q: "apple" } }), "test-key");
+  };
+  const runLibrary = async () => {
+    const m = await import("../../src/tools/scraper_submit.js");
+    return m.novadaScraperSubmit(
+      m.validateScraperSubmitParams({ platform: "bing.com", operation: "bing_search", params: { q: "apple" } }),
+      "test-key",
+    );
+  };
+  const BING_502 = { code: 10000, data: { code: 400, cost_time: 10480, data: null, msg: "serp capture failed" }, msg: "serp capture failed", timestamp: 1795871355 };
+
+  it("novada_scrape_bing: HTTP 502 {code:10000,'serp capture failed'} surfaces code 10000 + msg, stays API_DOWN/retryable", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError(BING_502, 502));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.API_DOWN);
+    expect(err.retryable).toBe(true);
+    expect(err.businessCode).toBe(10000);
+    expect(err.detail).toBe("code 10000");
+    expect(err.message).toContain("code 10000");
+    expect(err.message).toContain("serp capture failed");
+    expect(err.message).not.toContain("temporarily unavailable");
+    const s = err.toAgentString();
+    expect(s).toContain("code 10000");
+    expect(s).toContain("failure_class: transient");
+    // Classified OUTSIDE the transient-retry wrapper: still exactly one submit.
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it("mirror: novada_scrape_bing HTTP 502 with a NON-JSON body is unchanged (generic API_DOWN, no businessCode)", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError("<html>502 Bad Gateway</html>", 502));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.API_DOWN);
+    expect(err.retryable).toBe(true);
+    expect(err.message).toBe("Novada API is temporarily unavailable.");
+    expect(err.businessCode).toBeUndefined();
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it("mirror: HTTP 502 with a JSON body that has NO code is unchanged", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ msg: "upstream error" }, 502));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.message).toBe("Novada API is temporarily unavailable.");
+    expect(err.businessCode).toBeUndefined();
+  });
+
+  it("mirror: HTTP 502 with {code:0} (not an error envelope) is unchanged", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 0, msg: "ok?" }, 502));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.message).toBe("Novada API is temporarily unavailable.");
+    expect(err.businessCode).toBeUndefined();
+  });
+
+  // Round 2 (review F1): a permanent cause on a 5xx is never sold as "retry".
+  for (const [code, expected] of [
+    [11000, NovadaErrorCode.INVALID_API_KEY],
+    [11004, NovadaErrorCode.INSUFFICIENT_BALANCE],
+    [11007, NovadaErrorCode.PRODUCT_UNAVAILABLE],
+    [11008, NovadaErrorCode.INVALID_PARAMS],
+  ] as const) {
+    it(`HTTP 502 + permanent code ${code} takes the table class ${expected}, non-retryable, one submit`, async () => {
+      mockedAxios.post.mockRejectedValue(makeHttpError({ code, data: null, msg: `upstream ${code}` }, 502));
+      const err = (await captureThrown(runBing)) as NovadaError;
+      expect(err.code).toBe(expected);
+      expect(err.retryable).toBe(false);
+      expect(err.businessCode).toBe(code);
+      expect(err.toAgentString()).toContain("retry_recommended: false");
+      expect(err.toAgentString()).toContain(`${code}`);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("round 2 (F2): HTTP 400 {code:11006} through the not_activated rewrite still carries the literal code", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 11006, data: null, msg: "Scraper error" }, 400));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.detail).toBe("not_activated");
+    expect(err.message).toContain("upstream code 11006");
+    expect(err.businessCode).toBe(11006);
+  });
+
+  it("round 2 (F2): HTTP-200 {code:11006} through the rewrite also carries the literal code", async () => {
+    mockApiError(11006, "Scraper error");
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.detail).toBe("not_activated");
+    expect(err.message).toContain("upstream code 11006");
+    expect(err.businessCode).toBe(11006);
+  });
+
+  it("round 2 (F2): HTTP 402 {code:11004} is INSUFFICIENT_BALANCE (table), never 'activate a product'", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 11004, data: null, msg: "Insufficient balance" }, 402));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.code).toBe(NovadaErrorCode.INSUFFICIENT_BALANCE);
+    expect(err.retryable).toBe(false);
+    expect(err.businessCode).toBe(11004);
+    expect(err.message).toContain("code 11004");
+    expect(err.message).not.toMatch(/not_activated|Activate at/);
+  });
+
+  it("round 2 (F2): HTTP 402 with an unknown code keeps the status class but the rewrite keeps the code", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 77777, data: null, msg: "mystery" }, 402));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.message).toContain("upstream code 77777");
+    expect(err.businessCode).toBe(77777);
+  });
+
+  it("mirror (F2): HTTP 402 with a non-envelope body is unchanged (rewrite, no code note)", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError("Payment Required", 402));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.detail).toBe("not_activated");
+    expect(err.message).not.toContain("upstream code");
+    expect(err.businessCode).toBeUndefined();
+  });
+
+  it("round 2 (F3): an HTTP-200 envelope with an over-long msg is capped at 300 chars too", async () => {
+    mockApiError(10000, "y".repeat(5000));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.businessCode).toBe(10000);
+    expect(err.message).toContain("y".repeat(300));
+    expect(err.message).not.toContain("y".repeat(301));
+  });
+
+  it("round 2 (F4): poll-step HTTP 400 {code:11007} maps to B's scene error (PRODUCT_UNAVAILABLE, no resume)", async () => {
+    mockedAxios.post.mockResolvedValue(SUBMIT_OK);
+    mockedAxios.get.mockRejectedValue(makeHttpError({ code: 11007, data: null, msg: "Scene error" }, 400));
+    const err = (await captureThrown(() =>
+      novadaScrape(
+        { platform: "amazon.com", operation: "amazon_product_by-keywords", params: { keyword: "iphone" }, format: "markdown", limit: 20 },
+        "test-key",
+      ),
+    )) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.PRODUCT_UNAVAILABLE);
+    expect(err.retryable).toBe(false);
+    expect(err.businessCode).toBe(11007);
+    expect(err.message).toContain("Scene error");
+    expect(err.message).not.toContain('task_id="test-task-123"');
+  });
+
+  it("round 2 (F2): a backend_broken op's notice rewrap keeps businessCode", async () => {
+    mockApiError(11004, "Insufficient balance");
+    const err = (await captureThrown(() =>
+      novadaScrape(
+        { platform: "shein.com", operation: "shein_products_keyword", params: { keyword: "dress" }, format: "markdown", limit: 20 },
+        "test-key",
+      ),
+    )) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.message).toContain("currently failing on the backend");
+    expect(err.businessCode).toBe(11004);
+  });
+
+  it("round 2 (F2): every submit-table row carries its code (businessCode + detail)", async () => {
+    const { submitScrapeTask } = await import("../../src/tools/scrape.js");
+    for (const code of [50001, 50002, 50003, 500, 11006, 11007, 11008, 10000, 11004, 11000]) {
+      vi.clearAllMocks();
+      mockApiError(code, `upstream ${code}`);
+      const err = (await captureThrown(() => submitScrapeTask("test-key", "bing.com", "bing_search", { q: "a" }))) as NovadaError;
+      expect(err, `code ${code}`).toBeInstanceOf(NovadaError);
+      expect(err.businessCode, `code ${code}`).toBe(code);
+      expect(err.detail, `code ${code}`).toBe(`code ${code}`);
+    }
+  });
+
+  it("HTTP 502 with an unmapped code keeps API_DOWN and surfaces code + msg", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: "88888", msg: "odd failure" }, 502));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.code).toBe(NovadaErrorCode.API_DOWN);
+    expect(err.retryable).toBe(true);
+    expect(err.businessCode).toBe(88888);
+    expect(err.message).toContain("code 88888");
+    expect(err.message).toContain("odd failure");
+  });
+
+  it("an over-long upstream msg is capped at 300 chars in the surfaced message", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 88888, msg: "x".repeat(5000) }, 502));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err.message).toContain("code 88888");
+    expect(err.message.length).toBeLessThan(600);
+    expect(err.message).not.toContain("x".repeat(301));
+  });
+
+  it("HTTP 400 {code:11006,'Scraper error'} (live bing_news shape) no longer surfaces 'Request failed with status code 400'", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError({ code: 11006, data: null, msg: "Scraper error" }, 400));
+    const err = (await captureThrown(runBing)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).not.toBe(NovadaErrorCode.UNKNOWN);
+    expect(err.message).not.toContain("Request failed with status code 400");
+  });
+
+  it("poll-path (download endpoint) HTTP 502 with {code:10000} is unchanged — download codes mean something else there", async () => {
+    mockedAxios.post.mockResolvedValue(SUBMIT_OK);
+    mockedAxios.get.mockRejectedValue(makeHttpError({ code: 10000, msg: "result data not exist" }, 502));
+    const err = (await captureThrown(() =>
+      novadaScrape(
+        { platform: "amazon.com", operation: "amazon_product_by-keywords", params: { keyword: "iphone" }, format: "markdown", limit: 20 },
+        "test-key",
+      ),
+    )) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.API_DOWN);
+    expect(err.businessCode).toBeUndefined();
+    expect(err.message).not.toContain("serp capture");
+    expect(err.message).toContain('task_id="test-task-123"');
+  });
+
+  it("novadaScraperSubmit() library export: HTTP 502 {code:10000} → structured NovadaError with code 10000", async () => {
+    mockedAxios.post.mockRejectedValue(makeHttpError(BING_502, 502));
+    const err = (await captureThrown(runLibrary)) as NovadaError;
+    expect(err).toBeInstanceOf(NovadaError);
+    expect(err.code).toBe(NovadaErrorCode.API_DOWN);
+    expect(err.businessCode).toBe(10000);
+    expect(err.message).toContain("serp capture failed");
+  });
+
+  it("mirror: novadaScraperSubmit() library export re-throws the raw AxiosError for a non-JSON 502", async () => {
+    const axiosErr = makeHttpError("Bad Gateway", 502);
+    mockedAxios.post.mockRejectedValue(axiosErr);
+    expect(await captureThrown(runLibrary)).toBe(axiosErr);
+  });
+});
+
+// ─── 0.9.53 lane S: duckduckgo records carry the URL only at source.link ─────
+// Live 2026-11-28 13:09:24Z (duckduckgo, q=anthropic): 10/10 organic_results had
+// {position,title,snippet,source:{title,link,favicon},sitelinks}, NO top-level
+// link — novada_search already maps source.link; novada_scrape did not.
+describe("novadaScrape — SERP record link from source.link (lane S)", () => {
+  const DDG_RESULTS = [
+    {
+      position: 1,
+      title: "Claude by Anthropic | The AI for problem solvers",
+      snippet: "<b>Claude</b> is an AI assistant built by <b>Anthropic</b>.",
+      source: { title: "claude.com", link: "https://claude.com/", favicon: "https://external-content.duckduckgo.com/ip3/www.claude.com.ico" },
+      sitelinks: [{ title: "Sign in", link: "https://platform.claude.com/login", snippet: "…" }],
+    },
+    {
+      position: 2,
+      title: "Anthropic",
+      snippet: "AI research company.",
+      source: { title: "anthropic.com", link: "https://www.anthropic.com/", favicon: "https://external-content.duckduckgo.com/ip3/www.anthropic.com.ico" },
+    },
+  ];
+  function mockInline(results: unknown[]) {
+    mockedAxios.post.mockResolvedValue({
+      data: {
+        code: 0,
+        msg: "success",
+        data: { code: 200, msg: "success", data: { json: [{ spider_code: 200, rest: { organic_results: results } }], task_id: "t-ddg" } },
+      },
+      status: 200,
+      headers: {},
+      config: {} as never,
+      statusText: "OK",
+    });
+  }
+  async function runDdgJson(): Promise<Record<string, unknown>[]> {
+    const m = await import("../../src/tools/scrape_duckduckgo.js");
+    const out = await m.novadaScrapeDuckduckgo(
+      m.validateScrapeDuckduckgoParams({ operation: "web_search", params: { q: "anthropic" }, format: "json" }),
+      "test-key",
+    );
+    const match = out.match(/```json\n([\s\S]+?)\n```/);
+    expect(match).not.toBeNull();
+    return JSON.parse(match![1]);
+  }
+
+  it("novada_scrape_duckduckgo: a record with only source.link exposes a top-level link", async () => {
+    mockInline(DDG_RESULTS);
+    const records = await runDdgJson();
+    expect(records).toHaveLength(2);
+    expect(records[0].link).toBe("https://claude.com/");
+    expect(records[1].link).toBe("https://www.anthropic.com/");
+    // the original nested field is kept (projection, not a rename)
+    expect((records[0].source as Record<string, unknown>).link).toBe("https://claude.com/");
+  });
+
+  it("mirror: a record that already has a top-level link is unchanged", async () => {
+    mockInline([{ ...DDG_RESULTS[0], link: "https://example.com/real" }]);
+    const records = await runDdgJson();
+    expect(records[0].link).toBe("https://example.com/real");
+  });
+
+  it("mirror: a record with a top-level url but no link gets no invented link", async () => {
+    mockInline([{ ...DDG_RESULTS[0], url: "https://example.com/u" }]);
+    const records = await runDdgJson();
+    expect(records[0].url).toBe("https://example.com/u");
+    expect("link" in records[0]).toBe(false);
+  });
+
+  it("one mapping: novada_search's parseScraperSearchResults maps the same DDG shape to the same link", async () => {
+    const { parseScraperSearchResults } = await import("../../src/tools/search.js");
+    const parsed = parseScraperSearchResults({ organic_results: DDG_RESULTS });
+    expect(parsed.map(r => r.link)).toEqual(["https://claude.com/", "https://www.anthropic.com/"]);
+    expect(parsed.map(r => r.url)).toEqual(["https://claude.com/", "https://www.anthropic.com/"]);
+  });
+
+  it("mirror: a record whose source is a plain string (e.g. news source name) gets no link", async () => {
+    mockInline([{ position: 1, title: "News item", source: "Reuters" }]);
+    const records = await runDdgJson();
+    expect("link" in records[0]).toBe(false);
+  });
+});

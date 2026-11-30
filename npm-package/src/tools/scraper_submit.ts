@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { submitScrapeTask, OPERATION_ALIASES } from "./scrape.js";
+import { AxiosError } from "axios";
+import { submitScrapeTask, OPERATION_ALIASES, scrapeLocalHttpBodyError } from "./scrape.js";
 import { makeNovadaError, NovadaError, NovadaErrorCode } from "../_core/errors.js";
 
 // ─── Schema & Types ──────────────────────────────────────────────────────────
@@ -70,7 +71,19 @@ export async function novadaScraperSubmit(
   let outcome: Awaited<ReturnType<typeof submitScrapeTask>>;
   try {
     outcome = await submitScrapeTask(apiKey, platform, resolvedOp, opParams as Record<string, unknown>);
-  } catch (err: unknown) {
+  } catch (caught: unknown) {
+    // 2026-11-26 (code 11007): a non-2xx response carrying the scrape-local
+    // {"code":11007} body goes through the SAME lookup novadaScrape uses
+    // (scrape.ts scrapeLocalHttpBodyError) instead of re-throwing the raw
+    // AxiosError (UNKNOWN "Request failed with status code 400"). The helper
+    // returns null for every other status/body, so every other AxiosError is
+    // re-thrown exactly as before. businessCode is kept on the enriched error
+    // below so the 11007 code survives this rebuild. 0.9.53 lane S: the submit
+    // context makes any {code,msg} envelope body (e.g. 502/10000) structured too.
+    const err =
+      caught instanceof AxiosError && caught.response
+        ? scrapeLocalHttpBodyError(caught, undefined, { scraperName: platform, scraperId: resolvedOp }) ?? caught
+        : caught;
     // Enrich 11006 errors with alias context (same pattern as novada_scrape)
     if (err instanceof NovadaError && err.code === NovadaErrorCode.PRODUCT_UNAVAILABLE) {
       const aliasNote = resolvedOp !== params.operation
@@ -82,6 +95,7 @@ export async function novadaScraperSubmit(
         agent_instruction: `${err.agent_instruction} Read novada://scraper-platforms to confirm the exact operation ID for platform '${platform}'.`,
         retryable: false,
         detail: err.detail,
+        businessCode: err.businessCode,
       });
     }
     throw err;

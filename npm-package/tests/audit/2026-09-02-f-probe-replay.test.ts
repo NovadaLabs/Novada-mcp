@@ -54,9 +54,14 @@ describe("F-probe replay (2026-09-02 audit, worker B2 fixes)", () => {
   let keyless: { client: Client; close: () => Promise<void> };
 
   beforeAll(async () => {
-    keyed = await spawnClient();
-    keyless = await spawnClient({ NOVADA_API_KEY: "" });
-  }, 30_000);
+    // Start both servers in PARALLEL: setup wall time ≈ one vite-node start, not two.
+    // allSettled so a server that did start is still assigned — and closed by afterAll —
+    // if the other fails.
+    const [k, l] = await Promise.allSettled([spawnClient(), spawnClient({ NOVADA_API_KEY: "" })]);
+    if (k.status === "fulfilled") keyed = k.value;
+    if (l.status === "fulfilled") keyless = l.value;
+    for (const r of [k, l]) if (r.status === "rejected") throw r.reason;
+  }, 60_000);
 
   afterAll(async () => {
     await keyed?.close();

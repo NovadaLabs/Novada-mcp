@@ -158,6 +158,7 @@ test("per-client tool surface through the built server", { skip: !existsSync(DIS
         PATH: process.env.PATH,
         HOST: "127.0.0.1",
         PORT: String(port),
+        RATE_LIMIT_PER_MIN: "5", // only requests carrying x-real-ip are limited (the #43 OAuth case below)
         WEB_CONCURRENCY: "1",
         STUB_AUTH_WARNING_ACCEPTED: "true",
         KV_REST_API_URL: kvBase,
@@ -178,6 +179,8 @@ test("per-client tool surface through the built server", { skip: !existsSync(DIS
         protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "openai-mcp", version: "1.0.0" },
       });
       assert.match(init.instructions ?? "", /novada_search/);
+      // #43 mirror: the reviewed ChatGPT instructions get no rate-limit text appended.
+      assert.doesNotMatch(init.instructions ?? "", /Rate limit:/);
       assert.deepEqual(Object.keys(init.capabilities).sort(), ["tools"]);
     });
 
@@ -203,11 +206,34 @@ test("per-client tool surface through the built server", { skip: !existsSync(DIS
       });
     }
 
-    await t.test("Claude-registered client: unchanged 29-tool surface, scrapers still read-only, no instructions", async () => {
+    await t.test("#43 F2: the pre-auth bypass checks the OAuth token's REAL key, not the nvo_at_ handle", async () => {
+      const remaining = 60_000 - (Date.now() % 60_000);
+      if (remaining < 15_000) await new Promise((r) => setTimeout(r, remaining + 250));
+      const ip = "192.0.2.43";
+      const post = (bearer) => fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", accept: "application/json, text/event-stream", "x-real-ip": ip },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      });
+      // Saturate this IP's pre-auth counter (limit 5) with format-invalid keys —
+      // rejected before any upstream call, so nothing leaves 127.0.0.1.
+      const sat = [];
+      for (let i = 0; i < 6; i++) { const r = await post(`bad${i}`); sat.push(r.status); await r.text(); }
+      assert.deepEqual(sat, [401, 401, 401, 401, 401, 429], "pre-auth counter saturated");
+      // The Claude client's nvo_at_ token resolves to FAKE_API_KEY, whose verdict
+      // is cached valid in the KV stub → not charged pre-auth → served.
+      const r = await post(claudeToken);
+      assert.equal(r.status, 200, `OAuth caller with a verified real key must not be pre-auth limited: ${await r.clone().text()}`);
+      await r.text();
+    });
+
+    await t.test("Claude-registered client: unchanged 29-tool surface, scrapers still read-only, instructions = rate-limit notice only (#43)", async () => {
       const init = await mcp(base, claudeToken, "initialize", {
         protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude", version: "1.0.0" },
       });
-      assert.equal(init.instructions, undefined);
+      // #43: the only instructions on the default surface are the rate-limit notice.
+      assert.match(init.instructions ?? "", /^Rate limit: \d+ tool calls per minute per client IP/);
+      assert.doesNotMatch(init.instructions ?? "", /novada_/, "no tool routing text on the default surface");
       assert.ok(init.capabilities.prompts && init.capabilities.resources);
       const { tools } = await mcp(base, claudeToken, "tools/list");
       assert.equal(tools.length, 29);

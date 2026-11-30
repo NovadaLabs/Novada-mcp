@@ -2,7 +2,7 @@ import * as cheerio from "cheerio";
 import { fetchWithRetry, fetchViaProxy, fetchWithRender, extractMainContent, extractFullPageContent, extractTitleFrom, extractDescriptionFrom, extractLinksFrom, detectJsHeavyContent, detectBotChallenge, identifyAntiBot, fetchViaBrowser, isBrowserConfigured, extractStructuredDataFrom, scoreExtraction, qualityLabel, lookupDomain, extractFields, isPdfResponse, extractPdf, USER_AGENT, detectKuferAvailability, truncatePreservingTable, stripBoilerplate } from "../utils/index.js";
 import { matchHeadingSectionWithReason } from "../utils/fields.js";
 import { saveOutput } from "../utils/output.js";
-import { makeNovadaError, NovadaErrorCode, redactSecrets, summarizeAggregateError, isBlockClassFetchFailure, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
+import { makeNovadaError, NovadaErrorCode, redactSecrets, summarizeAggregateError, isBlockClassFetchFailure, toolFailure, isToolFailure, stripToolFailureMark, getToolFailureReason } from "../_core/errors.js";
 import { getCached, setCached } from "../_core/session-cache.js";
 import { getRouteHint, recordRouteSuccess } from "../_core/route-memory.js";
 import { TIMEOUTS } from "../config.js";
@@ -74,6 +74,109 @@ function buildEscalationFailedInstruction(escalationError, browserConfigured) {
         ? `use render="browser" (Browser API via NOVADA_BROWSER_WS)`
         : `set NOVADA_BROWSER_WS and use render="browser", verify the Web Unblocker is activated for this key (https://dashboard.novada.com/overview/web-unblocker/), or use format="html" to inspect the raw response`;
     return `status:failed | auto-escalation to render FAILED${err} — the page needs JS rendering and the static content above is an empty shell, not the real page. render="render" was just attempted automatically and failed; do not send it again. Instead: ${alternatives}`;
+}
+/** One row per skipped step: the status label, the "NOT retried with …" phrase and the
+ *  markdown header note. */
+const SKIPPED_STEP_TEXT = {
+    render: { status: "needs_render", rule: "never switches tiers on its own", retriedWith: "JS rendering", headerNote: "batch mode does not switch to render" },
+    browser: { status: "needs_browser", rule: "never switches tiers on its own", retriedWith: "a full browser", headerNote: "batch mode does not switch to browser" },
+    archive: {
+        status: "needs_archive_fallback",
+        rule: "never tries the archive.org fallback on its own",
+        retriedWith: "the archive.org (Wayback Machine) fallback",
+        headerNote: "batch mode does not try the archive.org fallback",
+    },
+};
+/**
+ * Every caller parameter that changes the result, in the order it is re-attached to a
+ * follow-up call. One ROW per parameter; `render` is not here (each row picks its own),
+ * and `format` is omitted at its default so a call without it reads exactly as before.
+ * Extending = a new row.
+ */
+const FOLLOW_UP_PARAMS = [
+    { key: "fields", omit: (v) => !Array.isArray(v) || v.length === 0 },
+    { key: "format", omit: (v) => v === undefined || v === "markdown" },
+    { key: "query", omit: (v) => v === undefined || v === "" },
+    { key: "country", omit: (v) => v === undefined },
+    { key: "max_chars", omit: (v) => v === undefined },
+    { key: "clean", omit: (v) => v === undefined },
+    { key: "wait_for", omit: (v) => v === undefined || v === "" },
+    { key: "wait_ms", omit: (v) => v === undefined },
+    { key: "project", omit: (v) => v === undefined || v === "" },
+];
+/** The ONE builder for a follow-up call: every row goes through it, so no caller
+ *  parameter that changes the result is ever dropped (copying the call must return the
+ *  same kind of result). */
+const followUpCall = (url, args, render) => {
+    const extra = FOLLOW_UP_PARAMS
+        .filter(({ key, omit }) => !omit(args[key]))
+        .map(({ key }) => `, ${key}=${JSON.stringify(args[key])}`)
+        .join("");
+    return `novada_extract(url="${url}"${render ? `, render="${render}"` : ""}${extra})`;
+};
+/** Single-URL auto calls do switch tiers for these reasons, so "call it alone" works. */
+const followUpAloneOrRender = (url, args) => `call ${followUpCall(url, args)} on this URL alone (single-URL calls escalate automatically), or pass render="render" explicitly`;
+const followUpWithRender = (mode) => (url, args) => `call ${followUpCall(url, args, mode)}`;
+const ESCALATION_SKIP_REASONS = {
+    js_heavy: {
+        text: "the static HTML needs JavaScript to show its content (an app shell or a 'checking your browser' interstitial)",
+        nextTier: "render",
+        followUp: followUpAloneOrRender,
+    },
+    bot_challenge: { text: "the static fetch returned a bot-challenge page", nextTier: "render", followUp: followUpAloneOrRender },
+    low_content: { text: "the static fetch returned little or no usable content", nextTier: "render", followUp: followUpAloneOrRender },
+    // I46: the recorded skip carries a `detail` naming the actual shape(s); this row text is
+    // only the shape-neutral fallback.
+    hydration_suspect: { text: "values on the page are empty until JavaScript fills them in", nextTier: "render", followUp: followUpAloneOrRender },
+    static_blocked: {
+        text: "the static fetch was blocked (an anti-bot, rate-limit or edge-error response)",
+        nextTier: "render",
+        followUp: followUpAloneOrRender,
+    },
+    // A single-URL auto call never re-fetches because fields are missing, so "call it
+    // alone" would return the same static result — the follow-up must render AND keep fields.
+    fields_unresolved: {
+        text: "none of the requested fields were found in the static HTML (the values may be JavaScript-rendered)",
+        nextTier: "render",
+        followUp: (url, args) => `call ${followUpCall(url, args, "render")} — a call without render="render" does not re-fetch for missing fields`,
+    },
+    render_bot_challenge: { text: "the JS-render fetch returned a bot-challenge page", nextTier: "browser", followUp: followUpWithRender("browser") },
+    render_failed: { text: "the JS-render fetch failed (error, timeout or block)", nextTier: "browser", followUp: followUpWithRender("browser") },
+    browser_failed: { text: "the browser fetch failed", nextTier: "render", followUp: followUpWithRender("render") },
+    // A single-URL call tries the archive.org (Wayback) rescue on a near-empty page; batch
+    // mode never does (each page is fetched once at its starting tier).
+    near_empty: {
+        text: "the page was near-empty at its starting tier",
+        nextTier: "archive",
+        followUp: (url, args) => `call ${followUpCall(url, args)} on this URL alone to allow the archive.org fallback`,
+    },
+};
+/** Batch mode: the skip reason for a start tier that FAILED (its row's nextTier is the
+ *  tier AUTO_LADDER_FROM would have tried next from it). */
+const TIER_FAILURE_SKIP_REASON = {
+    static: "static_blocked",
+    render: "render_failed",
+    browser: "browser_failed",
+};
+const newRunOutcome = () => ({ escalationSkipped: null, routeToPin: null });
+/** The one agent-facing sentence for a skipped tier switch — shared by the batch entry, JSON and markdown. */
+function buildEscalationSkippedInstruction(url, skip, args) {
+    const row = ESCALATION_SKIP_REASONS[skip.reason];
+    const step = SKIPPED_STEP_TEXT[row.nextTier];
+    return `status:${step.status} | ${skip.detail ?? row.text}. Batch mode (2+ URLs) fetches each URL once at its starting tier and ${step.rule}, so this URL was NOT retried with ${step.retriedWith}. Next: ${row.followUp(url, args)}.`;
+}
+/**
+ * The agent_instruction for a per-URL TOTAL_REQUEST_CEILING abort. Issue #42: a
+ * batch-default call fetched the URL once at its starting tier (static, or a pinned
+ * render/browser tier) and never switched, so "try render=static to skip escalation"
+ * is wrong there — the whole budget went to that one fetch. Kept neutral about which
+ * tier that was. Single-URL (and explicit-render) text is unchanged.
+ */
+function buildCeilingInstruction(url, noEscalationBatch) {
+    const ceilingS = TIMEOUTS.TOTAL_REQUEST_CEILING / 1000;
+    return noEscalationBatch
+        ? `This URL took too long (>${ceilingS}s; the ceiling is per-URL — the other URLs in this batch are unaffected). Batch mode fetched it once at its starting tier and never switched tiers, so the whole budget went to that single fetch — the host is slow or unresponsive to it. Retry it later on its own with novada_extract(url="${url}"), or use novada_scrape for platform-specific data.`
+        : `This URL took too long (>${ceilingS}s). Try render="static" to skip escalation, or novada_scrape for platform-specific data.`;
 }
 /**
  * Cross-tool hint map: base domain → the best novada_scrape operation for structured data.
@@ -243,85 +346,67 @@ export async function novadaExtract(params, apiKey) {
     // Batch mode: array of URLs (via urls param or url array)
     if (isBatch) {
         const urls = urlList;
-        const results = await Promise.all(urls.map((url, i) => extractSingle({ ...params, url }, apiKey)
-            .then(content => {
-            // Round 7 (review HIGH, class fix): extractSingle can RESOLVE
-            // (not reject) with a toolFailure()-marked string — e.g. the
-            // browser-tier-unavailable-and-render-fallback-also-failed path
-            // (extractSingleInner). Counting that as ok:true silently
-            // inflated this batch's "successful:N" count with a genuine
-            // failure. Detect and route it through the same ok:false shape
-            // the .catch() branch below uses for a thrown error.
-            if (isToolFailure(content)) {
-                const message = stripToolFailureMark(content);
-                const fix = getSuggestedFix(url, message, params.render);
-                const pmcHint = getPmcMirrorHint(url);
-                const fullFix = pmcHint ? `${fix} | ${pmcHint}` : fix;
-                return { i, url, content: `Error: ${message}\n${fullFix}`, ok: false, renderRetried: false };
-            }
-            return { i, url, content, ok: true, renderRetried: false };
-        })
-            .catch(err => {
-            const rawMessage = err instanceof Error ? err.message : String(err);
-            const message = redactSecrets(rawMessage);
-            const fix = getSuggestedFix(url, rawMessage, params.render);
+        // Issue #42: a batch-default call (render omitted/"auto") never auto-escalates.
+        const noEscalationBatch = (params.render ?? "auto") === "auto";
+        /** Error body for a failed batch entry. When the entry carries its own header-level
+         *  agent_instruction (a skipped escalation, or a ceiling abort), a regex-derived
+         *  generic suggested_fix here would only contradict it (e.g. "retry with
+         *  render=render" for a host that simply never answered) — so it is omitted. */
+        const batchErrorContent = (url, message, rawMessage, hasOwnInstruction) => {
             // FIX-B: PMC mirror hint — null (no-op) for every other host.
             const pmcHint = getPmcMirrorHint(url);
-            const fullFix = pmcHint ? `${fix} | ${pmcHint}` : fix;
-            return { i, url, content: `Error: ${message}\n${fullFix}`, ok: false, renderRetried: false };
-        })));
-        // F2: Per-URL render escalation for all-unresolved fields on static fetch.
-        // Trigger: ok=true AND extraction_quality:none AND mode:static AND fields were requested.
-        // Cost control: cap concurrent retries at 3; never retry if HTTP error or render was explicit.
-        // Guard requires render to be unset/auto (review MEDIUM-1): an explicit render:"render"
-        // already rendered, so a retry would be an identical duplicate charge.
-        if (params.fields && params.fields.length > 0 && (!params.render || params.render === "auto")) {
-            // Detect which results qualify for a render retry
-            const retryQueue = results.filter(r => r.ok &&
-                /\bextraction_quality:\s*none\b/.test(r.content) &&
-                /\bmode:\s*static\b/.test(r.content));
-            if (retryQueue.length > 0) {
-                // Cap: at most 3 retries per batch call to bound added latency (~10-15s each)
-                const RETRY_CAP = 3;
-                const toRetry = retryQueue.slice(0, RETRY_CAP);
-                const retried = await Promise.all(toRetry.map(r => extractSingle({ ...params, url: r.url, render: "render" }, apiKey)
-                    .then(content => {
-                    // Round 7 (review HIGH, class fix): same isToolFailure() check
-                    // as the main batch .then() above — extractSingle can resolve
-                    // with a toolFailure()-marked string instead of rejecting.
-                    // The ORIGINAL item was already ok:true (this is a bonus
-                    // retry for unresolved fields); a failed retry attempt must
-                    // not retroactively downgrade it — mirrors the .catch() branch
-                    // below exactly.
-                    if (isToolFailure(content)) {
-                        return { i: r.i, url: r.url, content: r.content + "\n\n*render retry attempted: failed*", ok: true, renderRetried: true };
-                    }
-                    return { i: r.i, url: r.url, content, ok: true, renderRetried: true };
-                })
-                    .catch(() => {
-                    // Retry failed — keep original + note the attempt
-                    return { i: r.i, url: r.url, content: r.content + "\n\n*render retry attempted: failed*", ok: true, renderRetried: true };
-                })));
-                // Replace original results only when retry resolved at least one field
-                for (const rr of retried) {
-                    const resolved = !/\bextraction_quality:\s*none\b/.test(rr.content);
-                    const idx = results.findIndex(r => r.i === rr.i);
-                    if (idx !== -1) {
-                        if (resolved) {
-                            results[idx] = rr;
-                        }
-                        else {
-                            // Retry didn't resolve fields — keep original + note the attempt
-                            results[idx] = {
-                                ...results[idx],
-                                content: results[idx].content + "\n\n*render retry attempted: fields still unresolved*",
-                                renderRetried: true,
-                            };
-                        }
-                    }
+            if (hasOwnInstruction)
+                return `Error: ${message}${pmcHint ? `\n${pmcHint}` : ""}`;
+            const fix = getSuggestedFix(url, rawMessage, params.render);
+            return `Error: ${message}\n${pmcHint ? `${fix} | ${pmcHint}` : fix}`;
+        };
+        const results = await Promise.all(urls.map((url, i) => {
+            // Issue #42: batch mode never auto-escalates render="auto" (explicit render
+            // modes are untouched — they never climb the ladder anyway). extractSingleInner
+            // records, at the source, any escalation the single-URL ladder would have made.
+            const runOpts = { autoEscalate: false, outcome: newRunOutcome() };
+            const skipInstruction = (skip) => skip ? buildEscalationSkippedInstruction(url, skip, params) : null;
+            return extractSingle({ ...params, url }, apiKey, runOpts)
+                .then(content => {
+                const skip = runOpts.outcome.escalationSkipped;
+                // Round 7 (review HIGH, class fix): extractSingle can RESOLVE
+                // (not reject) with a toolFailure()-marked string — e.g. the
+                // browser-tier-unavailable-and-render-fallback-also-failed path
+                // (extractSingleInner). Counting that as ok:true silently
+                // inflated this batch's "successful:N" count with a genuine
+                // failure. Detect and route it through the same ok:false shape
+                // the .catch() branch below uses for a thrown error.
+                if (isToolFailure(content)) {
+                    const message = stripToolFailureMark(content);
+                    // Structured reason tag (never the message text) identifies a ceiling abort.
+                    const instruction = skip
+                        ? skipInstruction(skip)
+                        : getToolFailureReason(content) === "ceiling_timeout"
+                            ? buildCeilingInstruction(url, noEscalationBatch)
+                            : null;
+                    return { i, url, content: batchErrorContent(url, message, message, instruction !== null), ok: false, skip, instruction };
                 }
-            }
-        }
+                // Fix 3 (round 2): route memory is pinned HERE, once every skip check in
+                // extractSingleInner has run — several (hydration/low-content/fields) run after
+                // the single-URL pin point. A skipped result is not a verified win for its mode.
+                const route = runOpts.outcome.routeToPin;
+                if (!skip && route)
+                    recordRouteSuccess(route.url, route.mode);
+                return { i, url, content, ok: true, skip, instruction: skipInstruction(skip) };
+            })
+                .catch(err => {
+                const rawMessage = err instanceof Error ? err.message : String(err);
+                const message = redactSecrets(rawMessage);
+                const skip = runOpts.outcome.escalationSkipped;
+                const instruction = skipInstruction(skip);
+                return { i, url, content: batchErrorContent(url, message, rawMessage, instruction !== null), ok: false, skip, instruction };
+            });
+        }));
+        // Issue #42: the former F2 batch-level render retry (re-fetch up to 3 URLs whose
+        // requested fields all came back unresolved on a static fetch, with render="render")
+        // was an automatic escalation in batch mode and is gone. extractSingleInner now
+        // flags those URLs as escalation_skipped (reason fields_unresolved) instead, and
+        // their entry below names the follow-up call.
         const successful = results.filter(r => r.ok).length;
         const failed = results.length - successful;
         // NOV-670: Return a COMPACT inline summary so agents don't drown in 62k+ tokens
@@ -450,7 +535,12 @@ export async function novadaExtract(params, apiKey) {
             if (countryNotAppliedForItem)
                 countryNotAppliedCount++;
             const countryPart = countryNotAppliedForItem ? ` | country_not_applied:true` : "";
-            summaryLines.push(`### [${r.i + 1}/${urls.length}] ${statusPart.toUpperCase()}: ${r.url}${countryPart}`);
+            // Issue #42: same never-truncated header placement as country_not_applied — the
+            // skip flag and its follow-up call sit ABOVE the snippet budget slice.
+            const skipPart = r.skip ? ` | escalation_skipped:true` : "";
+            summaryLines.push(`### [${r.i + 1}/${urls.length}] ${statusPart.toUpperCase()}: ${r.url}${countryPart}${skipPart}`);
+            if (r.instruction)
+                summaryLines.push(`agent_instruction: ${r.instruction}`);
             summaryLines.push(`title: ${itemTitle}`);
             summaryLines.push(`chars:${stats.returnedChars} | content_truncated:${stats.truncated}${totalPart}${availPart}`);
             // Short snippet — strip the header block, take first perItemBudget chars of content
@@ -480,6 +570,16 @@ export async function novadaExtract(params, apiKey) {
         if (countryNotAppliedCount > 0) {
             summaryLines.push(`- country="${params.country}" was accepted but NOT applied on ${countryNotAppliedCount} of ${urls.length} URL(s) above (see their header line) — do not rely on it for geo-restricted content there. Retry those URLs individually with render="render" (or render="js") and country="${params.country}" to have it actually honored; the default auto/static path drops it.`);
         }
+        // Issue #42: batch-level count of entries the single-URL path would have switched
+        // tiers on, each with its per-reason follow-up (the same row as its entry's line).
+        const skipped = results.filter(r => r.skip);
+        if (skipped.length > 0) {
+            summaryLines.push(`- ${skipped.length} of ${urls.length} URL(s) were not escalated (see escalation_skipped:true on their header line) — batch mode fetches each URL once at its starting tier and never switches tiers or tries the archive.org fallback on its own. Next, per URL:`);
+            for (const r of skipped) {
+                if (r.skip)
+                    summaryLines.push(`  - [${r.i + 1}/${urls.length}] ${ESCALATION_SKIP_REASONS[r.skip.reason].followUp(r.url, params)}`);
+            }
+        }
         summaryLines.push(`- Inline content is a compact snippet (${perItemBudget} chars/item). Full content per page is saved to disk — see path: line below.`);
         summaryLines.push(`- To get full content for a specific URL, call novada_extract with that single URL.`);
         summaryLines.push(`- Use novada_map to discover additional pages on any of these domains.`);
@@ -495,6 +595,10 @@ export async function novadaExtract(params, apiKey) {
             fullLines.push(`### [${r.i + 1}/${urls.length}] ${r.url}`);
             if (!r.ok)
                 fullLines.push(`status: FAILED`);
+            if (r.skip)
+                fullLines.push(`escalation_skipped: true`);
+            if (r.instruction)
+                fullLines.push(`agent_instruction: ${r.instruction}`);
             const stats = parseItemStats(r.content);
             const totalPart = stats.totalChars !== null ? ` | total_chars:${stats.totalChars}` : "";
             fullLines.push(`returned_chars:${stats.returnedChars} | content_truncated:${stats.truncated}${totalPart}`);
@@ -576,7 +680,7 @@ export async function novadaExtract(params, apiKey) {
  * 5. low quality → suggest render escalation
  */
 function buildContextualAgentInstruction(ctx) {
-    const { contentOk, qualityScore, contentPresent, shortButComplete, usedMode, renderMode, fieldResults, contentTruncated, maxChars, totalChars, mainContent, params, escalationAttempted, escalationFailed, escalationError, browserConfigured } = ctx;
+    const { contentOk, qualityScore, contentPresent, shortButComplete, usedMode, renderMode, fieldResults, contentTruncated, maxChars, totalChars, mainContent, params, escalationAttempted, escalationFailed, escalationError, browserConfigured, escalationSkippedInstruction } = ctx;
     // FIX-B (2026-07-30): pmc.ncbi.nlm.nih.gov hard-blocks automated extraction — surface
     // the free official mirror on every no-content/blocked outcome below. Hint-only:
     // getPmcMirrorHint returns null (no-op) for every other host. Hoisted above the rule
@@ -600,6 +704,12 @@ function buildContextualAgentInstruction(ctx) {
             ? `use render="browser" (Browser API via NOVADA_BROWSER_WS)`
             : `set NOVADA_BROWSER_WS and use render="browser", or use format="html" to inspect the raw response`;
         return withPmcHint(`status:no_content | auto-escalation to render was attempted and returned no better content — do not send render="render" again. Instead: ${alternatives}`);
+    }
+    // 0b. Issue #42: batch mode skipped the escalation this page needed — the next action
+    // is the follow-up call, ahead of every generic rule below. Never set on single-URL
+    // calls, and mutually exclusive with rule 0 (nothing was escalated).
+    if (escalationSkippedInstruction) {
+        return withPmcHint(escalationSkippedInstruction);
     }
     // 1. Fields requested with ≥ half null → JS-rendered values likely missing
     if (fieldResults && fieldResults.length > 0) {
@@ -1233,59 +1343,731 @@ const PLACEHOLDER_CELL_VALUES = new Set(["", "-", "—", "–", "n/a", "loading"
 function isEmptyOrPlaceholderCell(text) {
     return PLACEHOLDER_CELL_VALUES.has(text.trim().toLowerCase());
 }
-/**
- * True when a `<table>` has a real header row (≥2 non-empty header cells — excludes
- * decorative single-column lists, which are a different shape entirely) whose BODY is
- * either entirely absent-but-marked-loading, or whose rows have every cell beyond the
- * first (often itself a row label) empty/placeholder.
- *
- * Gated on label-WITHOUT-value, not value-absence alone (mirror: a genuinely-empty-
- * by-design table must not be flagged): a header with ZERO body rows at all is
- * ambiguous on its own (could legitimately be an empty table) and is only flagged
- * when the table's own markup also carries an explicit loading/skeleton marker — never
- * on row-count absence alone. A "No results found" message rendered as one real-text
- * cell is never in PLACEHOLDER_CELL_VALUES, so it is never mistaken for a hydration gap.
- *
- * Scope: `<table>` only (issue #46's own repros are all tables). A list (`<ul>/<ol>`)
- * variant is a materially different, higher-false-positive-risk shape — ordinary
- * navigation menus are everywhere and have no "header" concept at all — and is left
- * for a follow-up rather than risked here; flagged explicitly, not silently dropped.
- */
-export function detectHydrationSuspect($doc) {
-    let suspect = false;
-    $doc("table").each((_, table) => {
-        if (suspect)
-            return;
-        const $table = $doc(table);
-        const headerCells = $table
-            .find("thead th, tr:first-child th")
-            .toArray()
-            .map((th) => $doc(th).text().trim())
-            .filter((t) => t.length > 0);
-        if (headerCells.length < 2)
-            return; // decorative/single-column — not this signature
-        const bodyRows = $table.find("tbody tr").toArray();
-        const rowsToCheck = bodyRows.length > 0 ? bodyRows : $table.find("tr").slice(1).toArray();
-        if (rowsToCheck.length === 0) {
-            if (/loading/i.test($table.text()) || $table.find("[class*=skeleton],[class*=loading],[aria-busy=true]").length > 0) {
-                suspect = true;
+const HYDRATION_SHAPE_ORDER = [
+    "table", "definition_list", "output", "client_binding", "unrendered_template", "aria_busy",
+];
+/** Agent-facing phrase per shape (batch skip text, I46 R3b-6). */
+const HYDRATION_SHAPE_PHRASE = {
+    table: "a data table",
+    definition_list: "a label/value list (<dl>)",
+    output: "a calculator result (<output>)",
+    client_binding: "a client-side bound value (x-text / v-text / ng-bind / data-bind)",
+    unrendered_template: "an unrendered {{ }} template value",
+    aria_busy: "a region marked aria-busy (still loading)",
+};
+function describeHydrationShapes(shapes) {
+    if (shapes.length === 0)
+        return ESCALATION_SKIP_REASONS.hydration_suspect.text;
+    const list = shapes.map((sh) => HYDRATION_SHAPE_PHRASE[sh]).join(", ");
+    return `${list} on the page ${shapes.length > 1 ? "are" : "is"} empty until JavaScript fills ${shapes.length > 1 ? "them" : "it"} in (hydration_suspect: ${shapes.join(",")})`;
+}
+// Flags carried down the tree in pass 1 (self OR any ancestor).
+const F_HYD_EXCLUDED = 1; // chrome / literal-source regions: never a hydration target
+const F_UI_STATE = 2; // button/label/dialog/alert/status/aria-live: bound text is UI state
+const F_COL_EXCLUDED = 4; // chrome / menus / dialogs / trees: never a collapsed section
+const F_IN_HEADING = 8; // inside h1–h6 / role=heading (WAI accordion pattern)
+const F_IN_CLOSED_DETAILS = 16; // a strict ancestor is a closed <details> (nested: counted once)
+const F_IN_CODE = 32; // inside code/pre
+const F_IN_BODY = 64; // a strict descendant of <body>
+const F_NO_TEXT = 128; // script/style/template/noscript: text is never content
+const F_NEEDS_TEXT = 256; // self/ancestor is compared by TEXT (output/dd/td/table/bound/aria-busy):
+// only these subtrees build text summaries; elsewhere a has-text bit suffices
+const HYD_EXCLUDED_TAGS = new Set(["nav", "header", "footer", "code", "pre", "kbd", "samp", "template", "script", "style", "noscript", "textarea"]);
+const HYD_EXCLUDED_ROLES = new Set(["navigation", "banner", "contentinfo"]);
+const UI_STATE_TAGS = new Set(["button", "label", "dialog"]);
+const UI_STATE_ROLES = new Set(["alert", "status", "dialog"]);
+const COL_EXCLUDED_TAGS = new Set(["nav", "header", "footer", "aside", "dialog", "template"]);
+const COL_EXCLUDED_ROLES = new Set(["navigation", "banner", "contentinfo", "complementary", "menu", "menubar", "listbox", "tree", "treegrid", "dialog", "alertdialog"]);
+const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
+const NO_TEXT_TAGS = new Set(["script", "style", "template", "noscript"]);
+/** One lookup per element: tag / role → the flags it sets on itself and its subtree. */
+function buildFlagTable(entries) {
+    const table = new Map();
+    for (const [names, flag] of entries)
+        for (const name of names)
+            table.set(name, (table.get(name) ?? 0) | flag);
+    return table;
+}
+const TAG_FLAGS = buildFlagTable([
+    [HYD_EXCLUDED_TAGS, F_HYD_EXCLUDED], [UI_STATE_TAGS, F_UI_STATE], [COL_EXCLUDED_TAGS, F_COL_EXCLUDED],
+    [HEADING_TAGS, F_IN_HEADING], [new Set(["code", "pre"]), F_IN_CODE], [NO_TEXT_TAGS, F_NO_TEXT],
+]);
+const ROLE_FLAGS = buildFlagTable([
+    [HYD_EXCLUDED_ROLES, F_HYD_EXCLUDED], [UI_STATE_ROLES, F_UI_STATE], [COL_EXCLUDED_ROLES, F_COL_EXCLUDED],
+    [new Set(["heading"]), F_IN_HEADING],
+]);
+/** Elements that are a value / content even without text (icon, control, media). */
+const NON_TEXT_VALUE_TAGS = new Set(["input", "select", "textarea", "button", "img", "svg", "picture", "video", "iframe", "canvas", "object", "meter", "progress"]);
+/** aria-busy only means "region still loading" on a container, not an inline spinner. */
+const ARIA_BUSY_CONTAINER_TAGS = new Set(["div", "section", "main", "article", "table", "tbody", "ul", "ol", "dl"]);
+const ARIA_BUSY_CONTAINER_ROLES = new Set(["region", "table", "grid", "list", "feed"]);
+/** "loading" anywhere in a text node (table no-rows rule); scanned on a capped head. */
+const LOADING_WORD = /loading/i;
+const LOADING_SCAN_MAX = 4096;
+/** Text summaries keep at most this many (whitespace-normalised) chars per element. */
+const SUMMARY_CAP = 64;
+/** Attributes whose value tells a client framework to supply the element's text. */
+const CLIENT_TEXT_BINDING_ATTRS = ["x-text", "x-html", "v-text", "v-html", "ng-bind", "ng-bind-html"];
+/** Binding attributes longer than this are not value slots and are never regex-tested.
+ *  Defence in depth only — every operation on the expression is linear (R3b-4: real
+ *  Knockout `data-bind`s combine text: with attr/css/visible and run to 300+ chars). */
+const BINDING_EXPR_MAX = 2000;
+/** One top-level Knockout binding segment that binds text/html (`text: total`), not a
+ *  `text:` key nested inside a `css: {…}` object literal. Anchored; run per segment of a
+ *  ≤BINDING_EXPR_MAX string. Captures the bound value expression. */
+const KNOCKOUT_TEXT_SEGMENT = /^\s*(?:text|html)\s*:([\s\S]*)$/;
+/** …error/message/toast slots, matched as whole identifier segments (`errors.email`,
+ *  `flash.message`) so `stats.errorRate` or `plan?.price` stay value bindings. */
+const NON_VALUE_BINDING_SEGMENT = /^(errors?|messages?|msg|toasts?|notifications?|notices?|alerts?|flash)$/i;
+/** A whole-identifier mustache binding — `{{ tier.price }}`, `{{price|currency}}`.
+ *  Linear: every repeat is length-capped and the filter part cannot contain `|`, `{`
+ *  or `}`; it only ever runs on own-text ≤ UNRENDERED_SLOT_MAX_TEXT chars. */
+const UNRENDERED_BINDING = /\{\{\s*[A-Za-z_$][\w$.[\]'"]{0,100}\s*(?:\|[^{}|]{0,80}){0,5}\}\}/;
+const UNRENDERED_BINDING_ALL = new RegExp(UNRENDERED_BINDING.source, "g");
+/** Own-text longer than this is prose, never a value slot — and is never regex-tested. */
+const UNRENDERED_SLOT_MAX_TEXT = 300;
+/** A binding that FILLS a value slot leaves at most a short label beside it
+ *  ("Starting at {{ tier.price }} per month" = 4 words); one inside a sentence is
+ *  prose that MENTIONS a template variable ("Use {{ user.name }} to insert the
+ *  name." = 5; live false positive: resend.com/pricing FAQ, 2026-11-28). */
+const UNRENDERED_SLOT_MAX_LABEL_WORDS = 4;
+/** `style` values longer than this are not inspected for display:none. */
+const STYLE_MAX = 500;
+/** Review r1: bound the per-page aria-controls work (a hostile page can list 10k ids). */
+const COLLAPSED_MAX_CONTROL_IDS = 5000;
+/** Review r1: minimum render/static text-length ratio for gap-driven adoption. */
+const RENDER_ADOPT_MIN_LENGTH_RATIO = 0.8;
+/** A ternary (`open ? 'Hide' : 'Show'`) — UI state — by index scan, never a regex:
+ *  some `?` not followed by `.`/`?` (optional chaining / nullish) with a `:` after it. */
+export function hasTernary(expr) {
+    const lastColon = expr.lastIndexOf(":");
+    for (let i = expr.indexOf("?"); i !== -1 && i < lastColon; i = expr.indexOf("?", i + 1)) {
+        const next = expr.charAt(i + 1);
+        if (next !== "." && next !== "?")
+            return true;
+    }
+    return false;
+}
+function isNonValueBindingExpr(expr) {
+    return hasTernary(expr) || expr.split(/[^A-Za-z_$]+/).some((seg) => NON_VALUE_BINDING_SEGMENT.test(seg));
+}
+function isUnrenderedValueSlot(ownText) {
+    if (ownText.length > UNRENDERED_SLOT_MAX_TEXT || !ownText.includes("{{"))
+        return false;
+    if (!UNRENDERED_BINDING.test(ownText))
+        return false;
+    const label = ownText.replace(UNRENDERED_BINDING_ALL, " ").trim();
+    return (label ? label.split(/\s+/).length : 0) <= UNRENDERED_SLOT_MAX_LABEL_WORDS;
+}
+/** The bound expression when `attribs` carry a client-side TEXT binding, else null. */
+function textBindingExpr(attribs) {
+    for (const a of CLIENT_TEXT_BINDING_ATTRS) {
+        if (attribs[a] !== undefined)
+            return attribs[a].length <= BINDING_EXPR_MAX ? attribs[a] : null;
+    }
+    const kb = attribs["data-bind"];
+    if (kb === undefined || kb.length > BINDING_EXPR_MAX)
+        return null;
+    // Knockout: drop nested `{…}` object literals, then return the VALUE of the top-level
+    // text:/html: segment — the UI-state checks judge that value, not sibling bindings
+    // like `visible: a ? b : c` or `css: {error: …}`.
+    for (const segment of kb.replace(/\{[^{}]*\}/g, "").split(",")) {
+        const m = KNOCKOUT_TEXT_SEGMENT.exec(segment);
+        if (m)
+            return m[1].trim();
+    }
+    return null;
+}
+/** HTML/JS whitespace (the same class the pass treats as blank). */
+function isWsCode(c) {
+    return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11 || c === 160 || c === 0xfeff ||
+        (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0x1680;
+}
+/** Index of the first non-whitespace char, or -1 — a char scan, never a regex, so no
+ *  regex in the pass ever sees an uncapped page string (round 3d invariant). */
+function firstNonSpace(data) {
+    for (let i = 0; i < data.length; i++)
+        if (!isWsCode(data.charCodeAt(i)))
+            return i;
+    return -1;
+}
+/** UNIQUE whitespace-separated tokens of `s`, at most `max` distinct ones — a char
+ *  scan (an aria-controls value can be page-controlled and arbitrarily long). Duplicates
+ *  are dropped inside the scan, so 5,000 copies of `x` cannot hide a later `target`. */
+function whitespaceTokens(s, max) {
+    const seen = new Set();
+    let start = -1;
+    for (let i = 0; i <= s.length && seen.size < max; i++) {
+        const ws = i === s.length || isWsCode(s.charCodeAt(i));
+        if (ws) {
+            if (start >= 0) {
+                seen.add(s.slice(start, i));
+                start = -1;
             }
-            return;
         }
-        for (const row of rowsToCheck) {
-            const cells = $doc(row).find("td").toArray().map((td) => $doc(td).text());
+        else if (start < 0)
+            start = i;
+    }
+    return [...seen];
+}
+/** The first SUMMARY_CAP+1 chars of `data` with whitespace runs collapsed to one
+ *  space. Regexes only ever see a head of ≤ SUMMARY_CAP*4 chars (linear, bounded);
+ *  a whitespace-only string yields " ", an empty one "". */
+const NORMALIZE_HEAD = SUMMARY_CAP * 4;
+function normalizedHead(data) {
+    if (data.length === 0)
+        return "";
+    let head = data.length > NORMALIZE_HEAD ? data.slice(0, NORMALIZE_HEAD) : data;
+    if (firstNonSpace(head) < 0) {
+        if (head.length === data.length)
+            return " ";
+        const first = firstNonSpace(data); // long leading whitespace: skip it (single char scan)
+        if (first < 0)
+            return " ";
+        head = " " + data.slice(first, first + NORMALIZE_HEAD);
+    }
+    const norm = /\s\s|[\t\n\r\f\u00a0]/.test(head) ? head.replace(/\s+/g, " ") : head;
+    return norm.length > SUMMARY_CAP + 1 ? norm.slice(0, SUMMARY_CAP + 1) : norm;
+}
+const analysisCache = new WeakMap();
+const NO_SIGNAL = { shapes: [], collapsed: { included: 0, not_loaded: 0 } };
+/** Fail-open is not silent: every caught pass failure is counted and the last error
+ *  kept (redacted, one line), readable through getCompletenessDiagnostics(). */
+let completenessFailures = 0;
+let lastCompletenessError = null;
+/** Test-only fault injection (never set in production code paths). */
+let completenessFaultForTest = null;
+export function setCompletenessFaultForTest(fault) {
+    completenessFaultForTest = fault;
+}
+export function getCompletenessDiagnostics() {
+    return { failures: completenessFailures, lastError: lastCompletenessError };
+}
+/** One analysis per parsed document (the pre-escalation gate and the final
+ *  disclosure share it when the served doc is the static doc). Fails open. */
+function analyzePageCompleteness($doc) {
+    const cached = analysisCache.get($doc);
+    if (cached)
+        return cached;
+    let result;
+    try {
+        result = runCompletenessPass($doc).result;
+    }
+    catch (e) {
+        // never let a detector failure break or block an extract — but record it: a counter
+        // (tests), the per-document `failed` flag (surfaced on this call's result as
+        // completeness_check:"failed"), and ONE stderr line (stdout belongs to stdio MCP).
+        completenessFailures++;
+        lastCompletenessError = oneLineErr(e);
+        result = { ...NO_SIGNAL, failed: true };
+        console.error(`[novada-mcp] extract: completeness check failed — hydration/collapsed signals unknown for this page: ${lastCompletenessError}`);
+    }
+    analysisCache.set($doc, result);
+    return result;
+}
+/** Test hook: one UNCACHED pass, with its visit count (element visits by the two
+ *  walks + every classification touch) and the number of elements walked. Used by
+ *  the deterministic linearity gate (visits ≤ 3 × elements) and the scaling check. */
+export function analyzeCompletenessForTest($doc) {
+    return runCompletenessPass($doc);
+}
+function runCompletenessPass($doc) {
+    if (completenessFaultForTest)
+        completenessFaultForTest();
+    let visits = 0;
+    const root = $doc.root().get(0);
+    if (!root || !root.children)
+        return { result: NO_SIGNAL, visits, elements: 0 };
+    // ── pass 1: pre-order (iterative); flags + structural context carried DOWN ──
+    // Elements only (text is read by its parent in pass 2). Per-element data lives in
+    // parallel arrays indexed by pre-order position; the frame stack is parallel
+    // primitive arrays (no per-node tuple allocation).
+    const nodes = [];
+    const parentOf = [];
+    const flagsOf = [];
+    const firstChild = []; // first walked element child (pre-order index), -1 = none
+    const nextSibling = []; // next walked element sibling, -1 = none
+    const lastChild = [];
+    const byId = new Map(); // first element per id
+    const dlOfDtDd = new Map(); // dt/dd → nearest <dl>
+    const headerTh = []; // [th, its table]: th in thead or in a first-child tr
+    const tableRows = new Map();
+    const rowCells = new Map(); // tr → its td cells, in order
+    const templateParents = []; // elements with a "{{" direct text node
+    const boundCandidates = [];
+    const outputs = [];
+    const busy = [];
+    const controls = [];
+    const tabpanels = [];
+    const closedDetails = [];
+    const tables = [];
+    let showsTemplateCode = false;
+    // ctx bits: 1 = inside a thead of the nearest table, 2 = inside a tbody of it,
+    //           4 = this node is its parent's first element child, 8 = inside a first-child <tr>
+    const sNode = [], sFlags = [], sParent = [], sDl = [], sTable = [], sTr = [], sCtx = [];
+    const pushChildren = (kids, f, p, dl, table, tr, ctx) => {
+        if (!kids)
+            return;
+        let firstEl = -1;
+        for (let i = 0; i < kids.length; i++)
+            if (kids[i].type === "tag") {
+                firstEl = i;
+                break;
+            }
+        for (let i = kids.length - 1; i >= 0; i--) {
+            const k = kids[i];
+            if (k.type === "text") {
+                // direct text: only "{{" detection happens here (cheap substring test)
+                const data = k.data;
+                if (data !== undefined && data.length > 1 && data.includes("{{")) {
+                    if ((f & F_IN_CODE) !== 0)
+                        showsTemplateCode = true;
+                    if (p >= 0 && (f & (F_NO_TEXT | F_HYD_EXCLUDED)) === 0 && (f & F_IN_BODY) !== 0 &&
+                        templateParents[templateParents.length - 1] !== p)
+                        templateParents.push(p);
+                }
+                continue;
+            }
+            if (k.type !== "tag" && k.type !== "script" && k.type !== "style")
+                continue;
+            sNode.push(k);
+            sFlags.push(f);
+            sParent.push(p);
+            sDl.push(dl);
+            sTable.push(table);
+            sTr.push(tr);
+            sCtx.push((ctx & 11) | (i === firstEl ? 4 : 0));
+        }
+    };
+    pushChildren(root.children, 0, -1, -1, -1, -1, 0);
+    while (sNode.length > 0) {
+        visits++;
+        const node = sNode.pop(), inherited = sFlags.pop(), p = sParent.pop(), dl = sDl.pop(), table = sTable.pop(), tr = sTr.pop(), ctx = sCtx.pop();
+        const name = node.name ?? "";
+        const attribs = node.attribs ?? {};
+        const role = attribs.role;
+        let f = inherited | (TAG_FLAGS.get(name) ?? 0);
+        if (role !== undefined)
+            f |= ROLE_FLAGS.get(role) ?? 0;
+        if (attribs["aria-live"] !== undefined)
+            f |= F_UI_STATE;
+        if (name === "output" || name === "dd" || name === "td" || name === "table" || attribs["aria-busy"] === "true" ||
+            attribs["data-bind"] !== undefined || attribs["x-text"] !== undefined || attribs["x-html"] !== undefined ||
+            attribs["v-text"] !== undefined || attribs["v-html"] !== undefined || attribs["ng-bind"] !== undefined ||
+            attribs["ng-bind-html"] !== undefined)
+            f |= F_NEEDS_TEXT;
+        const idx = nodes.length;
+        nodes.push(node);
+        parentOf.push(p);
+        flagsOf.push(f);
+        firstChild.push(-1);
+        nextSibling.push(-1);
+        lastChild.push(-1);
+        // children of p are popped in document order, so this links them in order
+        if (p >= 0) {
+            if (lastChild[p] === -1)
+                firstChild[p] = idx;
+            else
+                nextSibling[lastChild[p]] = idx;
+            lastChild[p] = idx;
+        }
+        const id = attribs.id;
+        if (id !== undefined && !byId.has(id))
+            byId.set(id, idx);
+        let childDl = dl, childTable = table, childTr = tr, childCtx = ctx & 11;
+        switch (name) {
+            case "dl":
+                childDl = idx;
+                break;
+            case "dt":
+            case "dd":
+                if (dl >= 0)
+                    dlOfDtDd.set(idx, dl);
+                break;
+            case "table":
+                tables.push(idx);
+                tableRows.set(idx, { body: [], all: [] });
+                childTable = idx;
+                childTr = -1;
+                childCtx = 0;
+                break;
+            case "thead":
+                if (table >= 0)
+                    childCtx = (childCtx | 1) & ~10;
+                break;
+            case "tbody":
+                if (table >= 0)
+                    childCtx = (childCtx | 2) & ~9;
+                break;
+            case "tr":
+                if (table >= 0) {
+                    const rows = tableRows.get(table);
+                    rows.all.push(idx);
+                    if ((ctx & 2) !== 0)
+                        rows.body.push(idx);
+                    rowCells.set(idx, []);
+                    // `tr:first-child th` — remember whether this row is its parent's first element child
+                    childCtx = (ctx & 3) | ((ctx & 4) !== 0 ? 8 : 0);
+                }
+                childTr = idx;
+                break;
+            case "th":
+                if (table >= 0 && (ctx & 9) !== 0)
+                    headerTh.push([idx, table]);
+                break;
+            case "td":
+                if (tr >= 0)
+                    rowCells.get(tr)?.push(idx);
+                break;
+            case "output":
+                outputs.push(idx);
+                break;
+        }
+        if (attribs["aria-busy"] === "true")
+            busy.push(idx);
+        if (attribs["aria-expanded"] === "false" && attribs["aria-controls"] !== undefined)
+            controls.push(idx);
+        if (role === "tabpanel")
+            tabpanels.push(idx);
+        if (name === "details" && attribs.open === undefined && (inherited & F_IN_CLOSED_DETAILS) === 0)
+            closedDetails.push(idx);
+        if ((f & F_NEEDS_TEXT) !== 0 && (attribs["data-bind"] !== undefined || attribs["x-text"] !== undefined || attribs["x-html"] !== undefined ||
+            attribs["v-text"] !== undefined || attribs["v-html"] !== undefined || attribs["ng-bind"] !== undefined ||
+            attribs["ng-bind-html"] !== undefined))
+            boundCandidates.push(idx);
+        let childFlags = f & ~F_IN_BODY;
+        if ((f & F_IN_BODY) !== 0 || name === "body")
+            childFlags |= F_IN_BODY;
+        if (name === "details" && attribs.open === undefined)
+            childFlags |= F_IN_CLOSED_DETAILS;
+        pushChildren(node.children, childFlags, idx, childDl, childTable, childTr, childCtx);
+    }
+    // ── pass 2: reverse pre-order (children before parents) ──
+    // Each element appends its children's text IN DOCUMENT ORDER, whitespace-normalised,
+    // and stops appending at SUMMARY_CAP (the remaining children only OR their value
+    // bits in). Element children are found through the first-child / next-sibling
+    // links from pass 1 (the shared parsed document is never mutated).
+    const n = nodes.length;
+    const summary = new Array(n);
+    const valueBits = new Uint8Array(n); // 1 = non-text value, 2 = table, 4 = loading marker (descendant), 8 = has visible text, 16 = text contains "loading"
+    const detailsHasBody = new Uint8Array(n); // closed <details>: content outside its <summary>
+    for (let i = n - 1; i >= 0; i--) {
+        visits++;
+        const node = nodes[i];
+        let cursor = firstChild[i];
+        const f = flagsOf[i];
+        const textMode = (f & F_NEEDS_TEXT) !== 0;
+        const name = node.name ?? "";
+        const isClosedDetails = name === "details" && node.attribs?.open === undefined;
+        let text = "";
+        let bodyHas = false;
+        let bits = NON_TEXT_VALUE_TAGS.has(name) ? 1 : 0;
+        if (name === "table")
+            bits |= 2;
+        if ((f & F_NO_TEXT) === 0) {
+            for (const child of node.children ?? []) {
+                let piece = "";
+                let childBits = 0;
+                if (child.type === "text") {
+                    const data = child.data ?? "";
+                    if (textMode) {
+                        if (text.length <= SUMMARY_CAP || (bits & 8) === 0)
+                            piece = normalizedHead(data);
+                        if (piece !== "" && piece !== " ")
+                            childBits = 8;
+                        // the 0.9.50 table rule tests ALL table text for "loading", not just the
+                        // 64-char summary: a per-node bit, case-insensitive scan of a capped head
+                        if ((bits & 16) === 0 && data.length > 0 && LOADING_WORD.test(data.length > LOADING_SCAN_MAX ? data.slice(0, LOADING_SCAN_MAX) : data))
+                            childBits |= 16;
+                    }
+                    else if (((bits & 8) === 0 || (isClosedDetails && !bodyHas)) && data.length > 0 && firstNonSpace(data) >= 0) {
+                        childBits = 8;
+                    }
+                }
+                else {
+                    if (child.type !== "tag" && child.type !== "script" && child.type !== "style")
+                        continue; // comments etc.
+                    const ci = cursor;
+                    if (ci < 0)
+                        continue;
+                    cursor = nextSibling[ci];
+                    if (textMode)
+                        piece = summary[ci];
+                    childBits = valueBits[ci];
+                    const a = child.attribs ?? {};
+                    const cls = a.class;
+                    if (a["aria-busy"] === "true" || (cls !== undefined && (cls.includes("skeleton") || cls.includes("loading"))))
+                        childBits |= 4;
+                }
+                if (piece && text.length <= SUMMARY_CAP)
+                    text += piece;
+                bits |= childBits;
+                if (isClosedDetails && !bodyHas && (childBits & 11) !== 0 && !(child.type === "tag" && child.name === "summary"))
+                    bodyHas = true;
+            }
+        }
+        summary[i] = text.length > SUMMARY_CAP ? text.slice(0, SUMMARY_CAP + 1) : text;
+        valueBits[i] = bits;
+        if (bodyHas)
+            detailsHasBody[i] = 1;
+    }
+    /** Text of a node compared BY TEXT (F_NEEDS_TEXT subtree); "" elsewhere. */
+    const textAt = (i) => (i >= 0 ? summary[i].trim() : "");
+    /** Any visible text in the subtree — available for every node. */
+    const hasText = (i) => i >= 0 && (valueBits[i] & 8) !== 0;
+    const hasContent = (i) => hasText(i) || (valueBits[i] & 3) !== 0 ||
+        NON_TEXT_VALUE_TAGS.has(nodes[i].name ?? "");
+    // ── classify (constant work per candidate) ──
+    const hit = new Set();
+    const hydOk = (i) => (flagsOf[i] & F_HYD_EXCLUDED) === 0;
+    // table (the 0.9.50 rule, nearest-table attribution): ≥2 non-empty header cells and
+    // either a row whose cells beyond the first are all empty/placeholder, or no rows at
+    // all plus an explicit loading/skeleton marker. Never on row absence alone.
+    const headersByTable = new Map();
+    for (const [th, table] of headerTh) {
+        visits++;
+        if (hasText(th))
+            headersByTable.set(table, (headersByTable.get(table) ?? 0) + 1);
+    }
+    for (const t of tables) {
+        if (hit.has("table"))
+            break;
+        visits++;
+        if ((headersByTable.get(t) ?? 0) < 2)
+            continue;
+        const rows = tableRows.get(t);
+        const rowsToCheck = rows.body.length > 0 ? rows.body : rows.all.slice(1);
+        if (rowsToCheck.length === 0) {
+            if ((valueBits[t] & 20) !== 0)
+                hit.add("table"); // "loading" in its text, or a loading/skeleton/aria-busy marker
+            continue;
+        }
+        for (const r of rowsToCheck) {
+            const cells = rowCells.get(r) ?? [];
+            visits += 1 + cells.length;
             if (cells.length === 0)
                 continue;
-            // Skip the first cell (often itself a row label, e.g. the tier name) —
-            // require at least one OTHER cell to judge "value is missing" from.
             const dataCells = cells.slice(1);
-            if (dataCells.length > 0 && dataCells.every(isEmptyOrPlaceholderCell)) {
-                suspect = true;
-                return;
+            if (dataCells.length > 0 && dataCells.every((c) => isEmptyOrPlaceholderCell(textAt(c)))) {
+                hit.add("table");
+                break;
             }
         }
-    });
-    return suspect;
+    }
+    // definition_list: ≥2 real <dt> labels and EVERY <dd> empty/placeholder with no
+    // non-text value (icon, control, media) — a partly-blank dl is by design.
+    const dlLabels = new Map();
+    const dlValues = new Map();
+    const dlFilled = new Set();
+    for (const [i, dl] of dlOfDtDd) {
+        visits++;
+        if (nodes[i].name === "dt") {
+            if (hasText(i))
+                dlLabels.set(dl, (dlLabels.get(dl) ?? 0) + 1);
+            continue;
+        }
+        dlValues.set(dl, (dlValues.get(dl) ?? 0) + 1);
+        if (!isEmptyOrPlaceholderCell(textAt(i)) || (valueBits[i] & 1) !== 0)
+            dlFilled.add(dl);
+    }
+    for (const [dl, labels] of dlLabels) {
+        if (labels >= 2 && (dlValues.get(dl) ?? 0) >= 2 && !dlFilled.has(dl) && hydOk(dl)) {
+            hit.add("definition_list");
+            break;
+        }
+    }
+    // output: by spec "the result of a calculation" — empty = not computed yet.
+    for (const i of outputs) {
+        visits++;
+        if (hydOk(i) && isEmptyOrPlaceholderCell(textAt(i))) {
+            hit.add("output");
+            break;
+        }
+    }
+    // aria_busy: the explicit "still loading" contract, on a container only.
+    for (const i of busy) {
+        visits++;
+        const name = nodes[i].name ?? "";
+        const role = nodes[i].attribs?.role;
+        if (!hydOk(i) || !(ARIA_BUSY_CONTAINER_TAGS.has(name) || (role !== undefined && ARIA_BUSY_CONTAINER_ROLES.has(role))))
+            continue;
+        const t = textAt(i);
+        if (isEmptyOrPlaceholderCell(t) || /^loading\b[.…]*$/i.test(t)) {
+            hit.add("aria_busy");
+            break;
+        }
+    }
+    // client_binding: an empty element whose text a client framework supplies, with a
+    // LABEL beside it (the parent's capped summary, computed once per parent above),
+    // outside UI-state containers, and not a UI-state expression.
+    for (const i of boundCandidates) {
+        visits++;
+        if (!hydOk(i) || (flagsOf[i] & F_UI_STATE) !== 0)
+            continue;
+        const expr = textBindingExpr(nodes[i].attribs ?? {});
+        if (expr === null || !isEmptyOrPlaceholderCell(textAt(i)) || isNonValueBindingExpr(expr))
+            continue;
+        if (hasText(parentOf[i])) {
+            hit.add("client_binding");
+            break;
+        }
+    }
+    // unrendered_template: a literal `{{ binding }}` filling a value slot (≤4 label
+    // words) — not on a page that shows template syntax as code (templating docs).
+    if (!showsTemplateCode) {
+        for (const p of templateParents) {
+            visits++;
+            let own = "";
+            for (const child of nodes[p].children ?? []) {
+                if (child.type === "text")
+                    own += (child.data ?? "").slice(0, UNRENDERED_SLOT_MAX_TEXT + 1);
+                if (own.length > UNRENDERED_SLOT_MAX_TEXT)
+                    break;
+            }
+            if (isUnrenderedValueSlot(own)) {
+                hit.add("unrendered_template");
+                break;
+            }
+        }
+    }
+    // ── collapsed sections ──
+    const collapsed = { included: 0, not_loaded: 0 };
+    const seenNode = new Uint8Array(n);
+    const seenMissing = new Set();
+    const seen = { has: (i) => seenNode[i] === 1 };
+    const classify = (key, included) => {
+        if (typeof key === "number") {
+            if (seenNode[key] === 1)
+                return;
+            seenNode[key] = 1;
+        }
+        else {
+            if (seenMissing.has(key))
+                return;
+            seenMissing.add(key);
+        }
+        if (included)
+            collapsed.included++;
+        else
+            collapsed.not_loaded++;
+    };
+    const colExcluded = (i) => (flagsOf[i] & F_COL_EXCLUDED) !== 0;
+    let idBudget = COLLAPSED_MAX_CONTROL_IDS;
+    for (const c of controls) {
+        if (idBudget <= 0)
+            break;
+        visits++;
+        const a = nodes[c].attribs ?? {};
+        if (a["aria-haspopup"] !== undefined && a["aria-haspopup"] !== "false")
+            continue;
+        if (a.role === "combobox" || colExcluded(c))
+            continue;
+        // A missing target only means "loads on expand" for the WAI accordion pattern
+        // (toggle inside a heading, or a data-state disclosure); elsewhere it is a popover
+        // rendered on click (share/menu buttons) — not a collapsed section.
+        const accordionPattern = (flagsOf[c] & F_IN_HEADING) !== 0 || a["data-state"] !== undefined;
+        for (const id of whitespaceTokens(a["aria-controls"] ?? "", idBudget)) {
+            if (idBudget-- <= 0)
+                break;
+            const target = byId.get(id);
+            // a missing-id token touches no node (bounded by COLLAPSED_MAX_CONTROL_IDS instead)
+            if (target !== undefined)
+                visits++;
+            if (target === undefined) {
+                if (accordionPattern)
+                    classify(`missing:${id}`, false);
+                continue;
+            }
+            if (seen.has(target) || colExcluded(target))
+                continue;
+            classify(target, hasContent(target));
+        }
+    }
+    for (const t of tabpanels) {
+        visits++;
+        const a = nodes[t].attribs ?? {};
+        const hidden = a.hidden !== undefined || a["aria-hidden"] === "true" ||
+            (a.style !== undefined && a.style.length <= STYLE_MAX && /display\s*:\s*none/i.test(a.style));
+        if (!hidden || seen.has(t) || colExcluded(t))
+            continue;
+        classify(t, hasContent(t));
+    }
+    for (const d of closedDetails) {
+        visits++;
+        if (seen.has(d) || colExcluded(d))
+            continue;
+        classify(d, detailsHasBody[d] === 1);
+    }
+    return { result: { shapes: HYDRATION_SHAPE_ORDER.filter((s) => hit.has(s)), collapsed }, visits, elements: n };
+}
+/** Every hydration-gap shape present in the document (empty array = none). */
+export function detectHydrationSuspectShapes($doc) {
+    return analyzePageCompleteness($doc).shapes;
+}
+/** True when any shape fires — the gate the auto escalation and the
+ *  `hydration_suspect` disclosure have used since 0.9.50 (table-only until I46). */
+export function detectHydrationSuspect($doc) {
+    return analyzePageCompleteness($doc).shapes.length > 0;
+}
+/** True when the completeness pass failed on this document (fail-open happened). */
+function completenessCheckFailed($doc) {
+    return analyzePageCompleteness($doc).failed === true;
+}
+/** Collapsed-by-default regions in the document — disclosure only, no escalation. */
+export function detectCollapsedSections($doc) {
+    return analyzePageCompleteness($doc).collapsed;
+}
+/**
+ * I46 (#46): the agent-facing note for a response that is NOT the full page —
+ * a hydration gap, or collapsed sections whose content was never in the HTML.
+ * Null when neither applies (collapsed-but-INCLUDED content is complete; it only
+ * gets a hint). The next action never recommends the fetch tier that already ran
+ * (F14 invariant): explicit static → render; anything that already rendered →
+ * novada_browser.
+ */
+function buildCompletenessNote(shapes, collapsed, ctx) {
+    const parts = [];
+    if (shapes.length > 0) {
+        // Review r1 LOW: an explicit render/js request counts even when a later fallback
+        // (GitBook .md) reset usedMode to "static".
+        const renderAlreadyRan = ctx.usedMode !== "static" || ctx.escalationAttempted ||
+            ctx.renderMode === "render" || ctx.renderMode === "js";
+        const next = ctx.usedMode === "browser"
+            ? `even a browser render left them empty — they likely need user input (e.g. a quantity); set it with novada_browser`
+            : ctx.usedMode === "render-failed"
+                ? `the render attempt failed — do not resend render="render"; load the page with novada_browser and read the widget`
+                : ctx.escalationError
+                    ? `the automatic render attempt failed (${oneLineErr(ctx.escalationError, 160)}) — do not resend render="render"; load the page with novada_browser and read the widget`
+                    : renderAlreadyRan
+                        ? `render did not fill them — load the page with novada_browser and read the widget, or fetch the data endpoint the widget calls`
+                        : `retry with render="render" to run the page's JavaScript`;
+        parts.push(`hydration_suspect (${shapes.join(",")}): this page labels values that its own JavaScript fills in, and they are empty in this response — the numbers are missing, not zero; ${next}`);
+    }
+    if (collapsed.not_loaded > 0) {
+        parts.push(`collapsed_sections.not_loaded=${collapsed.not_loaded}: collapsed sections whose content is not in this HTML (it loads when expanded) — skipped, not absent; render does not expand them — open them with novada_browser (click the toggles) to read them`);
+    }
+    return parts.length > 0 ? parts.join(" | ") : null;
+}
+/** I46 (#46): hint lines shared by the JSON `hints` array and the markdown Agent Hints. */
+function buildCompletenessHints(collapsed, completenessNote, checkFailed = false) {
+    const hints = [];
+    if (checkFailed) {
+        hints.push(`[CHECK FAILED] completeness_check:failed — the hydration/collapsed-section check could not run on this page, so "no gap reported" here means UNKNOWN, not complete. If the numbers or sections you need are missing from the content above, retry with render="render" or load the page with novada_browser.`);
+    }
+    if (completenessNote)
+        hints.push(`[INCOMPLETE] ${completenessNote}`);
+    if (collapsed.included > 0) {
+        hints.push(`[COLLAPSED] collapsed_sections.included=${collapsed.included}: content from ${collapsed.included} collapsed/hidden section(s) IS included above. A browser's visible text (innerText) omits collapsed content, so a smaller live-page reading does not mean this extract is wrong — static HTML and the rendered page can disagree in either direction.`);
+    }
+    return hints;
+}
+/** I46 (#46): a response flagged incomplete must not read `status:success`. */
+function withCompletenessNote(note, base) {
+    if (!note)
+        return base;
+    return /^status:success\b/.test(base)
+        ? `${base.replace(/^status:success\b/, "status:partial")} | ${note}`
+        : `${base} | ${note}`;
 }
 /**
  * #41 Round 2 (owner review): when a later ladder tier remains, this is the
@@ -1302,7 +2084,7 @@ const NEXT_TIER_MIN_SLICE_MS = 15_000;
  *  the unchanged outer TOTAL_REQUEST_CEILING race is still the final backstop. */
 const CAPPED_TIER_MIN_TIMEOUT_MS = 10_000;
 /** Core extraction logic — called via extractSingle which enforces the total request ceiling. */
-async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
+async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) {
     // #41 Round 2: wall-clock origin for this request, shared by the auto-ladder's
     // budget calculation below (how much of TOTAL_REQUEST_CEILING is already spent)
     // and by its per-tier elapsed-time disclosure in the failure message.
@@ -1311,14 +2093,33 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     if (params.render === "js") {
         params = { ...params, render: "render" };
     }
+    // Issue #42: batch mode asked for no automatic escalation. Only meaningful for
+    // render="auto" (explicit modes never climb the ladder). Its results live under their
+    // own cache key so a static-only batch result can never be served to a later
+    // single-URL "auto" call (which would have escalated) — and results that skipped an
+    // escalation are not cached at all (see the setCached guards below), so a cache hit
+    // here never needs to re-report a skip.
+    const noAutoEscalationRequested = runOpts?.autoEscalate === false && (params.render ?? "auto") === "auto";
+    // Read through an object property (not a closure-assigned `let`) so TS's control-flow
+    // narrowing can't freeze it at its initial null — same reason as isRenderFailed below.
+    const escalationOutcome = runOpts?.outcome ?? newRunOutcome();
+    /** Record the FIRST (root-cause) tier switch the single-URL path would have made here. */
+    const recordEscalationSkip = (reason, detail) => {
+        if (!escalationOutcome.escalationSkipped)
+            escalationOutcome.escalationSkipped = detail ? { reason, detail } : { reason };
+    };
     // Phase 3: Session dedup cache — skip fetch if same URL+mode+format+fields was extracted recently
-    const cacheRenderMode = params.render ?? "auto";
+    const cacheRenderMode = noAutoEscalationRequested ? "auto:no-escalation" : (params.render ?? "auto");
     const cacheFormat = params.format ?? "markdown";
     const cached = getCached(params.url, cacheRenderMode, cacheFormat, params.fields);
     if (cached) {
         // Inject source: cache into the cached result so agents know it's from cache
         return cached.replace(/source: live/, "source: cache");
     }
+    // Issue #42: the URL the caller asked for — every batch follow-up call names it, so the
+    // entry, the page's Agent Action and the Agent Hints agree (the Reddit rewrite below
+    // changes params.url).
+    const callerUrl = params.url;
     // Reddit rewrite: new reddit.com blocks all scrapers; old.reddit.com works with static fetch
     const redditUrl = rewriteRedditUrl(params.url);
     if (redditUrl) {
@@ -1326,6 +2127,8 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     }
     const renderMode = params.render ?? "auto";
     const fetchedAt = new Date().toISOString();
+    // Issue #42: the effective gate (the Reddit rewrite above can force "static").
+    const batchNoEscalation = noAutoEscalationRequested && renderMode === "auto";
     // F2 (2026-11-18): initialized (was declared-but-unassigned) — each ladder
     // tier function (runStaticTier/runRenderTier/runBrowserTier) assigns `html`
     // via closure (opaque to TS control-flow analysis), so the compiler can no
@@ -1477,6 +2280,14 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
         }
         // F2 / QW-4: Detect bot-challenge pages returned by the Web Unblocker (any size).
         if (gitbookMdContent === null && typeof html === "string" && detectBotChallenge(html)) {
+            // Issue #42 (owner decision B): batch mode never steps render → browser here.
+            // Record the skipped switch (only when a browser could actually have run) and fail
+            // this URL exactly like the no-browser branch below; the batch entry carries the
+            // render="browser" follow-up. Single-URL / explicit render: unchanged.
+            if (batchNoEscalation && isBrowserConfigured()) {
+                recordEscalationSkip("render_bot_challenge");
+                throw makeNovadaError(NovadaErrorCode.URL_UNREACHABLE, "Render returned a bot challenge page", `url:${params.url} render=render returned a bot challenge page; batch mode did not switch to the browser tier`);
+            }
             if (isBrowserConfigured()) {
                 const browserHtml = await fetchViaBrowser(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => null);
                 const best = pickBetterHtml({ html, mode: "render" }, { html: browserHtml ?? "", mode: "browser" }, params.url, useFullPage);
@@ -1643,6 +2454,15 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
         if (renderMode === "auto" && !domainHint && !html.startsWith("pdf_pages:") && !gitbookMdContent && (detectJsHeavyContent(html) || detectBotChallenge(html))) {
             // Identify anti-bot provider from the static HTML before escalation
             detectedAntiBot = identifyAntiBot(html);
+            // Issue #42: batch mode keeps the static result and records why it would have
+            // escalated; the static-only continuation below (stillJsHeavy hints, quality
+            // framing) then describes the page exactly as an explicit render="static" would.
+            if (batchNoEscalation) {
+                // A named anti-bot provider is the challenge signal; a bare "enable JavaScript"
+                // noscript or app-shell root also trips detectBotChallenge, so it is not used here.
+                recordEscalationSkip(detectedAntiBot ? "bot_challenge" : "js_heavy");
+                return { terminal: false };
+            }
             // Escalate to render mode (JS-heavy OR bot challenge on static fetch)
             try {
                 const renderResponse = await fetchWithRender(params.url, apiKey, { tool: "extract", ...(params.country ? { country: params.country } : {}) });
@@ -1748,10 +2568,15 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     // caller's own render value (defaulting to "static" when it's "auto" — i.e.
     // unpinned auto mode starts the ladder at the bottom, same as always).
     const startTier = (domainHint?.method ?? routeHint ?? (renderMode === "auto" ? "static" : renderMode));
+    // Issue #42: batch mode walks ONLY its start tier (a pin/route hint still picks that
+    // start tier — routing, not escalation). Unlike an explicit render="browser", a
+    // browser start has no render fallback: batch mode never switches tiers on its own.
     const isExplicitCaller = renderMode !== "auto";
-    let ladderPath = isExplicitCaller
-        ? (startTier === "browser" ? ["browser", "render"] : [startTier])
-        : AUTO_LADDER_FROM[startTier];
+    let ladderPath = batchNoEscalation
+        ? [startTier]
+        : isExplicitCaller
+            ? (startTier === "browser" ? ["browser", "render"] : [startTier])
+            : AUTO_LADDER_FROM[startTier];
     // Transport gate (#41 Round 3, preserved): a genuinely transport-incapable
     // runtime never attempts browser at all, not even to fail honestly — but when
     // browser was going to be the START (pin or explicit), try a cheap GitBook .md
@@ -1760,7 +2585,9 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     // identified (never a GitBook site).
     let gitbookPreProbeResolved = false;
     if (!isBrowserTransportAvailable()) {
-        if (ladderPath[0] === "browser") {
+        // Issue #42: not in batch mode — each page is fetched once at its starting tier, and
+        // the block below starts a batch browser URL at render instead (single URL unchanged).
+        if (ladderPath[0] === "browser" && !batchNoEscalation) {
             const probe = detectedAntiBot
                 ? ""
                 : await fetchWithRetry(params.url, { tool: "extract", headers: { "User-Agent": USER_AGENT }, timeout: 8000 })
@@ -1775,6 +2602,13 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
             }
         }
         ladderPath = ladderPath.filter(t => t !== "browser");
+    }
+    // Issue #42: a batch browser start on a runtime with no usable browser (no transport,
+    // or no NOVADA_BROWSER_WS) STARTS at render instead — decided before any fetch, the
+    // same tier the auto path would have ended up serving from; not a switch after failure.
+    if (batchNoEscalation && !gitbookPreProbeResolved && startTier === "browser" &&
+        (ladderPath.length === 0 || !isBrowserConfigured())) {
+        ladderPath = ["render"];
     }
     if (!gitbookPreProbeResolved) {
         // #1 (2026-11-19): the shared log (see TierAttemptLog doc comment above) —
@@ -1817,6 +2651,21 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
                 }
                 tierErrors.push(`${tier}: ${summarizeAggregateError(err)?.causes.join(", ") ?? oneLineErr(err)} (${Date.now() - tierStartMs}ms)`);
                 if (!hasNextTier) {
+                    // Issue #42: batch mode walked only its start tier. If the single-URL auto path
+                    // would have switched to another tier that could actually run here (a browser
+                    // only when one is configured), record which — one reason per failed tier — and
+                    // fail this URL with that said plainly. Checked before the browser-start shape
+                    // below, since a batch browser start has no render fallback to report. A static
+                    // failure only gets here when block-class (the not-escalate class threw above).
+                    if (batchNoEscalation) {
+                        const autoPath = AUTO_LADDER_FROM[startTier].filter(t => t !== "browser" || isBrowserConfigured());
+                        const skippedTier = autoPath[autoPath.indexOf(tier) + 1];
+                        if (skippedTier) {
+                            recordEscalationSkip(TIER_FAILURE_SKIP_REASON[tier]);
+                            const cause = (tier === "static" ? summarizeAggregateError(err)?.message : undefined) ?? oneLineErr(err, 300);
+                            throw makeNovadaError(NovadaErrorCode.URL_UNREACHABLE, `${cause} — the ${skippedTier} tier was not tried (batch mode never switches tiers on its own)`, `url:${params.url} ${tier} tier failed; batch mode skipped the ${skippedTier} tier`);
+                        }
+                    }
                     // Ladder exhausted. A request whose ORIGINAL intent started at
                     // "browser" (pin or explicit) ALWAYS keeps the existing
                     // getBrowserUnavailableError() shape every F1-wave test asserts on —
@@ -1864,8 +2713,14 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     // via a plain static fetch (it needed the .md special-path). Pinning "static" here would
     // misclassify the host for subsequent pages. The GitBook .md probe runs on all branches
     // anyway, so skipping the pin loses nothing.
+    // Issue #42 (round 2 fix 3): in batch mode the pin is handed to the batch wrapper,
+    // which records it only once the call settled with no skip — several skip checks
+    // (hydration/low-content/fields) run AFTER this point. Single-URL: unchanged, here.
     if (gitbookMdContent === null) {
-        recordRouteSuccess(params.url, usedMode);
+        if (batchNoEscalation)
+            escalationOutcome.routeToPin = { url: params.url, mode: usedMode };
+        else
+            recordRouteSuccess(params.url, usedMode);
     }
     // NOV-334: request logging now happens centrally in the fetch helpers (fetchViaProxy /
     // fetchWithRender / fetchWithRetry), so every tool — not just extract — emits one
@@ -2011,8 +2866,16 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     // block today for any reason, not just a low score — kept consistent rather than
     // carving a one-off exception for this new trigger).
     const hydrationSuspectPreEscalation = $doc !== null && detectHydrationSuspect($doc);
-    if (renderMode === "auto" && usedMode === "static" && !html.startsWith("pdf_pages:") && !domainHint &&
-        (hydrationSuspectPreEscalation || (quality.score < 40 && !quality.content_present))) {
+    const qualityEscalationWarranted = renderMode === "auto" && usedMode === "static" && !html.startsWith("pdf_pages:") && !domainHint &&
+        (hydrationSuspectPreEscalation || (quality.score < 40 && !quality.content_present));
+    // Issue #42: batch mode records the re-fetch it would have made instead of making it.
+    if (qualityEscalationWarranted && batchNoEscalation) {
+        if (hydrationSuspectPreEscalation && $doc !== null)
+            recordEscalationSkip("hydration_suspect", describeHydrationShapes(detectHydrationSuspectShapes($doc)));
+        else
+            recordEscalationSkip("low_content");
+    }
+    if (qualityEscalationWarranted && !batchNoEscalation) {
         escalationAttempted = true;
         try {
             // PARAM-HONESTY: this call deliberately does NOT forward params.country (pre-existing
@@ -2040,7 +2903,17 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
                 const renderMain = extractContentSafe(renderHtml, params.url, useFullPage);
                 const renderSD = extractStructuredDataFrom($render);
                 const renderQuality = scoreExtraction(renderHtml, renderMain, "render", renderSD !== null);
-                if (renderQuality.score > quality.score) {
+                // I46 (#46): when THIS escalation was triggered by a hydration gap, the render
+                // result that fills the gap is the better page even if the whole-page score
+                // ties (filling a few values barely moves a length-driven score) — adopt it
+                // when the gap is gone and the page still has content. Score rule unchanged.
+                // Review r1 HIGH: …but never trade a richer static page for a much shorter render
+                // (consent wall / login / geo page that is gap-free only because it is a
+                // different page) — the render body must keep ≥80% of the static text.
+                const renderFilledHydrationGap = hydrationSuspectPreEscalation &&
+                    renderQuality.content_present && !detectHydrationSuspect($render) &&
+                    renderMain.length >= RENDER_ADOPT_MIN_LENGTH_RATIO * mainContent.length;
+                if (renderQuality.score > quality.score || renderFilledHydrationGap) {
                     html = renderHtml;
                     $doc = $render;
                     usedMode = "render";
@@ -2126,8 +2999,17 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
         }
     }
     // P2-1: Wayback Machine auto-fallback — when content is very poor, try archive.org
+    // Issue #42 (owner 2026-11-28): batch mode never sends a URL to archive.org — each page
+    // is fetched once at its starting tier; a near-empty one is flagged instead, with the
+    // follow-up call (single-URL behaviour unchanged).
     let waybackFallback = false;
-    if (mainContent.length < 100 && quality.score < 20 && !html.startsWith("pdf_pages:")) {
+    const waybackWarranted = mainContent.length < 100 && quality.score < 20 && !html.startsWith("pdf_pages:");
+    // Gated on the caller's no-escalation intent from BEFORE the Reddit rewrite (which
+    // forces render="static" and so turns batchNoEscalation off): the archive.org rescue is
+    // not a tier switch, and a rewritten URL in a batch must not reach it either.
+    if (waybackWarranted && noAutoEscalationRequested)
+        recordEscalationSkip("near_empty");
+    if (waybackWarranted && !noAutoEscalationRequested) {
         try {
             const archiveUrl = `https://web.archive.org/web/2024/${params.url}`;
             const wbResponse = await fetchViaProxy(archiveUrl, apiKey, { tool: "extract" });
@@ -2248,7 +3130,16 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     // all reassign `$doc` when adopted) — honest disclosure of whether the table/widget
     // that triggered escalation above actually got filled in, not just whether it looked
     // suspect on the original static fetch.
-    const hydrationSuspectFinal = $doc !== null && detectHydrationSuspect($doc);
+    const hydrationShapesFinal = $doc !== null ? detectHydrationSuspectShapes($doc) : [];
+    // I46 R3b-2: the pass failed (fail-open) on the served doc — say so on THIS result.
+    const completenessFailed = $doc !== null && completenessCheckFailed($doc);
+    const hydrationSuspectFinal = hydrationShapesFinal.length > 0;
+    // I46 (#46 classes 2+3): collapsed-by-default regions in the served doc — disclosure only.
+    const collapsedSections = $doc !== null ? detectCollapsedSections($doc) : { included: 0, not_loaded: 0 };
+    const hasCollapsedSections = collapsedSections.included + collapsedSections.not_loaded > 0;
+    const completenessNote = buildCompletenessNote(hydrationShapesFinal, collapsedSections, {
+        usedMode, renderMode, escalationAttempted, escalationError,
+    });
     // A page whose returned HTML is a bot-challenge / anti-bot interstitial is NOT
     // "complete but short" — it is an absence dressed as content. Exclude it so the
     // rescue below never green-lights "Checking your browser…" style stubs.
@@ -2325,6 +3216,13 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
             extractionQuality = matched < total / 2 ? "low" : "partial";
         }
     }
+    // Issue #42: replaces the former batch-level F2 render retry (same trigger: every
+    // requested field unresolved on a static fetch) with a recorded skip + follow-up.
+    if (batchNoEscalation && extractionQuality === "none" && usedMode === "static") {
+        recordEscalationSkip("fields_unresolved");
+    }
+    const escalationSkip = escalationOutcome.escalationSkipped;
+    const escalationSkipInstruction = escalationSkip ? buildEscalationSkippedInstruction(callerUrl, escalationSkip, params) : null;
     // F14: the honest escalation-failed instruction, shared verbatim by the JSON path and
     // (via buildContextualAgentInstruction rule 0) the markdown path. Null unless the
     // escalation fetch genuinely failed.
@@ -2395,10 +3293,16 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
             // F14: when the escalation FETCH failed, the failure is front-and-center — a
             // top-level agent_instruction (status:failed), not only the buried hints entry.
             ...(escalationFailed ? { escalation_attempted: true, escalation_failed: true, ...(escalationError ? { escalation_error: escalationError } : {}), ...(escalationInstruction ? { agent_instruction: escalationInstruction } : {}) } : {}),
+            // Issue #42: batch mode skipped an escalation this page needed (never on single-URL calls).
+            ...(escalationSkip && escalationSkipInstruction ? { escalation_skipped: true, escalation_skipped_reason: escalationSkip.reason, agent_instruction: escalationSkipInstruction } : {}),
             ...(detectedAntiBot ? { anti_bot: detectedAntiBot, escalated: usedMode, resolved: antiBotResolved } : {}),
             // B4 (wave B/C, 2026-11-18, issue #46): a table/widget whose header cells are
             // populated but whose data cells are empty/placeholder — see detectHydrationSuspect.
-            ...(hydrationSuspectFinal ? { hydration_suspect: true } : {}),
+            ...(hydrationSuspectFinal ? { hydration_suspect: true, hydration_shapes: hydrationShapesFinal } : {}),
+            ...(completenessNote ? { completeness_note: completenessNote } : {}),
+            // I46 (#46 classes 2+3): collapsed-by-default regions — see detectCollapsedSections.
+            ...(hasCollapsedSections ? { collapsed_sections: collapsedSections } : {}),
+            ...(completenessFailed ? { completeness_check: "failed" } : {}),
             ...(gitbookMdContent !== null ? { gitbook_md_fallback: true } : {}),
             ...(waybackFallback ? { wayback_fallback: true } : {}),
             // PARAM-HONESTY: country accepted but not applied — fires only when the caller
@@ -2408,7 +3312,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
                 // F14 invariant: never recommend a render retry when the render escalation just
                 // failed on this very URL — point at the failure instead. When both disclosures
                 // apply, carry both (this spread would otherwise override the escalation one).
-                agent_instruction: `${escalationInstruction ? `${escalationInstruction} | ` : ""}country="${params.country}" was accepted but NOT applied to this extraction (resolved mode: "${usedMode}") — do not rely on it for geo-restricted content.${escalationFetchFailed ? ` A render fetch just failed on this URL (see escalation_error) — resolve that before retrying with country.` : ` Retry with render="render" (or render="js") and country="${params.country}" to have it actually honored; the default auto/static path drops it.`}`,
+                agent_instruction: `${escalationInstruction ? `${escalationInstruction} | ` : ""}${escalationSkipInstruction ? `${escalationSkipInstruction} | ` : ""}country="${params.country}" was accepted but NOT applied to this extraction (resolved mode: "${usedMode}") — do not rely on it for geo-restricted content.${escalationFetchFailed ? ` A render fetch just failed on this URL (see escalation_error) — resolve that before retrying with country.` : ` Retry with render="render" (or render="js") and country="${params.country}" to have it actually honored; the default auto/static path drops it.`}`,
             } : {}),
             // NOV-668: Kufer availability data
             ...(kuferResult ? {
@@ -2472,6 +3376,8 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
         }
         if (isTruncated)
             hints.push(`Content truncated at ${maxChars} chars (full: ${totalChars}). Pass max_chars=${Math.min(maxChars * 2, 100000)} to get more.`);
+        // I46 (#46): completeness disclosures (hydration gap / collapsed sections).
+        hints.push(...buildCompletenessHints(collapsedSections, completenessNote, completenessFailed));
         try {
             hints.push(`Discover more pages: novada_map(url="${new URL(params.url).origin}")`);
         }
@@ -2492,7 +3398,9 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
         }
         catch { /* best-effort */ }
         const jsonOutput = JSON.stringify(jsonResult, null, 2);
-        setCached(params.url, cacheRenderMode, "json", jsonOutput, params.fields);
+        // Issue #42: a result that skipped an escalation is incomplete by definition — never cache it.
+        if (!escalationSkip)
+            setCached(params.url, cacheRenderMode, "json", jsonOutput, params.fields);
         return jsonOutput;
     }
     // #22: header rows are single-line `key: value`. title/description come from <title>/<h1>
@@ -2521,13 +3429,15 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
         // F14: a failed escalation fetch is FRONT-AND-CENTER — a header line, not only a
         // buried Agent Hints entry (the eval's exact complaint on quotes.toscrape.com/js/).
         ...(escalationFetchFailed ? [`escalation_failed: true — auto-escalation to render failed: ${headerLine(redactSecrets(escalationError ?? ""))}`] : []),
+        // Issue #42: front-and-center like escalation_failed; the next action is in agent_instruction.
+        ...(escalationSkip ? [`escalation_skipped: true — ${ESCALATION_SKIP_REASONS[escalationSkip.reason].text}; ${SKIPPED_STEP_TEXT[ESCALATION_SKIP_REASONS[escalationSkip.reason].nextTier].headerNote} (see agent_instruction)`] : []),
         ...(qualityDetailLine ? [qualityDetailLine] : []),
         `fetched_at: ${fetchedAt}`,
         // #22: omit extraction_quality when no fields were requested (n/a is noise).
         ...(extractionQuality !== "n/a" ? [`extraction_quality: ${extractionQuality}`] : []),
         `title: ${headerLine(title)}`,
         ...(description ? [`description: ${headerLine(description)}`] : []),
-        `chars:${contentLen}${isTruncated ? " (truncated)" : ""} | links:${allLinks.length}${autoEscalated ? ` | auto_escalated:true${autoEscalatedTo ? ` | escalated_to:${autoEscalatedTo}` : ""}` : ""}${detectedAntiBot ? ` | anti_bot:${detectedAntiBot} | resolved:${antiBotResolved}` : ""}${hydrationSuspectFinal ? ` | hydration_suspect:true` : ""}${pdfPages !== null ? ` | pdf:true | pages:${pdfPages}` : ""}${metaExtra}`,
+        `chars:${contentLen}${isTruncated ? " (truncated)" : ""} | links:${allLinks.length}${autoEscalated ? ` | auto_escalated:true${autoEscalatedTo ? ` | escalated_to:${autoEscalatedTo}` : ""}` : ""}${detectedAntiBot ? ` | anti_bot:${detectedAntiBot} | resolved:${antiBotResolved}` : ""}${hydrationSuspectFinal ? ` | hydration_suspect:true` : ""}${hasCollapsedSections ? ` | collapsed_sections:included=${collapsedSections.included},not_loaded=${collapsedSections.not_loaded}` : ""}${completenessFailed ? ` | completeness_check:failed` : ""}${pdfPages !== null ? ` | pdf:true | pages:${pdfPages}` : ""}${metaExtra}`,
         ``,
     ];
     // PARAM-HONESTY: country accepted but not applied — fires only when supplied AND
@@ -2721,6 +3631,10 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     if (!contentPresentDisplay && usedMode === "static" && renderMode === "auto" && !escalationFailed) {
         lines.push(`- No usable content on static mode — try render="render" for JS-heavy or anti-bot protected pages.`);
     }
+    // I46 (#46): completeness disclosures (hydration gap / collapsed sections).
+    for (const hint of buildCompletenessHints(collapsedSections, completenessNote, completenessFailed)) {
+        lines.push(`- ${hint}`);
+    }
     if (isTruncated) {
         lines.push(`- Content was truncated at ${maxChars} chars (full: ${totalChars}). Pass max_chars=${Math.min(maxChars * 2, 100000)} to get more, or use novada_map to find specific subpages.`);
     }
@@ -2733,7 +3647,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     }
     // NOV-672: Context-aware agent_instruction — derive the next action from this call's
     // actual context rather than emitting a generic tool menu.
-    const agentInstruction = buildContextualAgentInstruction({
+    const agentInstruction = withCompletenessNote(completenessNote, buildContextualAgentInstruction({
         contentOk,
         qualityScore: quality.score,
         contentPresent: contentPresentDisplay,
@@ -2750,7 +3664,8 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
         escalationFailed,
         escalationError,
         browserConfigured: isBrowserConfigured(),
-    });
+        escalationSkippedInstruction: escalationSkipInstruction,
+    }));
     lines.push(``);
     lines.push(`## Agent Action`);
     // PARAM-HONESTY: appended only when country was supplied AND genuinely not applied
@@ -2760,7 +3675,11 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     const countryInstruction = countryNotApplied
         ? ` country="${params.country}" was accepted but NOT applied (resolved mode: "${usedMode}") — do not rely on it for geo-restricted content.${escalationFetchFailed ? ` A render fetch just failed on this URL (see escalation_failed above) — resolve that before retrying with country.` : ` Retry with render="render" (or render="js") and country="${params.country}" to have it actually honored; the default auto/static path drops it.`}`
         : "";
-    lines.push(`agent_instruction: ${agentInstruction}${countryInstruction}`);
+    // I46 3d: agents act on this line — a failed completeness check must be visible here too.
+    const checkFailedInstruction = completenessFailed
+        ? ` | completeness_check:failed — gap detection did not run; treat missing values as unknown`
+        : "";
+    lines.push(`agent_instruction: ${agentInstruction}${checkFailedInstruction}${countryInstruction}`);
     const mdOutput = lines.join("\n");
     // Wire output save — best-effort, never breaks the tool.
     // Prepend the file path to the HEADER so agents that truncate long responses still see it.
@@ -2785,7 +3704,9 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = []) {
     }
     catch { /* best-effort */ }
     const finalOutput = savePrefix + mdOutput;
-    setCached(params.url, cacheRenderMode, cacheFormat, finalOutput, params.fields);
+    // Issue #42: a result that skipped an escalation is incomplete by definition — never cache it.
+    if (!escalationSkip)
+        setCached(params.url, cacheRenderMode, cacheFormat, finalOutput, params.fields);
     return finalOutput;
 }
 /**
@@ -2806,7 +3727,7 @@ const CEILING_ABORT_HEADROOM_MS = 1_000;
  * how many auto-escalation steps (static → render → browser) are attempted.
  * The ceiling is per-URL so batch requests each get their own independent timer.
  */
-async function extractSingle(params, apiKey) {
+async function extractSingle(params, apiKey, runOpts) {
     // Runtime SSRF guard for SDK direct callers (MCP path already has Zod validation)
     const blocked = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/i;
     if (blocked.test(params.url)) {
@@ -2825,7 +3746,7 @@ async function extractSingle(params, apiKey) {
     });
     try {
         const result = await Promise.race([
-            extractSingleInner(params, apiKey, tierAttemptLog),
+            extractSingleInner(params, apiKey, tierAttemptLog, runOpts),
             ceiling,
         ]);
         return result;
@@ -2844,6 +3765,9 @@ async function extractSingle(params, apiKey) {
             const tiersLine = tierAttemptLog.length > 0
                 ? `Tiers attempted before abort: ${tierAttemptLog.join("; ")}`
                 : `Tiers attempted before abort: none completed — the ceiling fired mid-way through the first tier.`;
+            // Issue #42: the error line itself stays byte-identical (telemetry groups on it);
+            // only the instruction differs for a no-escalation batch (see buildCeilingInstruction).
+            const noEscalationBatch = runOpts?.autoEscalate === false && (params.render ?? "auto") === "auto";
             // Round 7 (review HIGH): tagged "ceiling_timeout" so a telemetry/outcome
             // consumer (hosted-server/vercel/api/mcp.ts) reads getToolFailureReason()
             // instead of re-deriving "was this a timeout?" from the "## Extraction
@@ -2856,7 +3780,7 @@ async function extractSingle(params, apiKey) {
                 tiersLine,
                 ``,
                 `## Agent Action`,
-                `agent_instruction: This URL took too long (>${ceiling_s}s). Try render="static" to skip escalation, or novada_scrape for platform-specific data.`,
+                `agent_instruction: ${buildCeilingInstruction(params.url, noEscalationBatch)}`,
             ].join("\n"), "ceiling_timeout");
         }
         throw err;
