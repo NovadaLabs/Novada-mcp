@@ -826,9 +826,13 @@ async function main() {
   // GITHUB_LIVE_KEYS below — per-file rows, NO full_name/name/repo_name/
   // repository. The old github SUBSTANCE_TABLE row demanded one of those four,
   // so a healthy tool was reported FAIL "bare/schema-mismatched upstream
-  // envelope". Key names + the url are recorded; the other VALUES are
-  // illustrative. The row now asks the structural question "is this a real
-  // record for this platform": a link field whose URL is on the platform host.
+  // envelope". Key names are recorded; VALUES recorded on 12-01 (orchestrator,
+  // round 2): url on github.com 20/20 (file URLs, never equal to the input),
+  // user_name "gin-gonic" 20/20, user_url, error/error_code null, num_stared/
+  // num_fork null. Other values are illustrative. The row asks "is this a real
+  // record for this platform": a link on the platform host AND a non-empty
+  // user_name (USERNAME_FIELDS) — the same AND-of-two-groups pattern the SERP
+  // rows use (title AND link).
   console.log("\n[selftest] github repository_by_url record shape (2026-12-01 live) + mirror cases...");
   const GITHUB_LIVE_KEYS = ["breadcrumbs", "code", "code_language", "error", "error_code", "id", "input", "last_feature", "latest_update", "num_fork", "num_issues", "num_lines", "num_projects", "num_pull_requests", "num_stared", "size", "size_num", "size_unit", "url", "user_name", "user_url"];
   const githubLiveRecord = {
@@ -841,12 +845,12 @@ async function main() {
     input: { url: "https://github.com/gin-gonic/gin" },
     last_feature: "illustrative",
     latest_update: "illustrative",
-    num_fork: 8000,
+    num_fork: null,
     num_issues: 100,
     num_lines: 3000,
     num_projects: 0,
     num_pull_requests: 100,
-    num_stared: 80000,
+    num_stared: null,
     size: "90 KB",
     size_num: 90,
     size_unit: "KB",
@@ -891,6 +895,43 @@ async function main() {
   for (const [why, rec] of ghMirror) {
     const res = checkScraperSubstance(GH, ghText([rec]));
     expect(res.ok === false && /repository/.test(res.reason ?? ""), `MIRROR: ${why} -> FAIL naming "repository" (got ${JSON.stringify(res)})`);
+  }
+  // Round 2 (review F1): a record that only echoes a github.com URL must not pass.
+  const GH_INPUT_URL = "https://github.com/gin-gonic/gin";
+  const ghRound2 = [
+    ["url only (echo of the probe input)", { url: GH_INPUT_URL }, false],
+    ["url + error fields, no user_name", { url: GH_INPUT_URL, error: "", error_code: 300, input: { url: GH_INPUT_URL } }, false],
+    ["url + user_name null (live keys, null values)", { ...githubLiveRecord, user_name: null }, false],
+    ["url + user_name empty string", { ...githubLiveRecord, user_name: "  " }, false],
+    ["user_name only, no url", { user_name: "gin-gonic" }, false],
+    ["user_name + off-host url", { user_name: "gin-gonic", url: "https://gitlab.com/gin-gonic/gin" }, false],
+    ["url on github + user_name (live 12-01 values)", { url: "https://github.com/gin-gonic/gin/blob/master/context_test.go", user_name: "gin-gonic", user_url: "https://github.com/gin-gonic", error: null, error_code: null, num_stared: null, num_fork: null }, true],
+  ];
+  for (const [why, rec, wantOk] of ghRound2) {
+    const res = checkScraperSubstance(GH, ghText([rec]));
+    expect(
+      res.ok === wantOk && (wantOk || /repository/.test(res.reason ?? "")),
+      `ROUND2 ${wantOk ? "GREEN" : "MIRROR"}: ${why} -> ${wantOk ? "PASS" : "FAIL"} (got ${JSON.stringify(res)})`
+    );
+  }
+  // Round 2 (review F2): the live record arriving via the resume/poll path
+  // (github is the slow async platform) -> SLOW; a bare record there -> ③ FAIL.
+  {
+    const ghProbe = PROBES.find((p) => p.name === "novada_scrape_github");
+    const processing = { ok: true, httpStatus: 200, timeMs: 5, text: '## Scrape Results\nplatform: github.com | operation: repository_by_url | records: 0 | source: live\n\nstatus: processing\n⏳ Task still running (task_id=\"gh-r2\") after 45s.', error: null };
+    const runPoll = async (pollText) => {
+      const calls = [];
+      const stub = (name, args) => {
+        calls.push({ name, args });
+        return Promise.resolve(name === "novada_scrape" && args?.task_id === "gh-r2" ? { ok: true, httpStatus: 200, timeMs: 5, text: pollText, error: null } : processing);
+      };
+      const row = await runProbe(ghProbe, { callToolFn: stub, delayMs: 0, networkRetryBackoffMs: 0, processingPollMaxAttempts: 4, processingPollIntervalMs: 0, throttleWaitCapMs: 0, sleepFn: async () => {} });
+      return { row, polls: calls.filter((c) => c.args?.task_id === "gh-r2").length };
+    };
+    const good = await runPoll(ghText([githubLiveRecord]));
+    expect(good.polls >= 1 && good.row.status === "SLOW" && good.row.domain === "-", `ROUND2 GREEN (resume path): live github record via poll -> SLOW (got ${good.row.status}/${good.row.domain}, polls=${good.polls}, ${good.row.note ?? ""})`);
+    const bare = await runPoll(ghText([{ url: GH_INPUT_URL }]));
+    expect(bare.polls >= 1 && bare.row.status === "FAIL" && bare.row.domain === "③-backend", `ROUND2 MIRROR (resume path): url-only record via poll -> FAIL ③-backend (got ${bare.row.status}/${bare.row.domain}, polls=${bare.polls})`);
   }
   // Positive host-boundary cases: a subdomain of the platform host and an
   // upper-case host are still the platform (URL parsing lower-cases hosts).

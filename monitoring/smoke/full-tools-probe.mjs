@@ -444,8 +444,11 @@ const SUBSTANCE_TABLE = Object.freeze({
   // 2026-12-01: was [full_name|name|repo_name|repository] — never present in
   // the live repository_by_url shape (per-file rows keyed url/user_name/
   // num_stared/...), so every healthy run scored a false ③ FAIL. Now: a link
-  // field on github.com (see onHost()).
-  "github_repository_repo-url": { label: "repository", groups: [onHost(LINK_FIELDS, "github.com")] },
+  // field on github.com (see onHost()) AND a non-empty user_name — the same
+  // AND-of-two-groups pattern as the SERP rows (title AND link), so a record
+  // that only echoes the probe's github.com input URL still FAILs. Live
+  // 12-01 values: url on github.com 20/20, user_name "gin-gonic" 20/20.
+  "github_repository_repo-url": { label: "repository", groups: [onHost(LINK_FIELDS, "github.com"), USERNAME_FIELDS] },
   perplexity_answer_searchterm: { label: "answer", groups: [ANSWER_FIELDS] },
 });
 
