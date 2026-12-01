@@ -125,7 +125,19 @@ const GREEN_FIXTURES = {
   github: renderJsonResponse({
     platform: "github.com",
     operation: "repository_by_url",
-    records: [{ full_name: "gin-gonic/gin", stargazers_count: 89165, forks_count: 8681, language: "Go" }],
+    // 2026-12-01: replaced the earlier invented {full_name, stargazers_count,
+    // ...} record with the LIVE repository_by_url key set (orchestrator real
+    // call 2026-12-01: per-file rows, no full_name/name). Key names + url are
+    // recorded; other values illustrative.
+    records: [
+      {
+        breadcrumbs: "gin-gonic/gin/context_test.go", code: "package gin", code_language: "Go", error: null, error_code: null,
+        id: "illustrative-id-1", input: { url: "https://github.com/gin-gonic/gin" }, last_feature: "illustrative", latest_update: "illustrative",
+        num_fork: 8000, num_issues: 100, num_lines: 3000, num_projects: 0, num_pull_requests: 100, num_stared: 80000,
+        size: "90 KB", size_num: 90, size_unit: "KB", url: "https://github.com/gin-gonic/gin/blob/master/context_test.go",
+        user_name: "gin-gonic", user_url: "https://github.com/gin-gonic",
+      },
+    ],
   }),
   bing: renderJsonResponse({
     platform: "bing.com",
