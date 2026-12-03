@@ -37,7 +37,10 @@ const URL_API_KEY   = "https://dashboard.novada.com/api-key/";
 const URL_BROWSER   = "https://dashboard.novada.com/overview/browser/";
 const URL_PROXY     = "https://dashboard.novada.com/overview/proxy/";
 
-type KeyState = "ready" | "present_but_invalid" | "not_set";
+// "unverified" = a key is set but the account API could not be reached
+// (timeout / network / 5xx / rate limit). It is NOT "ready": we only say a key
+// works after the API has actually accepted it.
+type KeyState = "ready" | "present_but_invalid" | "unverified" | "not_set";
 
 /**
  * TOW2-252: account-identity suffix for the wallet balance line — key tail +
@@ -215,7 +218,7 @@ async function fetchProductReadiness(effectiveKey: string | undefined): Promise<
  * real "does the key work" probe (NOT a synthetic per-product probe), and it
  * doubles as a "you have credit" signal for a brand-new tester.
  *
- * Never throws — classifies the outcome into one of the three key-states.
+ * Never throws — classifies the outcome into one of the four key-states.
  */
 async function validateKey(effectiveKey: string | undefined): Promise<Validation> {
   if (!effectiveKey) return { state: "not_set" };
@@ -242,19 +245,16 @@ async function validateKey(effectiveKey: string | undefined): Promise<Validation
     return { state: "ready", balanceLine: "Key accepted. (Wallet balance unavailable right now.)" };
   } catch (e) {
     // Auth failures → the key is present but not valid. Everything else
-    // (network, rate-limit, transient 5xx) is NOT the key's fault → treat the
-    // key as present-and-probably-fine so we never scare a first-run user with
-    // a transient blip.
+    // (network, rate-limit, transient 5xx) says nothing about the key → report
+    // "unverified", never "ready": a fake key must not be told it works just
+    // because the account API did not answer (2026-12-03 incident).
     const isAuth =
       e instanceof NovadaError && e.code === NovadaErrorCode.INVALID_API_KEY;
     const msg = e instanceof Error ? e.message : String(e);
     if (isAuth) {
       return { state: "present_but_invalid", detail: msg.split("\n")[0]?.slice(0, 160) };
     }
-    return {
-      state: "ready",
-      balanceLine: `Key present — couldn't confirm balance (temporary API issue: ${msg.split("\n")[0]?.slice(0, 100)}). This is usually transient.`,
-    };
+    return { state: "unverified", detail: msg.split("\n")[0]?.slice(0, 160) };
   }
 }
 
@@ -321,6 +321,7 @@ export async function novadaSetup(
   const statusLabel =
     state === "ready" ? "✅ You're ready — your API key works."
     : state === "present_but_invalid" ? "⚠️ Your API key is set but was rejected."
+    : state === "unverified" ? "⏳ Your API key is set, but it could not be verified right now (the account API did not respond)."
     : "👋 No API key yet — let's get you started (free credits available).";
   L.push(`**Status:** ${statusLabel}`);
   if (state === "ready" && validation.balanceLine) L.push(`> ${validation.balanceLine}`);
@@ -375,6 +376,14 @@ export async function novadaSetup(
     L.push("");
     L.push(`If you don't have an account yet, register at ${URL_SIGNUP} — API key + $10 free credits included.`);
     L.push("");
+  } else if (state === "unverified") {
+    L.push("## Key not verified yet");
+    L.push("");
+    L.push("The account API did not answer, so we can't say yet whether your key works.");
+    L.push("Call **novada_setup** again in a minute. If it keeps failing, check that this machine can reach api-m.novada.com,");
+    L.push(`and confirm your key at ${URL_API_KEY}.`);
+    if (validation.detail) L.push(`> Detail: ${validation.detail}`);
+    L.push("");
   } else {
     // ready
     L.push("You're all set. Here's what you can do:");
@@ -417,7 +426,9 @@ export async function novadaSetup(
       ? "Key is valid. You may call any tool. Suggest the user try novada_search or novada_extract; call novada_account for balance/quotas."
       : state === "present_but_invalid"
         ? `Do NOT retry other tools yet — the key is invalid. Tell the user to get a valid key at ${URL_API_KEY} and update NOVADA_API_KEY in their MCP client config, then restart. This is a setup step, not a tool failure.`
-        : `No key yet. Tell the user to register at ${URL_SIGNUP} (API key + $10 free credits included), copy their API key from ${URL_API_KEY}, add it as NOVADA_API_KEY in their MCP client config, and restart. Do not treat this as an error — it is the normal first-run state.`;
+        : state === "unverified"
+          ? `The key could NOT be verified — the account API did not respond. Do NOT tell the user the key works. Retry novada_setup once after ~30s; if it still cannot verify, tell the user the account service is unreachable from this machine and to confirm their key at ${URL_API_KEY}.`
+          : `No key yet. Tell the user to register at ${URL_SIGNUP} (API key + $10 free credits included), copy their API key from ${URL_API_KEY}, add it as NOVADA_API_KEY in their MCP client config, and restart. Do not treat this as an error — it is the normal first-run state.`;
 
   L.push("## Agent");
   L.push(`key_state: ${state}`);
