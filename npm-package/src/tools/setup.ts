@@ -58,7 +58,13 @@ function identitySuffix(effectiveKey: string | undefined): string {
 interface Validation {
   state: KeyState;
   balanceLine?: string;   // human line describing wallet balance (ready state)
-  detail?: string;        // extra detail for invalid state (sanitized error snippet)
+  detail?: string;        // extra detail for invalid/unverified state (sanitized error snippet)
+  /**
+   * unverified only: true when the account API never answered (transport
+   * failure / timeout), false when it answered with an error (5xx, 429, …).
+   * Drives the wording — "did not respond" is only said when it is true.
+   */
+  noResponse?: boolean;
   /** Wallet ledger balance, when known — for the machine-readable `## Agent` block. */
   walletBalance?: number;
   /** Capture ledger balance, when known — see fetchCaptureLine's doc comment. */
@@ -254,7 +260,13 @@ async function validateKey(effectiveKey: string | undefined): Promise<Validation
     if (isAuth) {
       return { state: "present_but_invalid", detail: msg.split("\n")[0]?.slice(0, 160) };
     }
-    return { state: "unverified", detail: msg.split("\n")[0]?.slice(0, 160) };
+    // devApiPost maps transport failures (no HTTP response, incl. our timeout)
+    // to API_DOWN "Developer-api request failed: …"; every other error means
+    // the API did answer, just not with a usable result.
+    const noResponse =
+      !(e instanceof NovadaError) ||
+      (e.code === NovadaErrorCode.API_DOWN && msg.startsWith("Developer-api request failed"));
+    return { state: "unverified", detail: msg.split("\n")[0]?.slice(0, 160), noResponse };
   }
 }
 
@@ -321,7 +333,10 @@ export async function novadaSetup(
   const statusLabel =
     state === "ready" ? "✅ You're ready — your API key works."
     : state === "present_but_invalid" ? "⚠️ Your API key is set but was rejected."
-    : state === "unverified" ? "⏳ Your API key is set, but it could not be verified right now (the account API did not respond)."
+    : state === "unverified"
+      ? (validation.noResponse
+        ? "⏳ Your API key is set, but it could not be verified right now (the account API did not respond)."
+        : "⏳ Your API key is set, but it could not be verified right now (the account API returned an error).")
     : "👋 No API key yet — let's get you started (free credits available).";
   L.push(`**Status:** ${statusLabel}`);
   if (state === "ready" && validation.balanceLine) L.push(`> ${validation.balanceLine}`);
@@ -379,9 +394,14 @@ export async function novadaSetup(
   } else if (state === "unverified") {
     L.push("## Key not verified yet");
     L.push("");
-    L.push("The account API did not answer, so we can't say yet whether your key works.");
-    L.push("Call **novada_setup** again in a minute. If it keeps failing, check that this machine can reach api-m.novada.com,");
-    L.push(`and confirm your key at ${URL_API_KEY}.`);
+    if (validation.noResponse) {
+      L.push("The account API did not answer, so we can't say yet whether your key works.");
+      L.push("Call **novada_setup** again in a minute. If it keeps failing, check that this machine can reach api-m.novada.com");
+      L.push(`(and any HTTPS proxy you have configured), and confirm your key at ${URL_API_KEY}.`);
+    } else {
+      L.push("The account API returned an error instead of confirming your key, so we can't say yet whether it works.");
+      L.push(`Call **novada_setup** again in a minute. If it keeps failing, confirm your key at ${URL_API_KEY}.`);
+    }
     if (validation.detail) L.push(`> Detail: ${validation.detail}`);
     L.push("");
   } else {
@@ -427,7 +447,9 @@ export async function novadaSetup(
       : state === "present_but_invalid"
         ? `Do NOT retry other tools yet — the key is invalid. Tell the user to get a valid key at ${URL_API_KEY} and update NOVADA_API_KEY in their MCP client config, then restart. This is a setup step, not a tool failure.`
         : state === "unverified"
-          ? `The key could NOT be verified — the account API did not respond. Do NOT tell the user the key works. Retry novada_setup once after ~30s; if it still cannot verify, tell the user the account service is unreachable from this machine and to confirm their key at ${URL_API_KEY}.`
+          ? (validation.noResponse
+            ? `The key could NOT be verified — the account API did not respond. Do NOT tell the user the key works. Retry novada_setup once after ~30s; if it still cannot verify, tell the user the account service is unreachable from this machine (check network / HTTPS proxy) and to confirm their key at ${URL_API_KEY}.`
+            : `The key could NOT be verified — the account API returned an error. Do NOT tell the user the key works. Retry novada_setup once after ~30s; if it still cannot verify, tell the user to confirm their key at ${URL_API_KEY}.`)
           : `No key yet. Tell the user to register at ${URL_SIGNUP} (API key + $10 free credits included), copy their API key from ${URL_API_KEY}, add it as NOVADA_API_KEY in their MCP client config, and restart. Do not treat this as an error — it is the normal first-run state.`;
 
   L.push("## Agent");

@@ -27,16 +27,17 @@ beforeEach(() => {
   process.env.NOVADA_API_KEY = "fake0000000000000000000000000000";
 });
 
-const CASES: Array<[string, unknown]> = [
-  ["timeout", makeNovadaError(NovadaErrorCode.API_DOWN, "Developer-api request failed: timeout of 30000ms exceeded")],
-  ["socket hang up", makeNovadaError(NovadaErrorCode.API_DOWN, "Developer-api request failed: socket hang up")],
-  ["HTTP 503", makeNovadaError(NovadaErrorCode.API_DOWN, "Developer-api returned HTTP 503. Treat as transient - retry after 30s.")],
-  ["rate limited", makeNovadaError(NovadaErrorCode.RATE_LIMITED, "Developer-api rate limit hit. Back off 30s before retrying.")],
-  ["plain Error", new Error("ECONNRESET")],
+const CASES: Array<[string, unknown, boolean]> = [
+  // [label, error, noResponse] — noResponse = the API never answered (transport)
+  ["timeout", makeNovadaError(NovadaErrorCode.API_DOWN, "Developer-api request failed: timed out after 30000ms"), true],
+  ["socket hang up", makeNovadaError(NovadaErrorCode.API_DOWN, "Developer-api request failed: socket hang up"), true],
+  ["plain Error", new Error("ECONNRESET"), true],
+  ["HTTP 503", makeNovadaError(NovadaErrorCode.API_DOWN, "Developer-api returned HTTP 503. Treat as transient - retry after 30s."), false],
+  ["rate limited", makeNovadaError(NovadaErrorCode.RATE_LIMITED, "Developer-api rate limit hit. Back off 30s before retrying."), false],
 ];
 
 describe("novada_setup key state when the account API is unreachable", () => {
-  for (const [label, err] of CASES) {
+  for (const [label, err, noResponse] of CASES) {
     it(`${label} -> unverified, never ready`, async () => {
       wallet.mockRejectedValue(err);
       const out = await novadaSetup({} as never);
@@ -45,6 +46,16 @@ describe("novada_setup key state when the account API is unreachable", () => {
       expect(out).not.toContain("your API key works");
       expect(out).not.toMatch(/Key is valid/);
       expect(plans).not.toHaveBeenCalled(); // no second slow call on an unverified key
+      // Wording must match what actually happened: "did not respond" only when
+      // the API never answered; an answered error says so instead.
+      if (noResponse) {
+        expect(out).toContain("did not respond");
+        expect(out).not.toContain("returned an error");
+      } else {
+        expect(out).toContain("returned an error");
+        expect(out).not.toContain("did not respond");
+        expect(out).not.toContain("unreachable");
+      }
     });
   }
 

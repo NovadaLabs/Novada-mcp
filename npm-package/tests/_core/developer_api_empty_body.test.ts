@@ -20,7 +20,14 @@ let server: http.Server;
 let base = "";
 const seen: Array<{ contentType?: string; contentLength?: string; body: string }> = [];
 
+// Proxy env isolation: the runner's own proxy settings must not route the
+// local-server requests elsewhere, and NO_PROXY must not let the dead-proxy
+// case bypass the blackhole and reach the real API.
+const PROXY_VARS = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"] as const;
+const savedProxyEnv: Record<string, string | undefined> = {};
+
 beforeAll(async () => {
+  for (const k of PROXY_VARS) { savedProxyEnv[k] = process.env[k]; delete process.env[k]; }
   server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => { body += c; });
@@ -33,7 +40,12 @@ beforeAll(async () => {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
-afterAll(() => new Promise<void>((r) => server.close(() => r())));
+afterAll(async () => {
+  await new Promise<void>((r) => server.close(() => r()));
+  for (const k of PROXY_VARS) {
+    if (savedProxyEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedProxyEnv[k];
+  }
+});
 
 describe("devApiPost multipart body is always fully sent", () => {
   it("empty body: completes fast with a complete multipart body", async () => {
@@ -54,18 +66,17 @@ describe("devApiPost multipart body is always fully sent", () => {
     const blackhole = createServer((s) => { held.push(s); });
     await new Promise<void>((r) => blackhole.listen(0, "127.0.0.1", () => r()));
     const port = (blackhole.address() as AddressInfo).port;
-    const saved = { a: process.env.HTTPS_PROXY, b: process.env.https_proxy };
     process.env.HTTPS_PROXY = `http://127.0.0.1:${port}`;
     process.env.https_proxy = `http://127.0.0.1:${port}`;
     const t0 = Date.now();
     try {
       await expect(
         devApiPost("https://api-m.novada.com/v1/wallet/balance", {}, { apiKey: "k", timeoutMs: 1_000 }),
-      ).rejects.toThrow(/Developer-api request failed/);
+      ).rejects.toThrow(/Developer-api request failed: timed out after 1000ms/);
       expect(Date.now() - t0).toBeLessThan(5_000);
     } finally {
-      if (saved.a === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = saved.a;
-      if (saved.b === undefined) delete process.env.https_proxy; else process.env.https_proxy = saved.b;
+      delete process.env.HTTPS_PROXY;
+      delete process.env.https_proxy;
       for (const s of held) s.destroy();
       await new Promise<void>((r) => blackhole.close(() => r()));
     }

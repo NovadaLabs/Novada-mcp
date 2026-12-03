@@ -379,7 +379,11 @@ export async function devApiPost<T = unknown>(
       envelope = resp.data as DeveloperApiEnvelope<T>;
     } catch (err) {
       if (err instanceof AxiosError) {
-        const msg = sanitizeServerMsg(err.message || "Network error reaching developer-api");
+        // Our own AbortSignal deadline surfaces as CanceledError("canceled");
+        // name it for what it is so users and agents see "timed out".
+        const msg = err.code === "ERR_CANCELED"
+          ? `timed out after ${timeout}ms`
+          : sanitizeServerMsg(err.message || "Network error reaching developer-api");
         throw makeNovadaError(
           NovadaErrorCode.API_DOWN,
           `Developer-api request failed: ${msg}`,
