@@ -252,9 +252,18 @@ export async function devApiPost(path, body, opts = {}) {
         // Rebuild the multipart form fresh on every attempt — a form-data instance
         // is a one-shot stream and cannot be re-piped into a second axios request.
         const form = toMultipart(body);
+        // Send the finished multipart bytes, never the form-data stream itself.
+        // 2026-12-03: with axios >= 1.21 an EMPTY form-data stream plus
+        // maxBodyLength never finishes piping — the API waits for the body and the
+        // request hangs until the timeout (30 s per call; novada_setup took 60 s and
+        // then misread the timeout as "key works"). npm installs resolve axios
+        // ^1.15.0 to the newest release, so every fresh install was affected.
+        // A Buffer also gets an exact Content-Length. Safe: toMultipart only
+        // appends strings, and getBuffer() handles any string/Buffer field.
+        const payload = form.getBuffer();
         let envelope;
         try {
-            const resp = await axios.post(url, form, {
+            const resp = await axios.post(url, payload, {
                 headers: {
                     // form.getHeaders() yields `Content-Type: multipart/form-data; boundary=...`
                     // — we must NOT hard-code Content-Type or the boundary will be missing.
@@ -262,6 +271,10 @@ export async function devApiPost(path, body, opts = {}) {
                     Authorization: `Bearer ${apiKey}`,
                 },
                 timeout,
+                // Hard deadline. axios' own `timeout` never fires when the request goes
+                // through an HTTP(S)_PROXY that accepts the connection but never answers
+                // (repro 2026-12-03: >60 s with timeout=5 s); the abort signal does.
+                signal: AbortSignal.timeout(timeout),
                 // Don't auto-throw on 4xx — we want to inspect the envelope ourselves.
                 validateStatus: () => true,
                 // multipart bodies can be larger; lift the default 10 MB cap modestly.
@@ -295,7 +308,11 @@ export async function devApiPost(path, body, opts = {}) {
         }
         catch (err) {
             if (err instanceof AxiosError) {
-                const msg = sanitizeServerMsg(err.message || "Network error reaching developer-api");
+                // Our own AbortSignal deadline surfaces as CanceledError("canceled");
+                // name it for what it is so users and agents see "timed out".
+                const msg = err.code === "ERR_CANCELED"
+                    ? `timed out after ${timeout}ms`
+                    : sanitizeServerMsg(err.message || "Network error reaching developer-api");
                 throw makeNovadaError(NovadaErrorCode.API_DOWN, `Developer-api request failed: ${msg}`);
             }
             throw err;
