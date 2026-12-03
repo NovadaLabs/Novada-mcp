@@ -1,6 +1,6 @@
 {
   "name": "novada-mcp",
-  "version": "0.9.53",
+  "version": "0.9.54",
   "description": "One MCP server for all web data. Scrape, search, crawl, and AI research in one install.",
   "mcpName": "io.github.NovadaLabs/novada-mcp",
   "type": "module",
@@ -87,7 +87,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
-    "axios": "^1.15.0",
+    "axios": "^1.22.0",
     "cheerio": "^1.2.0",
     "exceljs": "^4.4.0",
     "form-data": "^4.0.6",

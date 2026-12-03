@@ -8,6 +8,17 @@ All notable changes are recorded here in reverse chronological order.
 
 ---
 
+## [0.9.54] — 2026-12-03
+
+Fresh npm installs no longer hang for 30–60 s on account calls, and `novada_setup` never reports an unverified key as working.
+
+### Fixed
+- **Account calls hung for 30 s on fresh npm installs.** npm resolves `axios ^1.15.0` to the newest release; from axios 1.21 an empty multipart body combined with `maxBodyLength` was never fully sent, so every body-less developer-api call (wallet balance, plan balances) waited for the 30 s timeout. `novada_setup` made two such calls (about 60 s). The body is now sent as a finished buffer with an exact `Content-Length`, and the axios range/lockfile is raised to 1.22 so tests run what customers install.
+- **`novada_setup` reported a fake key as working.** Any non-auth failure (timeout, network, 5xx, rate limit) used to fall back to "✅ You're ready — your API key works". It now reports the new `key_state: unverified` — "did not respond" only when the account API never answered, "returned an error" when it did — and skips the product-readiness calls. A definite auth failure still reports `present_but_invalid`, a successful read still `ready`.
+- **Developer-api calls through an unresponsive HTTPS proxy hung indefinitely.** axios' own timeout does not fire while a proxy accepts the connection but never answers; requests now carry a hard `AbortSignal` deadline and report "timed out after N ms".
+
+---
+
 ## [0.9.53] — 2026-11-30
 
 Batch extracts fetch each page exactly once, incomplete pages are disclosed beyond empty tables, the hosted rate limit counts tool calls only, and scraper errors carry the upstream code.
