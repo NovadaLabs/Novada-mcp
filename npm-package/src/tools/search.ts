@@ -607,7 +607,7 @@ type FlaggedSearchResult = NovadaSearchResult & {
 };
 
 /** Header/JSON accounting labels for upstream rows removed before rendering. */
-type DropReason = "duplicate" | "excluded_social" | "beyond_num";
+type DropReason = "duplicate" | "excluded_social" | "more_available";
 
 // ---------------------------------------------------------------------------
 
@@ -1085,7 +1085,7 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
   // duckduckgo, which can over-return — respect num. When fewer than requested are
   // genuinely available we surface a scarcity hint (requested:N returned:M) below.
   const reranked = rerankResults(results, params.query, effectiveIntent).slice(0, requestedNum);
-  countDrop("beyond_num", results.length, reranked.length);
+  countDrop("more_available", results.length, reranked.length);
   const scarcity = reranked.length < requestedNum
     ? `requested:${requestedNum} returned:${reranked.length}`
     : "";
@@ -1108,8 +1108,24 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
   // like a silent, near-empty success — surface it as an explicit warning in
   // both json and markdown below.
   const allUrlsUnavailable = reranked.length > 0 && reranked.every(
-    (r) => (r as NovadaSearchResult & { url_unavailable?: boolean }).url_unavailable === true
+    (r) => (r as FlaggedSearchResult).url_unavailable === true
   );
+  // G3 round 2: word the warning by REASON — a row upstream sent with no link
+  // is not a Google redirect failure — and only suggest engines not already
+  // tried (same rule as the empty branch's engine hint).
+  let urlUnavailableWarning = "";
+  if (allUrlsUnavailable) {
+    const noLinkRows = reranked.filter((r) => (r as FlaggedSearchResult).url_unavailable_reason === "no_link").length;
+    const gotoRows = reranked.length - noLinkRows;
+    const otherEngines = [...SCRAPER_SEARCH_ENGINES].filter(e => !enginesTried.includes(e));
+    const tryOther = otherEngines.length ? `, or try ${otherEngines.map(e => `engine="${e}"`).join(" / ")}` : "";
+    urlUnavailableWarning = noLinkRows === 0
+      ? `all ${reranked.length} result(s) could not be resolved to a real URL — Google's redirect-resolution ` +
+        `step failed for every result in this batch (titles and snippets are still included). ` +
+        `This is usually transient upstream rate-limiting — retry${tryOther}.`
+      : `none of the ${reranked.length} result(s) has a usable URL — ${gotoRows} unresolved Google redirect(s), ` +
+        `${noLinkRows} row(s) upstream sent with no link (titles and snippets are still included). Retry${tryOther}.`;
+  }
 
   // P1-7: Auto-extract content from top N results when extract_options is provided
   // P2-1: enrich_top shorthand — equivalent to extract_options: { top_n: 1 }
@@ -1329,10 +1345,7 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
     // working url. Titles/snippets are still present; this is NOT the same as
     // a genuinely empty SERP, so it must not look like one.
     if (allUrlsUnavailable) {
-      jsonResult.url_resolution_warning =
-        `All ${reranked.length} result(s) could not be resolved to a real URL — Google's redirect-resolution ` +
-        `step failed for every result in this batch (titles and snippets are still included above). ` +
-        `This is usually transient upstream rate-limiting; retry, or try engine="duckduckgo"/"yandex".`;
+      jsonResult.url_resolution_warning = urlUnavailableWarning.charAt(0).toUpperCase() + urlUnavailableWarning.slice(1);
     }
     // Wire output save — best-effort, never breaks the tool.
     // Inject output_saved as a field so JSON remains valid and parseable.
@@ -1380,13 +1393,7 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
   // never-silent warning as the json branch above — placed right under the
   // header so it can't be missed, before the (still-present) results below.
   if (allUrlsUnavailable) {
-    lines.push(
-      `**Warning:** all ${reranked.length} result(s) below could not be resolved to a real URL — ` +
-      `Google's redirect-resolution step failed for every result in this batch. Titles and snippets ` +
-      `are still shown; this is usually transient upstream rate-limiting — retry, or try ` +
-      `engine="duckduckgo"/"yandex".`,
-      ``,
-    );
+    lines.push(`**Warning:** ${urlUnavailableWarning}`, ``);
   }
   lines.push(`---`, ``);
 

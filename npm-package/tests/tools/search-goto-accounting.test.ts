@@ -5,8 +5,12 @@
  * returned rows, and never hint an engine that was already tried.
  *
  * Fixtures are REDACTED live captures from 2026-12-07 (see the fixture's _note):
- *   q089_week_no_organic      — time_range:week, upstream returned NO organic rows (068's shape)
- *   q068_week_news_one_row    — time_range:week + source_type:news, upstream returned 1 row (089's "5→1")
+ *   q089_week_no_organic      — captured on the 089 query (time_range:week); upstream returned NO
+ *                               organic rows — the shape behind incident 068's "No results found"
+ *   q068_week_news_one_row    — captured on the 068 query (time_range:week + source_type:news);
+ *                               upstream returned 1 row — the shape behind incident 089's "5→1"
+ * (upstream varies per call, so each capture reproduces the OTHER incident's shape; titles below
+ *  name the fixture first, then the incident symptom it reproduces.)
  *   q088_nofilter_9rows_7goto — no filters, 9 upstream rows, 7 of them /goto, num:5
  *   q008_nofilter_4rows_2goto — no filters, 4 upstream rows, 2 of them /goto, num:5
  * Google's /goto and /url endpoints are mocked as unresolvable (200, no
@@ -76,7 +80,7 @@ describe("G3 RED — every upstream row accounted for (088/089 shape)", () => {
     const returned = headerNum(h, "results")!;
     expect(returned).toBe(5);
     expect(headerNum(h, "upstream_rows")).toBe(9);
-    expect(h).toContain("dropped:beyond_num=4");
+    expect(h).toContain("dropped:more_available=4");
     expect(returned + droppedSum(h)).toBe(9);
     // flagged rows are a subset of the returned rows, and every one is rendered
     const shownUnavailable = md.split("\n").filter((l) => l.startsWith("url: unavailable")).length;
@@ -91,12 +95,12 @@ describe("G3 RED — every upstream row accounted for (088/089 shape)", () => {
     const parsed = JSON.parse(await novadaSearch({ query: q("EU AI Act enforcement"), engine: "google", num: 5, country: "", language: "", format: "json" }, API_KEY));
     expect(parsed.result_count).toBe(5);
     expect(parsed.upstream_rows).toBe(9);
-    expect(parsed.dropped).toEqual({ beyond_num: 4 });
+    expect(parsed.dropped).toEqual({ more_available: 4 });
     const flagged = parsed.results.filter((r: { url_unavailable?: boolean }) => r.url_unavailable).length;
     expect(parsed.goto_links_unresolved ?? 0).toBe(flagged);
   });
 
-  it("089: upstream returned 1 row for time_range:week → header attributes the shortfall to upstream (upstream_rows:1), no drop", async () => {
+  it("fixture q068_week_news_one_row (incident 089's 5→1 symptom): upstream returned 1 row for time_range:week → header attributes the shortfall to upstream (upstream_rows:1), no drop", async () => {
     mockUpstream(rest("q068_week_news_one_row"));
     const md = await novadaSearch({ query: q("EU AI Act enforcement"), engine: "google", num: 5, time_range: "week", country: "", language: "" }, API_KEY);
     const h = header(md);
@@ -142,7 +146,7 @@ describe("G3 RED — every upstream row accounted for (088/089 shape)", () => {
 });
 
 describe("G3 RED — no false 'No results found', no hint for an engine already used (068 shape)", () => {
-  it("068: time_range:week + source_type:news, upstream returned NO organic rows → names the filters, never hints engine=\"google\" (markdown)", async () => {
+  it("fixture q089_week_no_organic (incident 068's false-empty symptom), queried with time_range:week + source_type:news: upstream returned NO organic rows → names the filters, never hints engine=\"google\" (markdown)", async () => {
     mockUpstream(rest("q089_week_no_organic"));
     const md = await novadaSearch({ query: q("EU AI Act enforcement"), engine: "google", num: 5, time_range: "week", source_type: "news", country: "", language: "" }, API_KEY);
     const h = header(md);
@@ -154,7 +158,7 @@ describe("G3 RED — no false 'No results found', no hint for an engine already 
     expect(md).toMatch(/time_range/); // tells the agent to widen/drop the date filter
   });
 
-  it("068: json empty branch carries upstream_rows:0 and never hints the engine used", async () => {
+  it("fixture q089_week_no_organic (incident 068 shape): json empty branch carries upstream_rows:0 and never hints the engine used", async () => {
     mockUpstream(rest("q089_week_no_organic"));
     const parsed = JSON.parse(await novadaSearch({ query: q("EU AI Act enforcement"), engine: "google", num: 5, time_range: "week", source_type: "news", country: "", language: "", format: "json" }, API_KEY));
     expect(parsed.result_count).toBe(0);
@@ -190,6 +194,63 @@ describe("G3 RED — no false 'No results found', no hint for an engine already 
     expect(parsed.upstream_rows).toBe(2);
     expect(parsed.dropped).toEqual({ excluded_social: 2 });
     expect(parsed.agent_instruction).not.toMatch(/No results found/);
+  });
+});
+
+describe("G3 round 2 — review findings 1 & 2", () => {
+  it("exactly ONE upstream row, removed by exclude_social → not 'No results found' (markdown + json)", async () => {
+    const one = { organic: [{ title: "X post", link: "https://x.com/acme/status/1", description: "tweet" }] };
+    mockUpstream(one);
+    const md = await novadaSearch({ query: q("acme one social"), engine: "google", num: 5, exclude_social: true, country: "", language: "" }, API_KEY);
+    expect(md).not.toContain("No results found");
+    const h = header(md);
+    expect(headerNum(h, "upstream_rows")).toBe(1);
+    expect(h).toContain("dropped:excluded_social=1");
+    expect(md).toContain("All 1 upstream result(s)");
+
+    mockUpstream(one);
+    const parsed = JSON.parse(await novadaSearch({ query: q("acme one social"), engine: "google", num: 5, exclude_social: true, country: "", language: "", format: "json" }, API_KEY));
+    expect(parsed.result_count).toBe(0);
+    expect(parsed.upstream_rows).toBe(1);
+    expect(parsed.dropped).toEqual({ excluded_social: 1 });
+    expect(parsed.agent_instruction).not.toMatch(/No results found/);
+  });
+
+  it("every returned row has no link from upstream → the warning names that reason, never blames Google redirects (markdown + json)", async () => {
+    const noLinks = { organic: [
+      { title: "Row one", description: "snippet one" },
+      { title: "Row two", description: "snippet two" },
+    ] };
+    mockUpstream(noLinks);
+    const md = await novadaSearch({ query: q("no links at all"), engine: "duckduckgo", num: 2, country: "", language: "" }, API_KEY);
+    const warn = md.split("\n").find((l) => l.startsWith("**Warning:**")) ?? "";
+    expect(warn).toMatch(/2 row\(s\) upstream sent with no link/);
+    expect(warn).not.toMatch(/redirect-resolution/);
+    expect(warn).not.toContain('engine="duckduckgo"'); // the engine just used
+
+    mockUpstream(noLinks);
+    const parsed = JSON.parse(await novadaSearch({ query: q("no links at all"), engine: "duckduckgo", num: 2, country: "", language: "", format: "json" }, API_KEY));
+    expect(parsed.url_resolution_warning).toMatch(/upstream sent with no link/);
+    expect(parsed.url_resolution_warning).not.toMatch(/redirect-resolution/);
+    expect(parsed.url_resolution_warning).not.toContain('engine="duckduckgo"');
+  });
+
+  it("every returned row is an unresolved Google redirect → Google wording kept, but never suggests engine=\"google\" (markdown + json)", async () => {
+    const gotoOnly = { organic: [
+      { title: "Wrapped one", link: "/goto?url=G3R2TOKA", description: "a" },
+      { title: "Wrapped two", link: "/goto?url=G3R2TOKB", description: "b" },
+    ] };
+    mockUpstream(gotoOnly);
+    const md = await novadaSearch({ query: q("all goto"), engine: "google", num: 2, country: "", language: "" }, API_KEY);
+    const warn = md.split("\n").find((l) => l.startsWith("**Warning:**")) ?? "";
+    expect(warn).toMatch(/could not be resolved to a real URL/);
+    expect(warn).not.toContain('engine="google"');
+    expect(warn).toContain('engine="duckduckgo"');
+
+    mockUpstream(gotoOnly);
+    const parsed = JSON.parse(await novadaSearch({ query: q("all goto"), engine: "google", num: 2, country: "", language: "", format: "json" }, API_KEY));
+    expect(parsed.url_resolution_warning).toMatch(/could not be resolved to a real URL/);
+    expect(parsed.url_resolution_warning).not.toContain('engine="google"');
   });
 });
 
