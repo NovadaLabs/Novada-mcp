@@ -478,7 +478,15 @@ export async function parseAndResolveScraperSearchResults(data, opts) {
     // The resolver also removes redirect_link (only carried here to feed its
     // /url replay), so no consumer can surface it.
     const { kept, dropped } = await resolveGoogleLinksInPlace(parsed, opts);
-    return { results: kept, unresolvedGotoLinks: dropped };
+    // G3 (2026-12-07, I-02): ONE rule for a row without a usable url — keep it
+    // and flag it (the established url_unavailable contract), whatever the
+    // cause. The resolver flags unresolvable Google redirects; a row upstream
+    // sent with no link at all gets the same flag plus reason "no_link", so no
+    // renderer can skip it silently.
+    const results = kept.map((r) => !r.url && !r.link && !r.url_unavailable
+        ? { ...r, url_unavailable: true, url_unavailable_reason: "no_link" }
+        : r);
+    return { results, unresolvedGotoLinks: dropped };
 }
 // ---------------------------------------------------------------------------
 const SERP_UNAVAILABLE = `## Search Unavailable
@@ -569,10 +577,6 @@ export async function novadaSearch(params, apiKey, options) {
         return replayed;
     }
     let scraperResults = [];
-    // search-goto-links-2026-11-04: count of results dropped because their Google
-    // "goto" redirect link could not be resolved to a real URL — surfaced to the
-    // agent (never silently swallowed) once non-zero, see below.
-    let unresolvedGotoLinks = 0;
     // C1 (#39, 2026-11-18): which engine ACTUALLY served the returned results —
     // defaults to the requested one, updated when a cross-engine fallback had
     // to serve instead. Disclosed in both the json and markdown responses so an
@@ -665,10 +669,6 @@ export async function novadaSearch(params, apiKey, options) {
         }
         return { results: [], unresolvedGotoLinks: 0 };
     };
-    // search_id label → unresolvedGotoLinks for whichever attempt ends up
-    // serving the final results (the OTHER attempts' counts are discarded —
-    // they never reach the caller).
-    const gotoByEngine = new Map();
     // C1: race the engines OTHER than the one just attempted (requested engine
     // first; the other 2 members of SCRAPER_SEARCH_ENGINES on a fallback).
     // Shared with novada_research via _core/search-fallback.ts — ONE fallback
@@ -679,7 +679,7 @@ export async function novadaSearch(params, apiKey, options) {
         const attempts = fallbackCfgs.map(cfg => ({
             label: cfg.scraper_name,
             run: () => runEngineSearch(cfg, submitRetryBudget(callDeadline).totalMs)
-                .then(r => { gotoByEngine.set(cfg.scraper_name, r.unresolvedGotoLinks); return r.results; }),
+                .then(r => r.results),
         }));
         return raceEngineFallbacks(attempts);
     };
@@ -705,7 +705,7 @@ export async function novadaSearch(params, apiKey, options) {
             // the poll phase below, instead of each getting an independent
             // HOSTED_SAFE_CEILING_MS allotment.
             primaryResults = await withSingleSerpRetry((timeoutMs) => runEngineSearch(engineCfg, timeoutMs)
-                .then(r => { gotoByEngine.set(engineCfg.scraper_name, r.unresolvedGotoLinks); return r.results; }), undefined, submitRetryBudget(callDeadline));
+                .then(r => r.results), undefined, submitRetryBudget(callDeadline));
         }
         catch (err) {
             // H3: Only genuine auth/entitlement/quota failures mean the SERP endpoint is
@@ -771,19 +771,98 @@ export async function novadaSearch(params, apiKey, options) {
         // novada_research's searchWithFallback (research.ts) — one rule, both
         // callers, not two independently-tunable cost policies.
         scraperResults = primaryResults;
-        unresolvedGotoLinks += gotoByEngine.get(ENGINE_MAP[servedByEngine].scraper_name) ?? 0;
     }
     let results = scraperResults;
-    // exclude_social: hard-drop social/PR results post-fetch. Applied before the
-    // empty-check so an all-social SERP correctly reports "no results".
-    if (params.exclude_social) {
-        results = results.filter(r => !isSocialOrPr(r.url || r.link));
+    // G3: engines an agent could still switch to — every engine hint below
+    // (empty branch, all-urls-unavailable warning) lists only these, never the
+    // engine that was just used (068 suggested engine="google" after google).
+    const untriedEngines = [...SCRAPER_SEARCH_ENGINES].filter(e => !enginesTried.includes(e));
+    // G3 (2026-12-07, Q-quality I-02): every upstream row is accounted for —
+    // upstream_rows = returned + Σ dropped[reason]. Rows without a usable url
+    // are never dropped here (kept + flagged url_unavailable upstream of this
+    // point); the only removals are the named reasons below, and each is
+    // counted. Disclosed whenever the response is not simply "all N upstream
+    // rows returned", so "requested:5 returned:1" can no longer be mistaken for
+    // a silent drop when upstream itself sent one row (089), and a fully
+    // resolved response keeps its pre-G3 header byte-for-byte.
+    const upstreamRows = scraperResults.length;
+    const dropped = {};
+    const countDrop = (reason, before, after) => {
+        if (before > after)
+            dropped[reason] = before - after;
+    };
+    // Filters that shape the upstream request or the returned set — shared by
+    // the empty branch (to say which filters produced 0 rows) and the markdown
+    // header below.
+    const filterLabels = [];
+    if (params.country)
+        filterLabels.push(`country:${params.country}`);
+    if (params.time_range)
+        filterLabels.push(`time:${params.time_range}`);
+    if (params.start_date || params.end_date) {
+        filterLabels.push(`dates:${params.start_date || "*"}→${params.end_date || "*"}`);
     }
+    if (params.include_domains?.length)
+        filterLabels.push(`only:${params.include_domains.join(",")}`);
+    if (params.exclude_domains?.length)
+        filterLabels.push(`exclude:${params.exclude_domains.join(",")}`);
+    if (params.source_type && params.source_type !== "any")
+        filterLabels.push(`source:${params.source_type}`);
+    if (params.exclude_social)
+        filterLabels.push(`exclude_social:true`);
+    // exclude_social: hard-drop social/PR results post-fetch. Applied before the
+    // empty-check; the drop is counted, so an all-social SERP is reported as
+    // "N upstream rows, all excluded", never as "no results".
+    if (params.exclude_social) {
+        const before = results.length;
+        results = results.filter(r => !isSocialOrPr(r.url || r.link));
+        countDrop("excluded_social", before, results.length);
+    }
+    const droppedStr = () => {
+        const parts = Object.entries(dropped).map(([k, v]) => `${k}=${v}`);
+        return parts.length ? `dropped:${parts.join(",")}` : "";
+    };
     if (results.length === 0) {
         // F16: honour format="json" in the empty-results branch — previously always emitted
         // markdown which caused JSON.parse to throw on the caller side.
         // NOV-682: surface truncation on the zero-result path too — otherwise an
         // agent retrying the same over-long query never learns it was modified.
+        //
+        // G3: two different situations, never conflated:
+        //   upstream_rows == 0 → upstream genuinely sent no rows: "No results found",
+        //     naming any active filter (068: time_range:week returned 0 rows for a
+        //     query that has results without it) as the first thing to relax.
+        //   upstream_rows > 0  → rows existed and OUR post-filter removed them all:
+        //     say so, with the count and the filter — never "No results found".
+        // The engine hint only names engines NOT already tried (068 told the agent
+        // to try engine="google" — the engine it had just used).
+        const engineHint = untriedEngines.length
+            ? `Try a different engine: ${untriedEngines.map(e => `engine="${e}"`).join(" or ")}.`
+            : "";
+        const hasDateFilter = Boolean(params.time_range || params.start_date || params.end_date);
+        const hasDomainFilter = Boolean(params.include_domains?.length || params.exclude_domains?.length);
+        const removedByUs = upstreamRows > 0;
+        const headline = removedByUs
+            ? `All ${upstreamRows} upstream result(s) for "${params.query}" were removed by exclude_social=true (social/PR domains) — retry without exclude_social to see them.`
+            : `No results found for: "${params.query}"`;
+        const hints = removedByUs
+            ? [
+                "Retry without exclude_social=true to see the social/PR results upstream returned",
+                "Or use source_type=\"research\"/\"official\" to bias the SERP itself away from social/PR domains",
+            ]
+            : [
+                ...(hasDateFilter
+                    ? [`Upstream returned 0 rows with the date filter (${filterLabels.filter(f => f.startsWith("time:") || f.startsWith("dates:")).join(", ")}) — widen or drop time_range/start_date/end_date before concluding nothing exists`]
+                    : []),
+                ...(hasDomainFilter ? ["Drop or widen include_domains/exclude_domains"] : []),
+                "Try a broader or rephrased query",
+                ...(engineHint ? [engineHint] : []),
+                "Use novada_research for multi-source investigation",
+                "Use novada_map + novada_extract if you have a known site",
+            ];
+        const agentInstruction = removedByUs
+            ? `0 of ${upstreamRows} upstream results remain after exclude_social. Retry without exclude_social, or use novada_research for multi-source investigation.`
+            : `No results found. ${hasDateFilter ? "Widen or drop the date filter first, then try " : "Try "}rephrasing the query${engineHint ? ", switching engine" : ""}, or using novada_research for multi-source investigation.`;
         let emptyResult;
         if (params.format === "json") {
             const emptyJson = {
@@ -793,21 +872,16 @@ export async function novadaSearch(params, apiKey, options) {
                 query: params.query,
                 engine: `${engine} (via scraper-api)`,
                 search_id: `search-${Date.now()}-${++_searchCounter}`,
-                hints: [
-                    "Try a broader or rephrased query",
-                    "Try a different engine: engine=\"google\" (fast, reliable fallback), or engine=\"duckduckgo\" / \"yandex\".",
-                    "Use novada_research for multi-source investigation",
-                    "Use novada_map + novada_extract if you have a known site",
-                ],
-                agent_instruction: "No results found. Try rephrasing the query, switching engine, or using novada_research for multi-source investigation.",
+                upstream_rows: upstreamRows,
+                hints,
+                agent_instruction: agentInstruction,
             };
+            if (Object.keys(dropped).length)
+                emptyJson.dropped = dropped;
+            if (filterLabels.length)
+                emptyJson.filters = filterLabels;
             if (queryTruncated)
                 emptyJson.query_truncated = queryTruncated;
-            // search-goto-links-2026-11-04: surface when EVERY returned result was dropped
-            // because its Google redirect link could not be resolved — otherwise "no
-            // results" looks identical to a genuinely empty SERP.
-            if (unresolvedGotoLinks > 0)
-                emptyJson.goto_links_unresolved = unresolvedGotoLinks;
             // C1: when the fallback race was actually attempted, disclose every
             // engine tried — this "0 results" is an honest, cross-engine-confirmed
             // empty SERP, not just one engine's miss.
@@ -816,18 +890,23 @@ export async function novadaSearch(params, apiKey, options) {
             emptyResult = JSON.stringify(emptyJson, null, 2);
         }
         else {
-            const enginesTriedStr = enginesTried.length > 1 ? ` | engines_tried:${enginesTried.join(",")}` : "";
+            const headerParts = [
+                `results:0`,
+                `engine:${engine}`,
+                ...(enginesTried.length > 1 ? [`engines_tried:${enginesTried.join(",")}`] : []),
+                ...(queryTruncated ? [queryTruncated] : []),
+                `upstream_rows:${upstreamRows}`,
+                ...(droppedStr() ? [droppedStr()] : []),
+                ...filterLabels,
+            ];
             emptyResult = [
                 `## Search Results`,
-                `results:0 | engine:${engine}${enginesTriedStr}${queryTruncated ? ` | ${queryTruncated}` : ""}${unresolvedGotoLinks > 0 ? ` | goto_links_unresolved:${unresolvedGotoLinks}` : ""}`,
+                headerParts.join(" | "),
                 ``,
-                `No results found for: "${params.query}"`,
+                headline,
                 ``,
                 `## Agent Hints`,
-                `- Try a broader or rephrased query`,
-                `- Try a different engine: engine="google" (fast, reliable fallback), or engine="duckduckgo" / "yandex".`,
-                `- Use novada_research for multi-source investigation`,
-                `- Use novada_map + novada_extract if you have a known site`,
+                ...hints.map(h => `- ${h}`),
             ].join("\n");
         }
         // Cache empty results too so repeated calls don't re-poll the API
@@ -839,9 +918,10 @@ export async function novadaSearch(params, apiKey, options) {
         return emptyResult;
     }
     // Dedup by URL before scoring — upstream SERPs (and over-fetching) can repeat
-    // the same link. Keep first occurrence; results with no URL are kept as-is
-    // (they're skipped later at render time anyway).
+    // the same link. Keep first occurrence; url-less (flagged url_unavailable)
+    // rows are kept as-is. Removed duplicates are counted (G3).
     const seenUrls = new Set();
+    const beforeDedup = results.length;
     results = results.filter(r => {
         const u = r.url || r.link;
         if (!u)
@@ -852,14 +932,24 @@ export async function novadaSearch(params, apiKey, options) {
         seenUrls.add(key);
         return true;
     });
+    countDrop("duplicate", beforeDedup, results.length);
     // Rerank by relevance to query, with bounded intent-gated domain-authority signal,
     // then enforce num as a hard ceiling (slice). This makes every engine — including
     // duckduckgo, which can over-return — respect num. When fewer than requested are
     // genuinely available we surface a scarcity hint (requested:N returned:M) below.
     const reranked = rerankResults(results, params.query, effectiveIntent).slice(0, requestedNum);
+    countDrop("more_available", results.length, reranked.length);
     const scarcity = reranked.length < requestedNum
         ? `requested:${requestedNum} returned:${reranked.length}`
         : "";
+    // G3: disclose the accounting whenever returned != upstream rows (or fewer
+    // than requested came back) — silent only for the plain "all N upstream
+    // rows returned, N >= num" case, whose header is unchanged.
+    const showAccounting = reranked.length !== upstreamRows || scarcity !== "";
+    // search-goto-links-2026-11-04 (G3: counted over the RETURNED rows only, so
+    // it is always a subset of results — 088 showed goto_links_unresolved:7 on a
+    // 5-row response because it counted the rows num later sliced off).
+    const unresolvedGotoLinks = reranked.filter((r) => r.url_unavailable === true && r.url_unavailable_reason === undefined).length;
     // search-goto-links-2026-11-04 follow-up (SOP item 2): when EVERY result in
     // this batch had its Google redirect link resolved to nothing, the response
     // still carries real title/snippet content (retention policy — see
@@ -867,6 +957,21 @@ export async function novadaSearch(params, apiKey, options) {
     // like a silent, near-empty success — surface it as an explicit warning in
     // both json and markdown below.
     const allUrlsUnavailable = reranked.length > 0 && reranked.every((r) => r.url_unavailable === true);
+    // G3 round 2: word the warning by REASON — a row upstream sent with no link
+    // is not a Google redirect failure — and only suggest engines not already
+    // tried (same rule as the empty branch's engine hint).
+    let urlUnavailableWarning = "";
+    if (allUrlsUnavailable) {
+        const noLinkRows = reranked.filter((r) => r.url_unavailable_reason === "no_link").length;
+        const gotoRows = reranked.length - noLinkRows;
+        const tryOther = untriedEngines.length ? `, or try ${untriedEngines.map(e => `engine="${e}"`).join(" / ")}` : "";
+        urlUnavailableWarning = noLinkRows === 0
+            ? `all ${reranked.length} result(s) could not be resolved to a real URL — Google's redirect-resolution ` +
+                `step failed for every result in this batch (titles and snippets are still included). ` +
+                `This is usually transient upstream rate-limiting — retry${tryOther}.`
+            : `none of the ${reranked.length} result(s) has a usable URL — ${gotoRows} unresolved Google redirect(s), ` +
+                `${noLinkRows} row(s) upstream sent with no link (titles and snippets are still included). Retry${tryOther}.`;
+    }
     // P1-7: Auto-extract content from top N results when extract_options is provided
     // P2-1: enrich_top shorthand — equivalent to extract_options: { top_n: 1 }
     // Round 6 (review HIGH, class fix): this used to detect a failed extraction by
@@ -1025,6 +1130,9 @@ export async function novadaSearch(params, apiKey, options) {
                 // so an agent doesn't read a missing url as "this result simply has none".
                 if (r.url_unavailable) {
                     result.url_unavailable = true;
+                    // G3: only the no-link case carries a reason; absent = Google redirect unresolved.
+                    if (r.url_unavailable_reason)
+                        result.url_unavailable_reason = r.url_unavailable_reason;
                 }
                 if (r.published || r.date)
                     result.published = r.published || r.date;
@@ -1061,6 +1169,12 @@ export async function novadaSearch(params, apiKey, options) {
         // available, so agents don't assume the ceiling was hit.
         if (scarcity)
             jsonResult.scarcity = scarcity;
+        // G3: upstream_rows = result_count + Σ dropped (see showAccounting above).
+        if (showAccounting) {
+            jsonResult.upstream_rows = upstreamRows;
+            if (Object.keys(dropped).length)
+                jsonResult.dropped = dropped;
+        }
         if (queryTruncated)
             jsonResult.query_truncated = queryTruncated;
         // search-goto-links-2026-11-04: count of results whose Google redirect link
@@ -1073,10 +1187,7 @@ export async function novadaSearch(params, apiKey, options) {
         // working url. Titles/snippets are still present; this is NOT the same as
         // a genuinely empty SERP, so it must not look like one.
         if (allUrlsUnavailable) {
-            jsonResult.url_resolution_warning =
-                `All ${reranked.length} result(s) could not be resolved to a real URL — Google's redirect-resolution ` +
-                    `step failed for every result in this batch (titles and snippets are still included above). ` +
-                    `This is usually transient upstream rate-limiting; retry, or try engine="duckduckgo"/"yandex".`;
+            jsonResult.url_resolution_warning = urlUnavailableWarning.charAt(0).toUpperCase() + urlUnavailableWarning.slice(1);
         }
         // Wire output save — best-effort, never breaks the tool.
         // Inject output_saved as a field so JSON remains valid and parseable.
@@ -1101,24 +1212,15 @@ export async function novadaSearch(params, apiKey, options) {
         return finalResult;
     }
     // Active filters summary for agent metadata
-    const activeFilters = [];
-    if (params.country)
-        activeFilters.push(`country:${params.country}`);
-    if (params.time_range)
-        activeFilters.push(`time:${params.time_range}`);
-    if (params.start_date || params.end_date) {
-        activeFilters.push(`dates:${params.start_date || "*"}→${params.end_date || "*"}`);
-    }
-    if (params.include_domains?.length)
-        activeFilters.push(`only:${params.include_domains.join(",")}`);
-    if (params.exclude_domains?.length)
-        activeFilters.push(`exclude:${params.exclude_domains.join(",")}`);
-    if (params.source_type && params.source_type !== "any")
-        activeFilters.push(`source:${params.source_type}`);
-    if (params.exclude_social)
-        activeFilters.push(`exclude_social:true`);
+    const activeFilters = [...filterLabels];
     if (scarcity)
         activeFilters.push(scarcity);
+    // G3: upstream_rows = results + Σ dropped (see showAccounting above).
+    if (showAccounting) {
+        activeFilters.push(`upstream_rows:${upstreamRows}`);
+        if (droppedStr())
+            activeFilters.push(droppedStr());
+    }
     if (queryTruncated)
         activeFilters.push(queryTruncated);
     if (unresolvedGotoLinks > 0)
@@ -1133,10 +1235,7 @@ export async function novadaSearch(params, apiKey, options) {
     // never-silent warning as the json branch above — placed right under the
     // header so it can't be missed, before the (still-present) results below.
     if (allUrlsUnavailable) {
-        lines.push(`**Warning:** all ${reranked.length} result(s) below could not be resolved to a real URL — ` +
-            `Google's redirect-resolution step failed for every result in this batch. Titles and snippets ` +
-            `are still shown; this is usually transient upstream rate-limiting — retry, or try ` +
-            `engine="duckduckgo"/"yandex".`, ``);
+        lines.push(`**Warning:** ${urlUnavailableWarning}`, ``);
     }
     lines.push(`---`, ``);
     // Item 3: track seen snippets to detect when Google falls back to the same
@@ -1146,15 +1245,11 @@ export async function novadaSearch(params, apiKey, options) {
     for (let i = 0; i < reranked.length; i++) {
         const r = reranked[i];
         const rawUrl = r.url || r.link;
-        // search-goto-links-2026-11-04 follow-up: a result whose Google redirect
-        // link could not be resolved carries url_unavailable:true (link/url
-        // already cleared to "" by resolveGoogleLinksInPlace) — render its
-        // title/snippet WITHOUT a link rather than skipping it outright. Any
-        // OTHER url-less result (not from this fix — a rare upstream shape from a
-        // different engine) keeps the original "skip, would render as N/A" guard.
-        const isUrlUnavailable = r.url_unavailable === true;
-        if (!rawUrl && !isUrlUnavailable)
-            continue; // Skip results with no URL — would render as "N/A" and break agents
+        // search-goto-links-2026-11-04 follow-up + G3 (2026-12-07): a url-less
+        // row is always flagged url_unavailable by parseAndResolveScraperSearchResults
+        // (unresolved Google redirect, or upstream sent no link) — render its
+        // title/snippet WITHOUT a link. Never skip it: the header already counts
+        // it in results:N, so skipping would be a silent drop.
         let url = rawUrl ? decodeBingRedirect(rawUrl) : "";
         // Item 2: strip inline HTML tags from snippets preserving word-boundary spaces.
         // Tag-boundary joins (e.g. <b>is</b> an) without a space produce "isan". Replace
@@ -1185,7 +1280,9 @@ export async function novadaSearch(params, apiKey, options) {
         else {
             // url_unavailable: never render an empty markdown link "[title]()".
             lines.push(`## ${i + 1}. ${r.title || "Untitled"}`);
-            lines.push(`url: unavailable (Google's redirect link could not be resolved)`);
+            lines.push(r.url_unavailable_reason === "no_link"
+                ? `url: unavailable (upstream returned no link for this result)`
+                : `url: unavailable (Google's redirect link could not be resolved)`);
         }
         if (r.published || r.date)
             lines.push(`published: ${r.published || r.date}`);
@@ -1218,7 +1315,7 @@ export async function novadaSearch(params, apiKey, options) {
     lines.push(`---`);
     lines.push(`## Next Steps`);
     lines.push(`result_count: ${reranked.length}`);
-    const topUrls = reranked.slice(0, 5).map((r, i) => `  [${i + 1}] ${r.url || r.link}`).join("\n");
+    const topUrls = reranked.slice(0, 5).map((r, i) => `  [${i + 1}] ${r.url || r.link || "(url unavailable)"}`).join("\n");
     lines.push(`top_urls:\n${topUrls}`);
     lines.push(`- Reranked by relevance + bounded authority signal (*.gov, *.edu, arxiv.org, reuters.com …). Override: source_type or exclude_social=true.`);
     lines.push(`- Read a result in full: novada_extract with its url`);

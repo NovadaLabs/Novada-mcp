@@ -243,7 +243,8 @@ export const ResearchParamsSchema = z.object({
 });
 export const MapParamsSchema = withCamelCaseAliases(z.object({
     url: safeUrl,
-    search: z.string().optional(),
+    search: z.string().optional()
+        .describe("Keep only URLs whose path contains every word of this text (spaces, hyphens and underscores are equivalent). With search, map may crawl up to 100 URLs (up to ~45 s) to find matches."),
     limit: z.number().int().min(1).max(100).default(50),
     include_subdomains: z.boolean().default(false),
     max_depth: z.number().int().min(1).max(5).default(2)

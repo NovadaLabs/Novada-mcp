@@ -7,6 +7,8 @@ import { makeNovadaError, NovadaError, NovadaErrorCode } from "../_core/errors.j
 // serialization and transport. The sitemap fast-path is unaffected — this guard
 // is only entered when no sitemap is found and BFS is used.
 const MAP_BFS_DEADLINE_MS = Math.min(45_000, HOSTED_SAFE_CEILING_MS);
+/** Hard cap on URLs one map call returns (and on the BFS pool collected for a `search`). */
+const MAP_MAX_URLS = 100;
 /** Split a URL pathname into lowercase non-empty segments. */
 function pathSegments(pathname) {
     return pathname.split("/").map(s => s.toLowerCase()).filter(Boolean);
@@ -66,7 +68,7 @@ function inScope(url, scope) {
  * 2. Fall back to parallel BFS crawl if no sitemap found
  */
 export async function novadaMap(params, apiKey) {
-    const maxUrls = Math.min(params.limit || 50, 100);
+    const maxUrls = Math.min(params.limit || 50, MAP_MAX_URLS);
     let baseHostname;
     let origin;
     try {
@@ -138,9 +140,10 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
             `next_steps: Use novada_extract to read the document content.`,
         ].join("\n");
     }
-    // Rooted sub-path + depth scope derived from the seed. A seed like
-    // https://host/docs scopes the map to /docs/**, bounded by max_depth segments below
-    // the sub-path. Root seed ("/") with default depth ⇒ effectively whole-site (finding #17).
+    // Rooted sub-path scope derived from the seed. A seed like https://host/docs scopes the
+    // map to /docs/** (finding #17). `maxDepth` here is a path-SEGMENT bound used only by the
+    // sitemap branch below a sub-path seed (see sitemapScope); the BFS branch bounds link hops
+    // instead and passes Infinity (I-01).
     const scope = {
         basePath: pathSegments(new URL(params.url).pathname),
         maxDepth: Math.min(params.max_depth ?? 2, 5),
@@ -198,6 +201,12 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
     // a partial result rather than a complete crawl. Used downstream to annotate
     // the output so the caller knows the result is partial.
     let bfsHitDeadline = false;
+    // Set to true when the BFS stopped because its URL cap was full — more URLs may exist, so the
+    // result must not be labelled map_complete (I-01 round 2).
+    let bfsHitLimit = false;
+    // Set to true when a `search` crawl stopped early because `limit` matches were found
+    // (round 3). Implies bfsHitLimit: more matches may exist beyond the stop point.
+    let bfsHitMatchTarget = false;
     if (sitemapUrls.length > 0) {
         // Filter to same domain, then to the rooted sub-path (no depth limit on sitemap branch).
         const scoped = sitemapUrls.filter(u => {
@@ -212,22 +221,49 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
         });
         sitemapScopedTotal = scoped.length;
         // Apply caller limit after scope filtering so the output count matches the request.
-        discovered = scoped.slice(0, maxUrls);
+        // With `search`, keep the whole scoped pool: the search picks from it and the result is
+        // trimmed to the limit afterwards (I-01 round 2 — a match past the first `limit` entries
+        // used to be invisible).
+        discovered = params.search ? scoped : scoped.slice(0, maxUrls);
     }
     else {
         // --- Phase 2: Parallel BFS crawl ---
         // BFS respects max_depth (each hop = one depth level) — depth IS meaningful here.
         // Share the ONE overall map deadline (already partly consumed by the sitemap phase)
         // so sitemap-probe + BFS together never exceed the hosted wall-clock.
-        const bfsResult = await parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, mapDeadline);
-        discovered = bfsResult.urls.filter(u => inScope(u, scope));
+        //
+        // I-01 (2026-12-07): max_depth is enforced ONCE, as link hops, inside the crawl. The
+        // scope applied here (and at BFS admission) is the path PREFIX only — never path-segment
+        // depth. Applying `scope.maxDepth` as a segment filter made deep-path sites (books.toscrape.com:
+        // every link 3–5 segments deep) map to "/" + "/index.html" with a false "fewer links" notice.
+        // Admission uses the same predicate so out-of-prefix URLs never use up the limit.
+        const bfsScope = { basePath: scope.basePath, maxDepth: Infinity };
+        const inBfsScope = (u) => inScope(u, bfsScope);
+        // With `search`, collect a pool up to the hard cap and let the search pick from it (then
+        // trim to `limit`), so a match beyond the first `limit` links is still found.
+        // Round 3: the crawl stops as soon as `limit` matches are admitted, so a search with
+        // plenty of matches costs about what a call without search costs; only rare/no-match
+        // searches spend the pool (bounded by MAP_MAX_URLS and the shared deadline).
+        const crawlCap = params.search ? MAP_MAX_URLS : maxUrls;
+        const searchTokens = params.search ? tokenizeSearch(params.search) : [];
+        const matchStop = params.search
+            ? { isMatch: (u) => matchesSearchTokens(u, searchTokens), target: maxUrls }
+            : undefined;
+        const bfsResult = await parallelBfsCrawl(params, apiKey, crawlCap, baseHostname, mapDeadline, inBfsScope, matchStop);
+        discovered = bfsResult.urls.filter(inBfsScope);
         bfsHitDeadline = bfsResult.hitDeadline;
+        bfsHitMatchTarget = bfsResult.hitMatchTarget;
+        bfsHitLimit = bfsResult.hitLimit || bfsResult.hitMatchTarget;
     }
     // SPA detection — check BEFORE search filter (search should not hide SPA failures).
     // Skip SPA detection when the BFS hit the internal deadline: a sparse result is due
     // to the time budget, NOT an SPA — the caller gets a partial result, not an error.
-    const isSpaLikely = !bfsHitDeadline &&
-        discovered.length <= 1 &&
+    // Likewise skip it when discovery stopped because the limit was full, and judge the sitemap
+    // branch by its whole scoped pool: `limit:1` used to report "likely a JavaScript SPA" for
+    // every site because the seed alone fills a 1-URL limit (I-01 round 2).
+    const discoveryPool = sitemapUrls.length > 0 ? sitemapScopedTotal : discovered.length;
+    const isSpaLikely = !bfsHitDeadline && !bfsHitLimit &&
+        discoveryPool <= 1 &&
         (discovered.length === 0 || discovered[0] === normalizeUrl(params.url));
     if (isSpaLikely) {
         // Throw a machine-readable SPA_NO_URLS_FOUND error; catch block below formats
@@ -242,11 +278,24 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
         const tokens = tokenizeSearch(params.search);
         filtered = discovered.filter(u => matchesSearchTokens(u, tokens));
     }
+    // What a call WITHOUT `search` would list: at most `limit` of the discovered pool. Hints that
+    // suggest removing the filter must not promise more than that (round 3).
+    const withoutSearchStr = discovered.length > maxUrls
+        ? `${maxUrls} of the ${discovered.length}`
+        : `all ${discovered.length}`;
+    // The search picks from the whole pool; trim to the caller's limit only afterwards.
+    const matchedTotal = filtered.length;
+    const searchTrimmed = matchedTotal > maxUrls;
+    filtered = filtered.slice(0, maxUrls);
     if (filtered.length === 0) {
         // BFS hit the deadline before finding any URLs (or before any survived the scope
         // filter). Return a clean "no URLs discovered" result — NOT an error — with a note
         // that the crawl was partial. The caller can retry with a shallower max_depth.
         if (bfsHitDeadline) {
+            // With `search`, URLs may well have been crawled — they just did not match. Say so
+            // instead of "0 URLs found" (round 3).
+            // Only the seed (never confirmed crawled) keeps the original wording.
+            const crawledNoMatch = !!params.search && discovered.length > 1;
             return [
                 `## Site Map`,
                 `root: ${params.url}`,
@@ -255,7 +304,9 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
                 ``,
                 `---`,
                 ``,
-                `partial: deadline reached, 0 URLs found — BFS crawl stopped at ${MAP_BFS_DEADLINE_MS / 1000}s to avoid timeout.`,
+                crawledNoMatch
+                    ? `partial: ${discovered.length} crawled, 0 matched "${params.search}" (stopped at time limit) — BFS crawl stopped at ${MAP_BFS_DEADLINE_MS / 1000}s to avoid timeout; matches may exist beyond the crawled URLs.`
+                    : `partial: deadline reached, 0 URLs found — BFS crawl stopped at ${MAP_BFS_DEADLINE_MS / 1000}s to avoid timeout.`,
                 ``,
                 `## Agent Hints`,
                 `- The site may be slow or have very few crawlable HTML links.`,
@@ -265,7 +316,9 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
                 ``,
                 `## Agent Notice — Under-delivery`,
                 `requested: ${maxUrls} | returned: 0 | shortfall: ${maxUrls}`,
-                `reason: BFS crawl stopped at ${MAP_BFS_DEADLINE_MS / 1000}s internal deadline — 0 URLs discovered in time.`,
+                crawledNoMatch
+                    ? `reason: ${discovered.length} crawled, 0 matched "${params.search}" (stopped at time limit: ${MAP_BFS_DEADLINE_MS / 1000}s internal deadline).`
+                    : `reason: BFS crawl stopped at ${MAP_BFS_DEADLINE_MS / 1000}s internal deadline — 0 URLs discovered in time.`,
                 `next_steps: Use novada_extract to read the page, or novada_search with site: operator.`,
             ].join("\n");
         }
@@ -277,10 +330,13 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
         // sitemap is sparse — sitemapScopedTotal reflects the actual sitemap pool size. (F9 fix)
         const discoveryLikelyIncomplete = sitemapUrls.length > 0 && sitemapScopedTotal < 10;
         const hints = [
-            `- Remove the 'search' filter to see all ${discovered.length} discovered URLs.`,
+            `- Remove the 'search' filter to see ${withoutSearchStr} discovered URLs.`,
             `- Try a broader search term or check the URL spelling.`,
             `- Use \`novada_search\` with \`site:${new URL(params.url).hostname} ${params.search ?? ""}\` to find indexed pages.`,
         ];
+        if (bfsHitLimit) {
+            hints.push(`- Only the first ${discovered.length} crawled URLs were searched (the crawl stops at ${MAP_MAX_URLS} URLs); matches may exist beyond them — narrow the crawl with a sub-path seed URL.`);
+        }
         if (discoveryLikelyIncomplete) {
             hints.push(`- Note: discovery may be incomplete — only ${discovered.length} URL${discovered.length === 1 ? "" : "s"} found in sitemap. The site may have more pages not listed in the sitemap, or the sitemap may not have loaded completely.`);
         }
@@ -315,7 +371,7 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
         `- Use \`novada_crawl\` to extract content from multiple pages at once.`,
     ];
     if (params.search) {
-        lines.push(`- Remove 'search' param to see all ${discovered.length} discovered URLs.`);
+        lines.push(`- Remove 'search' param to see ${withoutSearchStr} discovered URLs.`);
     }
     if (filtered.length < maxUrls) {
         // Determine whether we are genuinely limit-capping from a larger sitemap pool, or whether
@@ -328,6 +384,12 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
             lines.push(`reason: BFS crawl stopped at ${MAP_BFS_DEADLINE_MS / 1000}s internal deadline — partial result, ${filtered.length} URL${filtered.length === 1 ? "" : "s"} found before deadline.`);
             lines.push(`next_steps: Use novada_crawl for deeper extraction, or novada_search with site: operator.`);
         }
+        else if (bfsHitLimit) {
+            // Only reachable with `search` (without it a full crawl cap means filtered == limit): the
+            // crawl filled its pool before the search ran, so the site may hold more matches.
+            lines.push(`reason: Only ${filtered.length} of the first ${discovered.length} crawled URLs match "${params.search ?? ""}" — the crawl stops at ${MAP_MAX_URLS} URLs, so more matches may exist.`);
+            lines.push(`next_steps: Narrow the crawl with a sub-path seed URL, or use novada_search with \`site:${new URL(params.url).hostname} ${params.search ?? ""}\`.`);
+        }
         else if (limitCappedFromSitemap) {
             // D2 fix: when sitemapFetchCapped=true, sitemapScopedTotal is bounded by the fetch budget,
             // not the true sitemap size. Use ">=" floor notation consistent with agent_instruction.
@@ -337,7 +399,7 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
         }
         else {
             lines.push(`reason: Site has fewer crawlable links${params.search ? ` matching "${params.search}"` : ""} than requested.`);
-            lines.push(`next_steps: ${params.search ? `Remove 'search' filter to see all ${discovered.length} URLs, or t` : "T"}ry max_depth=3 or increase limit.`);
+            lines.push(`next_steps: ${params.search ? `Remove 'search' filter to see ${withoutSearchStr} URLs, or t` : "T"}ry max_depth=3 or increase limit.`);
         }
     }
     lines.push(``);
@@ -355,6 +417,18 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
     const limitCappedFromSitemap = sitemapScopedTotal > maxUrls;
     if (bfsHitDeadline) {
         lines.push(`agent_instruction: map_partial urls:${filtered.length} reason:deadline_reached | BFS crawl stopped at ${MAP_BFS_DEADLINE_MS / 1000}s internal limit to avoid timeout — ${filtered.length} URL${filtered.length === 1 ? "" : "s"} found | next: novada_extract to read pages | next: novada_crawl for deeper coverage`);
+    }
+    else if (sitemapUrls.length === 0 && (bfsHitLimit || searchTrimmed)) {
+        // BFS stopped at its URL cap, or more URLs matched `search` than the limit returns: the
+        // listed set is a subset, never "complete" (I-01 round 2 — this used to say map_complete).
+        const why = searchTrimmed
+            ? `${bfsHitLimit ? ">=" : ""}${matchedTotal} crawled URLs match "${params.search ?? ""}"; returned the first ${filtered.length}`
+            : bfsHitMatchTarget
+                ? `crawl stopped once ${filtered.length} URLs matching "${params.search ?? ""}" were found; more may exist`
+                : params.search
+                    ? `only the first ${discovered.length} crawled URLs were searched; more matches may exist`
+                    : `crawl stopped at the ${maxUrls}-URL limit; the site may have more URLs`;
+        lines.push(`agent_instruction: map_partial urls:${filtered.length} reason:limit_reached | ${why} | increase \`limit\` (max ${MAP_MAX_URLS}) or narrow with a sub-path seed or \`search\` | next: novada_extract to read pages`);
     }
     else if (!limitCappedFromSitemap && !sitemapFetchCapped) {
         lines.push(`agent_instruction: map_complete urls:${filtered.length} | next: novada_extract to read pages | next: novada_crawl for bulk extraction`);
@@ -378,7 +452,7 @@ async function novadaMapInner(params, apiKey, maxUrls, baseHostname, origin) {
  * hitDeadline=true. This prevents the hosted 56s wall-clock from killing the tool
  * mid-flight and producing an isError TOOL_ERR instead of a clean partial result.
  */
-async function parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, deadline) {
+async function parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, deadline, inScopeFn, matchStop) {
     const CONCURRENCY = 5;
     const maxDepth = Math.min(params.max_depth ?? 2, 5);
     const visited = new Set();
@@ -386,12 +460,43 @@ async function parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, deadline)
     const queue = [{ url: params.url, depth: 0 }];
     const prefixCounts = new Map();
     const MAX_PER_PREFIX = Math.max(3, Math.floor(maxUrls / 5));
-    discovered.add(normalizeUrl(params.url));
-    while (queue.length > 0 && discovered.size < maxUrls) {
+    // Per-prefix diversity cap DEFERS, never drops (I-01): a link over its prefix's quota is
+    // parked here and fills the remaining slots once the capped-in frontier is exhausted. It
+    // used to be discarded (neither listed nor crawled), so a site whose links all share one
+    // prefix (books.toscrape.com: /catalogue/**) stopped at MAX_PER_PREFIX URLs.
+    const deferred = [];
+    const deferredSet = new Set();
+    // Early stop for `search` (round 3): count admitted URLs that match; stop once `target` do.
+    let matchCount = 0;
+    const matchTarget = matchStop?.target ?? Infinity;
+    const enough = () => discovered.size >= maxUrls || matchCount >= matchTarget;
+    const admit = (url, normalized, depth) => {
+        discovered.add(normalized);
+        if (matchStop?.isMatch(normalized))
+            matchCount++;
+        if (depth < maxDepth)
+            queue.push({ url, depth });
+    };
+    const seed = normalizeUrl(params.url);
+    discovered.add(seed);
+    if (matchStop?.isMatch(seed))
+        matchCount++;
+    while ((queue.length > 0 || deferred.length > 0) && !enough()) {
         // Deadline check: if we are at or past the deadline, stop immediately and
         // return whatever we have as a graceful partial result (never throw).
         if (Date.now() >= deadline) {
-            return { urls: [...discovered], hitDeadline: true };
+            return { urls: [...discovered], hitDeadline: true, hitLimit: false, hitMatchTarget: false };
+        }
+        if (queue.length === 0) {
+            // Frontier exhausted: promote deferred links (BFS order) into the free slots; those
+            // still under the hop limit are queued and crawled like any other admitted link.
+            while (deferred.length > 0 && !enough()) {
+                const next = deferred.shift();
+                const n = normalizeUrl(next.url);
+                if (!discovered.has(n) && !visited.has(n))
+                    admit(next.url, n, next.depth);
+            }
+            continue;
         }
         // Take up to CONCURRENCY items from queue
         const batch = queue.splice(0, CONCURRENCY);
@@ -412,7 +517,7 @@ async function parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, deadline)
         // return whatever was discovered so far — never a hard timeout. (Loop-3 fix, 0.9.6.)
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-            return { urls: [...discovered], hitDeadline: true };
+            return { urls: [...discovered], hitDeadline: true, hitLimit: false, hitMatchTarget: false };
         }
         const batchWork = Promise.allSettled(unvisited.map(async ({ url, depth }) => {
             if (depth >= maxDepth)
@@ -434,7 +539,7 @@ async function parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, deadline)
             clearTimeout(deadlineTimer);
         if (raced === DEADLINE_SENTINEL) {
             // Deadline fired mid-batch — abandon the in-flight fetches, return graceful partial.
-            return { urls: [...discovered], hitDeadline: true };
+            return { urls: [...discovered], hitDeadline: true, hitLimit: false, hitMatchTarget: false };
         }
         const results = raced;
         for (const result of results) {
@@ -442,14 +547,14 @@ async function parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, deadline)
                 continue;
             const { links, depth = 0 } = result.value;
             for (const link of links) {
-                if (discovered.size >= maxUrls)
+                if (enough())
                     break;
                 try {
                     const linkUrl = new URL(link);
                     const linkHostname = linkUrl.hostname.replace(/^www\./, "");
                     const isSameDomain = linkHostname === baseHostname;
                     const isSubdomain = linkHostname.endsWith(`.${baseHostname}`);
-                    if ((isSameDomain || (params.include_subdomains && isSubdomain)) && isContentLink(link)) {
+                    if ((isSameDomain || (params.include_subdomains && isSubdomain)) && isContentLink(link) && inScopeFn(link)) {
                         const normalizedLink = normalizeUrl(link);
                         if (!discovered.has(normalizedLink) && !visited.has(normalizedLink)) {
                             const pathParts = linkUrl.pathname.split("/").filter(Boolean);
@@ -457,10 +562,11 @@ async function parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, deadline)
                             const count = prefixCounts.get(prefix) || 0;
                             if (count < MAX_PER_PREFIX) {
                                 prefixCounts.set(prefix, count + 1);
-                                discovered.add(normalizedLink);
-                                if (depth + 1 < maxDepth) {
-                                    queue.push({ url: link, depth: depth + 1 });
-                                }
+                                admit(link, normalizedLink, depth + 1);
+                            }
+                            else if (!deferredSet.has(normalizedLink)) {
+                                deferredSet.add(normalizedLink);
+                                deferred.push({ url: link, depth: depth + 1 });
                             }
                         }
                     }
@@ -469,6 +575,6 @@ async function parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, deadline)
             }
         }
     }
-    return { urls: [...discovered], hitDeadline: false };
+    return { urls: [...discovered], hitDeadline: false, hitLimit: discovered.size >= maxUrls, hitMatchTarget: matchCount >= matchTarget };
 }
 //# sourceMappingURL=map.js.map

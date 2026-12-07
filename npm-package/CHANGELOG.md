@@ -6,6 +6,12 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+---
+
+## [0.9.55] — 2026-12-07
+
+Rate-limited IPs no longer lock out valid keys, `novada_map` finds links on deep-path sites and with `search`, and `novada_search` accounts for every upstream result.
+
 ### Fixed
 - **Hosted server (`mcp.novada.com`): no more false "not-yet-verified API key" lockouts.** After more than 60 rate-limited requests from one IP in a minute, valid keys behind that IP could get a misleading 429 "missing, invalid or not-yet-verified API key" (even for tools/list or a tool call with budget left) until the minute rolled over. The 429 telemetry cap no longer shares the pre-auth counter. Rejection telemetry for 401 and 429 is capped separately (up to 2×60 rows per IP per minute).
 - **`novada_map` no longer returns almost nothing on sites with deep paths.** `max_depth` now limits link hops only (it was also applied as a path-depth filter, so a site whose links are 3–5 segments deep returned 1–2 URLs with a false "fewer crawlable links" notice). Links held back by the per-section cap are used to fill free slots instead of being dropped. A crawl that stops at `limit` reports `map_partial reason:limit_reached`; `limit:1` returns one URL; with `search`, map keeps crawling (up to 100 URLs / ~45 s) until `limit` matches are found instead of filtering only the first `limit` URLs.
