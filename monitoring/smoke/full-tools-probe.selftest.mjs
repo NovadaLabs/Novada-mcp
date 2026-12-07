@@ -88,8 +88,6 @@ import {
   assertExecutable,
   classifyFailure,
   runProbe,
-  checkScraperSubstance,
-  SUBSTANCE_TABLE,
   isUpstreamThrottle,
   throttleWaitMs,
   resumeWaitMs,
@@ -820,141 +818,6 @@ async function main() {
     );
   }
 
-  // ── 2026-12-01: github repository_by_url record shape (Layer D false FAIL) ──
-  // LIVE EVIDENCE (orchestrator, real call 2026-12-01): repository_by_url for
-  // https://github.com/gin-gonic/gin returned 20 records whose keys are exactly
-  // GITHUB_LIVE_KEYS below — per-file rows, NO full_name/name/repo_name/
-  // repository. The old github SUBSTANCE_TABLE row demanded one of those four,
-  // so a healthy tool was reported FAIL "bare/schema-mismatched upstream
-  // envelope". Key names are recorded; VALUES recorded on 12-01 (orchestrator,
-  // round 2): url on github.com 20/20 (file URLs, never equal to the input),
-  // user_name "gin-gonic" 20/20, user_url, error/error_code null, num_stared/
-  // num_fork null. Other values are illustrative. The row asks "is this a real
-  // record for this platform": a link on the platform host AND a non-empty
-  // user_name (USERNAME_FIELDS) — the same AND-of-two-groups pattern the SERP
-  // rows use (title AND link).
-  console.log("\n[selftest] github repository_by_url record shape (2026-12-01 live) + mirror cases...");
-  const GITHUB_LIVE_KEYS = ["breadcrumbs", "code", "code_language", "error", "error_code", "id", "input", "last_feature", "latest_update", "num_fork", "num_issues", "num_lines", "num_projects", "num_pull_requests", "num_stared", "size", "size_num", "size_unit", "url", "user_name", "user_url"];
-  const githubLiveRecord = {
-    breadcrumbs: "gin-gonic/gin/context_test.go",
-    code: "package gin",
-    code_language: "Go",
-    error: null,
-    error_code: null,
-    id: "illustrative-id-1",
-    input: { url: "https://github.com/gin-gonic/gin" },
-    last_feature: "illustrative",
-    latest_update: "illustrative",
-    num_fork: null,
-    num_issues: 100,
-    num_lines: 3000,
-    num_projects: 0,
-    num_pull_requests: 100,
-    num_stared: null,
-    size: "90 KB",
-    size_num: 90,
-    size_unit: "KB",
-    url: "https://github.com/gin-gonic/gin/blob/master/context_test.go",
-    user_name: "gin-gonic",
-    user_url: "https://github.com/gin-gonic",
-  };
-  expect(
-    JSON.stringify(Object.keys(githubLiveRecord).sort()) === JSON.stringify([...GITHUB_LIVE_KEYS].sort()),
-    "github fixture carries EXACTLY the 21 live 2026-12-01 keys (no invented full_name/name)"
-  );
-  const ghText = (records) =>
-    `## Scrape Results\nplatform: github.com | operation: repository_by_url | records: ${records.length} | source: live | format: json\n\n\`\`\`json\n${JSON.stringify(records, null, 2)}\n\`\`\``;
-  const GH = "github_repository_repo-url";
-  {
-    const res = checkScraperSubstance(GH, ghText([githubLiveRecord, { ...githubLiveRecord, url: "https://github.com/gin-gonic/gin/blob/master/gin.go" }]));
-    expect(res.ok === true, `GREEN: 2026-12-01 live github record shape passes the substance gate (got ${JSON.stringify(res)})`);
-  }
-  {
-    // Pipeline-level: the same shape through the real runProbe -> PASS, not ③ FAIL.
-    const ghProbe = PROBES.find((p) => p.name === "novada_scrape_github");
-    const stub = () => Promise.resolve({ ok: true, httpStatus: 200, timeMs: 5, text: ghText([githubLiveRecord]), error: null });
-    const row = await runProbe(ghProbe, { callToolFn: stub, delayMs: 0, networkRetryBackoffMs: 0, sleepFn: async () => {} });
-    expect(row.status === "PASS" && row.domain === "-", `GREEN (runProbe): novada_scrape_github with the live shape -> PASS (got ${row.status}/${row.domain} ${row.note ?? ""})`);
-  }
-  // Mirror cases — each must FAIL (the gate is not loosened to "any record").
-  const ghMirror = [
-    ["bare error envelope (error/error_code/input only, no url)", { error: "repository not found", error_code: "404", input: { url: "https://github.com/gin-gonic/gin" } }],
-    ["live shape but url on another host (gitlab.com)", { ...githubLiveRecord, url: "https://gitlab.com/gin-gonic/gin/blob/master/context_test.go", user_url: "https://gitlab.com/gin-gonic" }],
-    ["lookalike host github.com.evil.example", { ...githubLiveRecord, url: "https://github.com.evil.example/gin-gonic/gin" }],
-    ["lookalike host evilgithub.com", { ...githubLiveRecord, url: "https://evilgithub.com/gin-gonic/gin" }],
-    ["github.com only in the path", { ...githubLiveRecord, url: "https://evil.example/github.com/gin-gonic/gin" }],
-    ["github.com only in the query", { ...githubLiveRecord, url: "https://evil.example/?u=https://github.com/gin-gonic/gin" }],
-    ["github.com only in userinfo", { ...githubLiveRecord, url: "https://github.com@evil.example/gin-gonic/gin" }],
-    ["scheme-less string", { ...githubLiveRecord, url: "github.com/gin-gonic/gin" }],
-    ["non-http scheme", { ...githubLiveRecord, url: "javascript://github.com/%0aalert(1)" }],
-    ["empty url string", { ...githubLiveRecord, url: "" }],
-    ["url is a number", { ...githubLiveRecord, url: 42 }],
-    ["url is an object", { ...githubLiveRecord, url: { href: "https://github.com/gin-gonic/gin" } }],
-    ["url only nested (input.url), none top-level", { user_name: "gin-gonic", num_stared: 80000, input: { url: "https://github.com/gin-gonic/gin" } }],
-  ];
-  for (const [why, rec] of ghMirror) {
-    const res = checkScraperSubstance(GH, ghText([rec]));
-    expect(res.ok === false && /repository/.test(res.reason ?? ""), `MIRROR: ${why} -> FAIL naming "repository" (got ${JSON.stringify(res)})`);
-  }
-  // Round 2 (review F1): a record that only echoes a github.com URL must not pass.
-  const GH_INPUT_URL = "https://github.com/gin-gonic/gin";
-  const ghRound2 = [
-    ["url only (echo of the probe input)", { url: GH_INPUT_URL }, false],
-    ["url + error fields, no user_name", { url: GH_INPUT_URL, error: "", error_code: 300, input: { url: GH_INPUT_URL } }, false],
-    ["url + user_name null (live keys, null values)", { ...githubLiveRecord, user_name: null }, false],
-    ["url + user_name empty string", { ...githubLiveRecord, user_name: "  " }, false],
-    ["user_name only, no url", { user_name: "gin-gonic" }, false],
-    ["user_name + off-host url", { user_name: "gin-gonic", url: "https://gitlab.com/gin-gonic/gin" }, false],
-    ["url on github + user_name (live 12-01 values)", { url: "https://github.com/gin-gonic/gin/blob/master/context_test.go", user_name: "gin-gonic", user_url: "https://github.com/gin-gonic", error: null, error_code: null, num_stared: null, num_fork: null }, true],
-  ];
-  for (const [why, rec, wantOk] of ghRound2) {
-    const res = checkScraperSubstance(GH, ghText([rec]));
-    expect(
-      res.ok === wantOk && (wantOk || /repository/.test(res.reason ?? "")),
-      `ROUND2 ${wantOk ? "GREEN" : "MIRROR"}: ${why} -> ${wantOk ? "PASS" : "FAIL"} (got ${JSON.stringify(res)})`
-    );
-  }
-  // Round 2 (review F2): the live record arriving via the resume/poll path
-  // (github is the slow async platform) -> SLOW; a bare record there -> ③ FAIL.
-  {
-    const ghProbe = PROBES.find((p) => p.name === "novada_scrape_github");
-    const processing = { ok: true, httpStatus: 200, timeMs: 5, text: '## Scrape Results\nplatform: github.com | operation: repository_by_url | records: 0 | source: live\n\nstatus: processing\n⏳ Task still running (task_id=\"gh-r2\") after 45s.', error: null };
-    const runPoll = async (pollText) => {
-      const calls = [];
-      const stub = (name, args) => {
-        calls.push({ name, args });
-        return Promise.resolve(name === "novada_scrape" && args?.task_id === "gh-r2" ? { ok: true, httpStatus: 200, timeMs: 5, text: pollText, error: null } : processing);
-      };
-      const row = await runProbe(ghProbe, { callToolFn: stub, delayMs: 0, networkRetryBackoffMs: 0, processingPollMaxAttempts: 4, processingPollIntervalMs: 0, throttleWaitCapMs: 0, sleepFn: async () => {} });
-      return { row, polls: calls.filter((c) => c.args?.task_id === "gh-r2").length };
-    };
-    const good = await runPoll(ghText([githubLiveRecord]));
-    expect(good.polls >= 1 && good.row.status === "SLOW" && good.row.domain === "-", `ROUND2 GREEN (resume path): live github record via poll -> SLOW (got ${good.row.status}/${good.row.domain}, polls=${good.polls}, ${good.row.note ?? ""})`);
-    const bare = await runPoll(ghText([{ url: GH_INPUT_URL }]));
-    expect(bare.polls >= 1 && bare.row.status === "FAIL" && bare.row.domain === "③-backend", `ROUND2 MIRROR (resume path): url-only record via poll -> FAIL ③-backend (got ${bare.row.status}/${bare.row.domain}, polls=${bare.polls})`);
-  }
-  // Positive host-boundary cases: a subdomain of the platform host and an
-  // upper-case host are still the platform (URL parsing lower-cases hosts).
-  for (const [why, url] of [["subdomain api.github.com", "https://api.github.com/repos/gin-gonic/gin"], ["upper-case host", "HTTPS://GitHub.com/gin-gonic/gin"], ["plain http", "http://github.com/gin-gonic/gin"]]) {
-    const res = checkScraperSubstance(GH, ghText([{ ...githubLiveRecord, url }]));
-    expect(res.ok === true, `GREEN host boundary: ${why} -> PASS (got ${JSON.stringify(res)})`);
-  }
-  // Class invariant: every host-anchored group in SUBSTANCE_TABLE names the
-  // SAME host as the PROBES platform that exercises that catalogOpId — the
-  // host is declared once per row and can never drift from the probe target.
-  for (const [opId, rule] of Object.entries(SUBSTANCE_TABLE)) {
-    for (const g of rule.groups.filter((x) => !Array.isArray(x))) {
-      const platforms = [...new Set(PROBES.filter((p) => p.catalogOpId === opId).map((p) => p.platform))];
-      expect(platforms.length > 0 && platforms.every((pl) => pl === g.host), `SUBSTANCE_TABLE["${opId}"] onHost host "${g.host}" === its PROBES platform(s) ${JSON.stringify(platforms)}`);
-    }
-  }
-  expect(Object.values(SUBSTANCE_TABLE).some((r) => r.groups.some((x) => !Array.isArray(x))), "at least one SUBSTANCE_TABLE row uses a host-anchored group (github) — the invariant above is not vacuous");
-  // Only the FIRST record is judged (unchanged contract): a bare first record fails even if later ones are real.
-  {
-    const res = checkScraperSubstance(GH, ghText([{ error: "x", error_code: "500" }, githubLiveRecord]));
-    expect(res.ok === false, `MIRROR: bare FIRST record fails even when a later record is real (got ${JSON.stringify(res)})`);
-  }
-
   console.log("");
   if (failureCount > 0) {
     console.error(`[selftest] FAILED: ${failureCount} assertion(s) did not hold.`);
@@ -962,7 +825,7 @@ async function main() {
     return;
   }
   console.log(
-    `[selftest] OK — ${scenarios.length + 8} assertion group(s) passed, ${results.length} probe(s) attempted, 0 crashes.`
+    `[selftest] OK — ${scenarios.length + 7} assertion group(s) passed, ${results.length} probe(s) attempted, 0 crashes.`
   );
   process.exitCode = 0;
 }

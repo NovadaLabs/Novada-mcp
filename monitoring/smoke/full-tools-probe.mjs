@@ -383,32 +383,13 @@ const LINK_FIELDS = ["link", "url", "redirection_link", "permalink", "href", "pr
 const PRICE_FIELDS = ["price", "final_price", "current_price", "initial_price"];
 const USERNAME_FIELDS = ["username", "user_name", "handle", "screen_name", "profile_name", "nickname"];
 const ANSWER_FIELDS = ["answer", "response", "content", "text", "answer_text"];
-
-/**
- * Host-anchored field group (2026-12-01): satisfied only when one of `fields`
- * on the first record is an http(s) URL whose hostname IS `host` or a
- * subdomain of it. This answers "is this a real record FOR THIS PLATFORM"
- * structurally, for record shapes that carry no title/name field at all
- * (github repository_by_url returns per-file rows: url/user_name/num_stared/
- * num_fork/... — no full_name). A bare envelope (error/error_code/input
- * only) has no top-level link field and an off-platform URL is on the wrong
- * host, so both still FAIL. Declared per row in SUBSTANCE_TABLE — no
- * per-platform branch in checkScraperSubstance().
- *
- * @param {string[]} fields
- * @param {string} host lower-case registrable host, e.g. "github.com"
- */
-function onHost(fields, host) {
-  return Object.freeze({ fields: Object.freeze([...fields]), host });
-}
+const REPO_NAME_FIELDS = ["full_name", "name", "repo_name", "repository"];
 
 /**
  * Per-catalog-operation substance rule: `groups` is a list of field-name
  * groups; PASS requires >=1 non-empty field from EVERY group (AND across
- * groups, OR within a group) on the first parsed record. A group is either
- * a plain field-name array (presence) or an onHost(fields, host) group (the
- * value must be an http(s) URL on that host — see onHost()). `label` is used
- * in the human-readable failure note / report advice column.
+ * groups, OR within a group) on the first parsed record. `label` is used in
+ * the human-readable failure note / report advice column.
  *
  * Keyed by catalogOpId (not tool name) so the shared generic `novada_scrape`
  * probe and its per-platform sibling (e.g. google_search: novada_scrape AND
@@ -441,14 +422,7 @@ const SUBSTANCE_TABLE = Object.freeze({
 
   // ── single-item lookups ─────────────────────────────────────────────────
   "youtube_product-videoid": { label: "video", groups: [TITLE_FIELDS] },
-  // 2026-12-01: was [full_name|name|repo_name|repository] — never present in
-  // the live repository_by_url shape (per-file rows keyed url/user_name/
-  // num_stared/...), so every healthy run scored a false ③ FAIL. Now: a link
-  // field on github.com (see onHost()) AND a non-empty user_name — the same
-  // AND-of-two-groups pattern as the SERP rows (title AND link), so a record
-  // that only echoes the probe's github.com input URL still FAILs. Live
-  // 12-01 values: url on github.com 20/20, user_name "gin-gonic" 20/20.
-  "github_repository_repo-url": { label: "repository", groups: [onHost(LINK_FIELDS, "github.com"), USERNAME_FIELDS] },
+  "github_repository_repo-url": { label: "repository", groups: [REPO_NAME_FIELDS] },
   perplexity_answer_searchterm: { label: "answer", groups: [ANSWER_FIELDS] },
 });
 
@@ -458,26 +432,6 @@ function nonEmptySubstanceValue(v) {
   if (typeof v === "string") return v.trim() !== "" && v.trim().toLowerCase() !== "null";
   if (Array.isArray(v)) return v.length > 0;
   return true; // numbers (including 0), booleans, objects — presence is the signal
-}
-
-/** True when `v` is an http(s) URL string whose hostname is `host` or a subdomain of it. */
-function isUrlOnHost(v, host) {
-  if (typeof v !== "string") return false;
-  let u;
-  try {
-    u = new URL(v.trim());
-  } catch {
-    return false;
-  }
-  if (u.protocol !== "https:" && u.protocol !== "http:") return false;
-  const h = u.hostname.toLowerCase();
-  return h === host || h.endsWith(`.${host}`);
-}
-
-/** True when `record` satisfies one SUBSTANCE_TABLE group (presence array, or onHost group). */
-function groupSatisfied(group, record) {
-  if (Array.isArray(group)) return group.some((f) => nonEmptySubstanceValue(record?.[f]));
-  return group.fields.some((f) => isUrlOnHost(record?.[f], group.host));
 }
 
 /**
@@ -536,11 +490,11 @@ function checkScraperSubstance(catalogOpId, text) {
   }
   const first = records[0];
   for (const group of rule.groups) {
-    if (!groupSatisfied(group, first)) {
-      const checked = Array.isArray(group) ? group.join("|") : `${group.fields.join("|")} as an http(s) URL on ${group.host}`;
+    const hasAny = group.some((f) => nonEmptySubstanceValue(first?.[f]));
+    if (!hasAny) {
       return {
         ok: false,
-        reason: `records header claimed >=1 but the first record has no non-empty ${rule.label} field (checked: ${checked}) — bare/schema-mismatched upstream envelope, not a real ${rule.label}`,
+        reason: `records header claimed >=1 but the first record has no non-empty ${rule.label} field (checked: ${group.join("|")}) — bare/schema-mismatched upstream envelope, not a real ${rule.label}`,
       };
     }
   }
