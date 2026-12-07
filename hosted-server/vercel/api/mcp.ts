@@ -843,7 +843,7 @@ interface CachedTokenVerify {
  * `{"code":-32603,"message":"fetch failed"}` — the MCP SDK's own
  * handler-rejection path (no agent_instruction, no structured content),
  * which is precisely what Anthropic's "generic errors... fail review" rule
- * targets. rateLimitExceeded/preAuthRateLimitExceeded's own `kv.incr`/
+ * targets. rateLimitExceeded/perIpMinuteCapExceeded's own `kv.incr`/
  * `kv.expire` calls were the one class of KV call this guard was NOT applied
  * to (S1-connector round 2 / C1 — traced by an independent review from the
  * 2026-10 golden-baseline capture, which caught every billable tool
@@ -940,7 +940,8 @@ async function validateToken(token: string, env: Env): Promise<TokenInfo & { ver
 }
 
 /**
- * Cheap per-IP PRE-AUTH rate limit (G-5 / V2-N4). Returns true if the caller's
+ * Cheap per-IP PRE-AUTH rate limit (G-5 / V2-N4) — the `pre_auth` row of
+ * PER_IP_MINUTE_CAPS below (perIpMinuteCapExceeded). Returns true if the caller's
  * IP has already made RATE_LIMIT_PER_MIN requests this minute, BEFORE any of:
  *   - validateToken's KV read + live upstream `POST /v1/wallet/balance` probe
  *     (mcp.ts ~line 707), which a fresh format-valid-but-unknown random token
@@ -964,14 +965,39 @@ async function validateToken(token: string, env: Env): Promise<TokenInfo & { ver
  *  "60" literals drifting apart. */
 const RATE_LIMIT_RETRY_AFTER_S = 60;
 
-async function preAuthRateLimitExceeded(ip: string, env: Env): Promise<boolean> {
+/**
+ * Per-IP calendar-minute caps outside the post-auth limiter, as a class table:
+ * one ROW per thing that is capped, each with its OWN counter (key prefix).
+ * The rule (S-F1, 2026-12-07): a cap's counter is charged only by the event it
+ * bounds — never by another row's event. 0.9.53 capped post-auth 429 telemetry
+ * by charging the pre-auth `pra:` counter; once an IP had more than
+ * RATE_LIMIT_PER_MIN rejected requests in a minute, the next request whose key
+ * needed (re-)verification (90 s verdict cache expired) was refused pre-auth as
+ * "missing, invalid or not-yet-verified API key", locking every key behind that
+ * IP out until the minute rolled over. A new cap is a new row here.
+ *   - pre_auth: requests whose key has no cached pass (unknown, new, invalid or
+ *     missing key, or a key due for re-verification) — bounds validateToken's
+ *     upstream probe and the 401 rejection telemetry (G-5 / V2-N4).
+ *   - rate_limited_telemetry: GATEWAY_RATE_LIMITED rejection rows (AES encrypt
+ *     + Supabase insert) — bounds telemetry from an over-limit verified key
+ *     (#43 review HIGH). Charged only when a post-auth 429 is about to emit.
+ * Both: RATE_LIMIT_PER_MIN per IP per calendar minute.
+ */
+const PER_IP_MINUTE_CAPS = {
+  pre_auth: { prefix: "pra", kvFailEvt: "pre_auth_rate_limit_kv_failed" },
+  rate_limited_telemetry: { prefix: "rlt", kvFailEvt: "rate_limited_telemetry_cap_kv_failed" },
+} as const;
+type PerIpMinuteCap = keyof typeof PER_IP_MINUTE_CAPS;
+
+async function perIpMinuteCapExceeded(cap: PerIpMinuteCap, ip: string, env: Env): Promise<boolean> {
   if (!ip || ip === "unknown") return false;
   const limit = parseInt(env.RATE_LIMIT_PER_MIN || "60", 10);
   const bucket = Math.floor(Date.now() / 60_000);
-  const key = `pra:${ip}:${bucket}`;
+  const row = PER_IP_MINUTE_CAPS[cap];
+  const key = `${row.prefix}:${ip}:${bucket}`;
   // Fail-open (kvFailOpen, see its doc comment): a KV outage must never turn
   // into every caller being falsely rate-limited (or worse, crashing — see C1).
-  return kvFailOpen("pre_auth_rate_limit_kv_failed", false, async () => {
+  return kvFailOpen(row.kvFailEvt, false, async () => {
     const count = await kv.incr(key);
     if (count === 1) await kv.expire(key, 120);
     return count > limit;
@@ -1066,7 +1092,7 @@ async function refundRateLimitCharge(key: string, cost: number): Promise<void> {
  * that would have fit can also be rejected (transient, safe-direction).
  * No separate burst allowance: the calendar-minute window already lets the
  * whole budget be spent at once.
- * Runs AFTER auth (validateToken) — see preAuthRateLimitExceeded above for
+ * Runs AFTER auth (validateToken) — see perIpMinuteCapExceeded (pre_auth) above for
  * the cheap gate that runs BEFORE auth to bound unmetered pre-auth cost.
  */
 async function rateLimitExceeded(ip: string, env: Env, charge: RateLimitCharge): Promise<RateLimitClass | null> {
@@ -2539,7 +2565,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // exactly as before (still <= RATE_LIMIT_PER_MIN unverified requests per IP).
   const verdictKey = oauthRecord === undefined ? token : oauthRecord?.apiKey ?? null;
   const knownGoodKey = verdictKey ? await hasCachedPositiveVerdict(verdictKey) : false;
-  if (!knownGoodKey && await preAuthRateLimitExceeded(ip, env)) {
+  if (!knownGoodKey && await perIpMinuteCapExceeded("pre_auth", ip, env)) {
     return jsonError(429, "RATE_LIMITED",
       `Too many requests with a missing, invalid or not-yet-verified API key from your IP. Limit is ${env.RATE_LIMIT_PER_MIN || "60"} such requests/minute.`,
       `Retry after ${RATE_LIMIT_RETRY_AFTER_S} seconds. If you need higher limits, contact sales@novada.com.`,
@@ -2629,11 +2655,13 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     // (NOT a NovadaErrorCode) — distinct from a target-side 429 an upstream tool
     // might raise, per the roundtable doc §6's explicit "网关429 vs target 429" split.
     // #43 review (HIGH): a cached-verified key skips the pre-auth counter, so
-    // without this an over-limit valid key would emit one AES-encrypt +
-    // Supabase insert per rejected request, unbounded. Charging the 429 to the
-    // pre-auth counter restores the pre-#43 cap (<= RATE_LIMIT_PER_MIN emits per
-    // IP per minute); past it the 429 is still returned, just not recorded.
-    if (!(await preAuthRateLimitExceeded(ip, env))) {
+    // without a cap an over-limit valid key would emit one AES-encrypt +
+    // Supabase insert per rejected request, unbounded. The cap has its OWN
+    // counter (<= RATE_LIMIT_PER_MIN emits per IP per minute; past it the 429
+    // is still returned, just not recorded). S-F1 (2026-12-07): it must never
+    // charge the pre-auth `pra:` counter — that locked the IP out of key
+    // re-verification (see PER_IP_MINUTE_CAPS).
+    if (!(await perIpMinuteCapExceeded("rate_limited_telemetry", ip, env))) {
       await emitGuardRejection({ requestId, token, outcome: "GATEWAY_RATE_LIMITED", rejectionStage: "rate_limited", authMethod, userAgent });
     }
     // G-3: Retry-After so standard HTTP clients/SDK backoff logic can act on

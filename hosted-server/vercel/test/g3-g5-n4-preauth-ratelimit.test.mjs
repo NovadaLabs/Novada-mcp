@@ -46,6 +46,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -95,19 +96,25 @@ function extractKvFailOpen() {
   return fn();
 }
 
-/** Extract and EXECUTE mcp.ts's real preAuthRateLimitExceeded body (not a reimplementation). */
+const CAP_SIG = "async function perIpMinuteCapExceeded(cap: PerIpMinuteCap, ip: string, env: Env): Promise<boolean> {";
+
+/** Extract and EXECUTE mcp.ts's real per-IP minute-cap table + function (not a
+ *  reimplementation); the TypeScript compiler strips the types. S-F1
+ *  (2026-12-07): the pre-auth gate is the `pre_auth` row of PER_IP_MINUTE_CAPS. */
+function extractPerIpMinuteCapExceeded(kv) {
+  const src = [
+    sliceBetween("const PER_IP_MINUTE_CAPS = {", "} as const;", "PER_IP_MINUTE_CAPS") + "} as const;",
+    "type PerIpMinuteCap = keyof typeof PER_IP_MINUTE_CAPS;",
+    sliceBetween(CAP_SIG, "\n}\n", "perIpMinuteCapExceeded") + "\n}",
+  ].join("\n");
+  const js = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function("kv", "kvFailOpen", `${js}\nreturn perIpMinuteCapExceeded;`)(kv, extractKvFailOpen());
+}
+
+/** The pre-auth gate exactly as fetchHandler calls it. */
 function extractPreAuthRateLimitExceeded(kv) {
-  const SIG = "async function preAuthRateLimitExceeded(ip: string, env: Env): Promise<boolean> {";
-  // sliceBetween returns the slice INCLUDING the start anchor (matching this
-  // repo's established convention — see hosted-hidden-fail-closed.test.mjs's
-  // sliceBetween). Swap the TS-typed signature for a plain arrow-function
-  // opener (same "strip the one TS-only bit, execute the rest verbatim"
-  // technique tool-catalog-derivation.test.mjs uses for `: ReadonlySet<string>`).
-  const code = sliceBetween(SIG, "\n}\n", "preAuthRateLimitExceeded")
-    .replace(SIG, "return async (ip, env) => {");
-  const kvFailOpen = extractKvFailOpen();
-  const fn = new Function("kv", "kvFailOpen", `${code}\n};`);
-  return fn(kv, kvFailOpen);
+  const cap = extractPerIpMinuteCapExceeded(kv);
+  return (ip, env) => cap("pre_auth", ip, env);
 }
 
 test("G-5/V2-N4 BEHAVIORAL: preAuthRateLimitExceeded, wired before validateToken exactly as fetchHandler wires it, bounds validateToken to <=60 calls across 61 requests from one IP", async () => {
@@ -175,8 +182,8 @@ test("G-5/V2-N4 STATIC: fetchHandler's pre-auth gate call precedes validateToken
   assert.ok(guardChainEnd !== -1, "guard-chain end anchor ('// Upstream Novada API key') must exist after fetchHandler");
   const guardChain = mcpSrc.slice(fnStart, guardChainEnd);
 
-  const gateCallIdx = guardChain.indexOf("preAuthRateLimitExceeded(ip, env)");
-  assert.ok(gateCallIdx !== -1, "preAuthRateLimitExceeded(ip, env) must be called inside fetchHandler's guard chain");
+  const gateCallIdx = guardChain.indexOf('perIpMinuteCapExceeded("pre_auth", ip, env)');
+  assert.ok(gateCallIdx !== -1, 'perIpMinuteCapExceeded("pre_auth", ip, env) must be called inside fetchHandler\'s guard chain');
 
   const validateTokenCallIdx = guardChain.indexOf("await validateToken(token, env)");
   assert.ok(validateTokenCallIdx !== -1, "validateToken(token, env) call must exist in the guard chain");
@@ -198,13 +205,40 @@ test("G-5/V2-N4 STATIC: `ip` is resolved exactly once via getClientIp and reused
 });
 
 test("G-5/V2-N4 STATIC: the pre-auth gate itself performs no telemetry emit on rejection (stays cheap)", () => {
-  const body = sliceBetween(
-    "async function preAuthRateLimitExceeded(ip: string, env: Env): Promise<boolean> {",
-    "\n}\n",
-    "preAuthRateLimitExceeded body (telemetry check)",
-  );
+  const body = sliceBetween(CAP_SIG, "\n}\n", "perIpMinuteCapExceeded body (telemetry check)");
   assert.doesNotMatch(body, /emitGuardRejection/,
-    "preAuthRateLimitExceeded must not itself call emitGuardRejection — that would just move the amplification target, not close it");
+    "perIpMinuteCapExceeded must not itself call emitGuardRejection — that would just move the amplification target, not close it");
+});
+
+// ─── S-F1 (2026-12-07): one counter per cap ───────────────────────────────────
+
+test("S-F1 BEHAVIORAL: saturating the rate_limited_telemetry cap never charges the pre-auth gate (and vice versa)", async () => {
+  const kv = makeMockKv();
+  const cap = extractPerIpMinuteCapExceeded(kv);
+  const env = { RATE_LIMIT_PER_MIN: "5" };
+  const ip = "203.0.113.50";
+  // 3x the ceiling of rejection-telemetry charges from one IP (an over-limit verified key).
+  const telemetry = [];
+  for (let i = 0; i < 15; i++) telemetry.push(await cap("rate_limited_telemetry", ip, env));
+  assert.deepEqual(telemetry, [...Array(5).fill(false), ...Array(10).fill(true)], "the telemetry cap itself still caps at the limit");
+  // The pre-auth gate from that IP is untouched: exactly 5 pass, the 6th is gated.
+  const preAuth = [];
+  for (let i = 0; i < 6; i++) preAuth.push(await cap("pre_auth", ip, env));
+  assert.deepEqual(preAuth, [false, false, false, false, false, true],
+    "the pre-auth gate must count only pre-auth requests — telemetry charges must not lock the IP out of key verification");
+  // ...and the reverse, on a second IP: pre-auth charges do not consume the telemetry cap.
+  const ip2 = "203.0.113.51";
+  for (let i = 0; i < 10; i++) await cap("pre_auth", ip2, env);
+  assert.equal(await cap("rate_limited_telemetry", ip2, env), false, "pre-auth charges must not consume the telemetry cap");
+});
+
+test("S-F1 STATIC: every per-IP counter prefix is unique across PER_IP_MINUTE_CAPS and RATE_LIMIT_CLASSES (one counter, one purpose)", () => {
+  const capsSrc = sliceBetween("const PER_IP_MINUTE_CAPS = {", "} as const;", "PER_IP_MINUTE_CAPS");
+  const classesSrc = sliceBetween("const RATE_LIMIT_CLASSES = {", "} as const;", "RATE_LIMIT_CLASSES");
+  const prefixes = [...(capsSrc + classesSrc).matchAll(/prefix:\s*"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(prefixes.includes("pra") && prefixes.includes("rl") && prefixes.includes("rlp") && prefixes.length >= 4,
+    `expected the pra/rl/rlp rows plus the telemetry cap, got ${prefixes}`);
+  assert.equal(new Set(prefixes).size, prefixes.length, `counter prefixes must be unique, got ${prefixes}`);
 });
 
 test("G-3 STATIC: both RATE_LIMITED 429 jsonError call sites pass a retry-after header AND a numeric retry_after_seconds body field (C4, #43)", () => {
