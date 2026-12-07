@@ -10,7 +10,7 @@
  * prefix), applied at admission; max_depth is enforced once, as hops, inside the crawl;
  * the per-prefix diversity cap defers URLs (fills remaining slots later), never drops them.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import axios from "axios";
 import { novadaMap } from "../../src/tools/map.js";
 
@@ -18,6 +18,7 @@ vi.mock("axios");
 const mockedAxios = vi.mocked(axios);
 
 beforeEach(() => { vi.clearAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); });
 
 function page(hrefs: string[]): string {
   return `<html><body><p>${"word ".repeat(30)}</p>${hrefs.map(h => `<a href="${h}">link</a>`).join("")}</body></html>`;
@@ -255,7 +256,9 @@ describe("I-01 round 2: search picks from the whole pool, then trims to the limi
     const result = await novadaMap({ url: "https://books.toscrape.com", limit: 10, search: "genre" });
     expect(listed(result)).toHaveLength(10);
     expect(result).toContain("urls:10 (filtered by \"genre\"");
-    expect(result).toMatch(/map_partial urls:10 reason:limit_reached \| 50 crawled URLs match "genre"/);
+    // Round 3 (orchestrator decision): the crawl now stops at `limit` matches, so the result is
+    // labelled by the early stop instead of "50 crawled URLs match" (it no longer sees all 50).
+    expect(result).toMatch(/map_partial urls:10 reason:limit_reached \| crawl stopped once 10 URLs matching "genre" were found/);
     expect(result).not.toContain("Under-delivery");
   });
 
@@ -318,5 +321,136 @@ describe("I-01 round 2: limit 1 is not an SPA", () => {
     serveSite({ "/": [] });
     const result = await novadaMap({ url: "https://spa.example.com" });
     expect(result).toContain("JavaScript SPA");
+  });
+});
+
+// ─── Round 3 (review round 2, 2026-12-07): search stops early; deadline text; hint counts ──
+
+/** Page fetches only (robots/sitemap probes excluded). */
+function pageFetches(): number {
+  return fetchedPaths().filter(p => !/robots\.txt$|sitemap/i.test(p)).length;
+}
+
+describe("I-01 round 3: search stops crawling once `limit` matches are found", () => {
+  it("many matches ('genre', limit 10): fetches no more pages than the same call without search", async () => {
+    serveSite({ "/": BOOKS_HOME, "/index.html": BOOKS_HOME });
+    await novadaMap({ url: "https://books.toscrape.com", limit: 10 });
+    const withoutSearch = pageFetches();
+    vi.clearAllMocks();
+    serveSite({ "/": BOOKS_HOME, "/index.html": BOOKS_HOME });
+    const result = await novadaMap({ url: "https://books.toscrape.com", limit: 10, search: "genre" });
+    expect(listed(result)).toHaveLength(10);
+    expect(pageFetches()).toBeLessThanOrEqual(withoutSearch);
+    expect(result).toContain("map_partial urls:10 reason:limit_reached");
+    expect(result).toContain('crawl stopped once 10 URLs matching "genre" were found');
+  });
+
+  it("the seed counts as a match: seed matches the search and limit 1 → no page fetched", async () => {
+    serveSite({ "/docs": ["/docs/a", "/docs/b"] });
+    const result = await novadaMap({ url: "https://seed.example.com/docs", limit: 1, search: "docs" });
+    expect(listed(result)).toEqual(["https://seed.example.com/docs"]);
+    expect(pageFetches()).toBe(0);
+  });
+
+  it("early stop also applies while promoting held-back links (matches only among deferred links)", async () => {
+    // 20 non-matching /docs links fill the per-prefix quota (crawl cap 100 → 20 per prefix);
+    // the 20 matching ones are deferred. Promotion must stop after `limit` (3) matches.
+    const home = [...Array.from({ length: 20 }, (_, i) => `/docs/other-${i}`), ...Array.from({ length: 20 }, (_, i) => `/docs/match-${i}`)];
+    serveSite({ "/": home });
+    const result = await novadaMap({ url: "https://defer.example.com", limit: 3, search: "match" });
+    expect(listed(result)).toEqual([0, 1, 2].map(i => `https://defer.example.com/docs/match-${i}`));
+    expect(result).toContain('urls:3 (filtered by "match" from 24 total)'); // seed + 20 + 3 promoted
+    expect(pageFetches()).toBeLessThanOrEqual(24);
+  });
+
+  it("rare match ('poetry', limit 10) is still found, within the 100-URL pool", async () => {
+    serveSite({ "/": BOOKS_HOME_POETRY, "/index.html": BOOKS_HOME_POETRY });
+    const result = await novadaMap({ url: "https://books.toscrape.com", limit: 10, search: "poetry" });
+    expect(listed(result)).toEqual(["https://books.toscrape.com/catalogue/category/books/poetry_23/index.html"]);
+    expect(pageFetches()).toBeLessThan(100);
+  });
+
+  it("no match: crawl is bounded by the 100-URL pool (fetches < 100)", async () => {
+    // Every page links to 10 fresh pages, so only the pool cap can stop the crawl.
+    mockedAxios.get.mockImplementation(async (url: unknown) => {
+      const u = new URL(String(url));
+      if (/robots\.txt$|sitemap/i.test(u.pathname)) throw new Error("404");
+      const base = u.pathname === "/" ? "" : u.pathname;
+      const hrefs = Array.from({ length: 10 }, (_, i) => `${base}/n${i}`);
+      return { data: page(hrefs), status: 200, headers: {}, config: {} as never, statusText: "OK" };
+    });
+    const result = await novadaMap({ url: "https://tree.example.com", limit: 10, max_depth: 5, search: "zzz" });
+    expect(pageFetches()).toBeLessThan(100);
+    expect(result).toContain("No URLs found");
+    expect(result).toContain("Only the first 100 crawled URLs were searched");
+  });
+
+  it("no match on a slow site: the 45 s deadline stops the crawl; text says N crawled, 0 matched", async () => {
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    mockedAxios.get.mockImplementation(async (url: unknown) => {
+      const u = new URL(String(url));
+      if (/robots\.txt$|sitemap/i.test(u.pathname)) throw new Error("404");
+      clock += 10_000; // every page fetch costs 10 s of (fake) wall-clock
+      const base = u.pathname === "/" ? "" : u.pathname;
+      const hrefs = Array.from({ length: 10 }, (_, i) => `${base}/n${i}`);
+      return { data: page(hrefs), status: 200, headers: {}, config: {} as never, statusText: "OK" };
+    });
+    const result = await novadaMap({ url: "https://slow.example.com", limit: 10, max_depth: 5, search: "zzz" });
+    expect(pageFetches()).toBeLessThanOrEqual(10); // seed + at most one batch of 5 before 45 s
+    expect(result).toContain("discovery:crawl:partial");
+    expect(result).toMatch(/partial: (\d+) crawled, 0 matched "zzz" \(stopped at time limit\)/);
+    const n = Number(/partial: (\d+) crawled/.exec(result)![1]);
+    expect(n).toBeGreaterThan(1);
+    expect(result).not.toContain("0 URLs found");
+  });
+
+  it("mirror: deadline with nothing discovered (no search) keeps the '0 URLs found' wording", async () => {
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    mockedAxios.get.mockImplementation(async (url: unknown) => {
+      const u = new URL(String(url));
+      clock += 60_000; // the robots/sitemap probes alone exhaust the budget
+      throw new Error(`404 ${u.pathname}`);
+    });
+    const result = await novadaMap({ url: "https://dead.example.com", limit: 10, search: "zzz" });
+    expect(result).toContain("partial: deadline reached, 0 URLs found");
+  });
+});
+
+describe("I-01 round 3: 'remove search' hints never promise more than `limit`", () => {
+  it("sitemap: 41 URLs in scope, limit 10 → hint offers 10 of the 41, not all 41", async () => {
+    const urls = [...Array.from({ length: 40 }, (_, i) => `https://sm.example.com/page-${i}`), "https://sm.example.com/docs/poetry"];
+    const xml = `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map(u => `<url><loc>${u}</loc></url>`).join("")}</urlset>`;
+    mockedAxios.get.mockImplementation(async (url: unknown) => {
+      if (new URL(String(url)).pathname === "/sitemap.xml") return { data: xml, status: 200, headers: {}, config: {} as never, statusText: "OK" };
+      throw new Error("404");
+    });
+    const result = await novadaMap({ url: "https://sm.example.com", limit: 10, search: "poetry" });
+    expect(result).toContain("Remove 'search' param to see 10 of the 41 discovered URLs.");
+    expect(result).not.toContain("see all 41");
+  });
+
+  it("sitemap: more matches than the limit → header and list are trimmed to the limit", async () => {
+    const urls = Array.from({ length: 15 }, (_, i) => `https://sm3.example.com/api/endpoint-${i}`);
+    const xml = `<?xml version="1.0"?><urlset>${urls.map(u => `<url><loc>${u}</loc></url>`).join("")}</urlset>`;
+    mockedAxios.get.mockImplementation(async (url: unknown) => {
+      if (new URL(String(url)).pathname === "/sitemap.xml") return { data: xml, status: 200, headers: {}, config: {} as never, statusText: "OK" };
+      throw new Error("404");
+    });
+    const result = await novadaMap({ url: "https://sm3.example.com", limit: 3, search: "endpoint" });
+    expect(listed(result)).toHaveLength(3);
+    expect(result).toContain('urls:3 (filtered by "endpoint" from 15 total)');
+  });
+
+  it("mirror: pool smaller than the limit still says 'all N'", async () => {
+    const urls = Array.from({ length: 12 }, (_, i) => `https://sm2.example.com/page${i}`);
+    const xml = `<?xml version="1.0"?><urlset>${urls.map(u => `<url><loc>${u}</loc></url>`).join("")}</urlset>`;
+    mockedAxios.get.mockImplementation(async (url: unknown) => {
+      if (new URL(String(url)).pathname === "/sitemap.xml") return { data: xml, status: 200, headers: {}, config: {} as never, statusText: "OK" };
+      throw new Error("404");
+    });
+    const result = await novadaMap({ url: "https://sm2.example.com", limit: 30, search: "nomatch" });
+    expect(result).toContain("Remove the 'search' filter to see all 12 discovered URLs.");
   });
 });
