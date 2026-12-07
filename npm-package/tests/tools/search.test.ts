@@ -323,7 +323,9 @@ describe("novadaSearch", () => {
     expect(result).toContain("exclude_social:true");
   });
 
-  it("exclude_social on an all-social SERP reports no results", async () => {
+  // G3 (2026-12-07): upstream DID return rows here — reporting "No results
+  // found" was false. The contract is now: 0 results + the honest reason.
+  it("exclude_social on an all-social SERP reports 0 results with the reason (never No results found)", async () => {
     mockGoogleSuccess([
       { title: "X post", url: "https://x.com/acme", description: "tweet" },
       { title: "Reddit thread", url: "https://www.reddit.com/r/acme/x", description: "thread" },
@@ -333,7 +335,9 @@ describe("novadaSearch", () => {
       { query: "acme-allsocial-unique", engine: "google", num: 10, country: "", language: "", exclude_social: true },
       API_KEY
     );
-    expect(result).toContain("No results found for:");
+    expect(result).toContain("results:0");
+    expect(result).not.toContain("No results found");
+    expect(result).toContain("dropped:excluded_social=2");
   });
 
   it("source_type=research appends social/PR exclusions to the query", async () => {

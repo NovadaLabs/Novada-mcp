@@ -3,7 +3,7 @@
  *
  * Independent review of the round-1 golden-baseline regeneration (commit
  * 2ff7ddc) traced a real, reachable defect: decrementQuota/rateLimitExceeded/
- * preAuthRateLimitExceeded called `kv.incr`/`kv.expire` directly with NO
+ * preAuthRateLimitExceeded (now perIpMinuteCapExceeded) called `kv.incr`/`kv.expire` directly with NO
  * try/catch — the one class of KV call in this file inconsistent with its own
  * documented policy ("a KV hiccup here must never block the auth decision
  * already made", already honored by cacheTokenVerify, validateToken's cached-
@@ -24,7 +24,7 @@
  *
  * Fix: one shared `kvFailOpen(evt, fallback, op)` wrapper, used by both
  * remaining call sites. This file extracts and EXECUTES the real kvFailOpen +
- * preAuthRateLimitExceeded + rateLimitExceeded (not reimplementations)
+ * perIpMinuteCapExceeded + rateLimitExceeded (not reimplementations)
  * against both a THROWING kv mock (proving fail-open: the function returns
  * its documented fallback instead of throwing) and a HEALTHY kv mock (mirror
  * row: proving the fix didn't neuter the real behavior — rate limits still
@@ -66,12 +66,21 @@ function extractKvFailOpen() {
 // mcp.ts (it was decrementQuota/refundQuota's own KV-key helper, deleted
 // along with the monthly free-call cap).
 
-function extractPreAuthRateLimitExceeded(kv, kvFailOpen) {
-  const SIG = "async function preAuthRateLimitExceeded(ip: string, env: Env): Promise<boolean> {";
-  const code = sliceUpTo(SIG, "\n}\n", "preAuthRateLimitExceeded")
-    .replace(SIG, "return async (ip, env) => {");
-  return new Function("kv", "kvFailOpen", `${code}\n};`)(kv, kvFailOpen);
+const CAP_SIG = "async function perIpMinuteCapExceeded(cap: PerIpMinuteCap, ip: string, env: Env): Promise<boolean> {";
+
+/** S-F1: the pre-auth gate and the 429-telemetry cap are rows of one table
+ *  (PER_IP_MINUTE_CAPS) served by perIpMinuteCapExceeded — extract both REAL
+ *  declarations; the TypeScript compiler strips the types. */
+function extractPerIpMinuteCapExceeded(kv, kvFailOpen) {
+  const src = [
+    sliceUpTo("const PER_IP_MINUTE_CAPS = {", "} as const;", "PER_IP_MINUTE_CAPS") + "} as const;",
+    "type PerIpMinuteCap = keyof typeof PER_IP_MINUTE_CAPS;",
+    sliceUpTo(CAP_SIG, "\n}\n", "perIpMinuteCapExceeded") + "\n}",
+  ].join("\n");
+  const js = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function("kv", "kvFailOpen", `${js}\nreturn perIpMinuteCapExceeded;`)(kv, kvFailOpen);
 }
+const CAP_ROWS = ["pre_auth", "rate_limited_telemetry"];
 
 function extractRateLimitExceeded(kv, kvFailOpen) {
   // #43: the limiter reads a class table and a refund helper — extract the REAL
@@ -138,22 +147,25 @@ async function withSilencedConsoleError(fn) {
   try { return await fn(); } finally { console.error = realConsoleError; }
 }
 
-// ─── preAuthRateLimitExceeded ─────────────────────────────────────────────────
+// ─── perIpMinuteCapExceeded (pre-auth gate + 429 telemetry cap) ─────────────────────────────────────────────────
 
-test("preAuthRateLimitExceeded: KV THROWING on incr -> fails open (returns false, never throws)", async () => {
-  const fn = extractPreAuthRateLimitExceeded(makeThrowingKv(), kvFailOpen);
-  const result = await withSilencedConsoleError(() => fn("203.0.113.1", { RATE_LIMIT_PER_MIN: "60" }));
-  assert.equal(result, false, "a KV outage must never falsely rate-limit a legitimate caller");
-});
+for (const row of CAP_ROWS) {
+  test(`perIpMinuteCapExceeded(${row}): KV THROWING on incr -> fails open (returns false, never throws)`, async () => {
+    const fn = extractPerIpMinuteCapExceeded(makeThrowingKv(), kvFailOpen);
+    const result = await withSilencedConsoleError(() => fn(row, "203.0.113.1", { RATE_LIMIT_PER_MIN: "60" }));
+    assert.equal(result, false, "a KV outage must never falsely rate-limit a legitimate caller");
+  });
 
-test("MIRROR: preAuthRateLimitExceeded: KV HEALTHY -> still counts and gates at the real threshold", async () => {
-  const kv = makeHealthyKv();
-  const fn = extractPreAuthRateLimitExceeded(kv, kvFailOpen);
-  const env = { RATE_LIMIT_PER_MIN: "2" };
-  const results = [];
-  for (let i = 0; i < 3; i++) results.push(await fn("203.0.113.2", env));
-  assert.deepEqual(results, [false, false, true], "fail-open must not weaken real counting when KV is healthy");
-});
+  test(`MIRROR: perIpMinuteCapExceeded(${row}): KV HEALTHY -> still counts and gates at the real threshold`, async () => {
+    const kv = makeHealthyKv();
+    const fn = extractPerIpMinuteCapExceeded(kv, kvFailOpen);
+    const env = { RATE_LIMIT_PER_MIN: "2" };
+    const results = [];
+    for (let i = 0; i < 3; i++) results.push(await fn(row, "203.0.113.2", env));
+    assert.deepEqual(results, [false, false, true], "fail-open must not weaken real counting when KV is healthy");
+    assert.equal(kv.keys().length, 1, "each cap row charges exactly one counter");
+  });
+}
 
 // ─── rateLimitExceeded ────────────────────────────────────────────────────────
 
@@ -302,9 +314,38 @@ test("#43 rateLimitExceeded: a failing REFUND never turns a rejection into an ad
 
 // ─── STATIC: every remaining call site actually routes through the shared helper ──
 
-test("STATIC: preAuthRateLimitExceeded/rateLimitExceeded each call kvFailOpen(", () => {
+for (const row of CAP_ROWS) {
+  test(`perIpMinuteCapExceeded(${row}): the charge that creates the minute key sets a 120 s TTL, later charges do not`, async () => {
+    const kv = makeHealthyKv();
+    const expires = [];
+    kv.expire = async (key, ttl) => { expires.push([key, ttl]); };
+    const fn = extractPerIpMinuteCapExceeded(kv, kvFailOpen);
+    for (let i = 0; i < 3; i++) await fn(row, "203.0.113.3", { RATE_LIMIT_PER_MIN: "60" });
+    assert.equal(expires.length, 1, `exactly one EXPIRE per minute key, got ${JSON.stringify(expires)}`);
+    assert.equal(expires[0][1], 120);
+    assert.equal(expires[0][0], kv.keys()[0], "the TTL is set on the key that was charged");
+  });
+
+  test(`perIpMinuteCapExceeded(${row}): a failing EXPIRE keeps the charge and is not reported as a KV failure (N2)`, async () => {
+    const kv = makeHealthyKv();
+    kv.expire = async () => { throw new Error("simulated EXPIRE failure"); };
+    const fn = extractPerIpMinuteCapExceeded(kv, kvFailOpen);
+    const logged = [];
+    const realErr = console.error;
+    console.error = (line) => { logged.push(String(line)); };
+    let results;
+    try {
+      results = [];
+      for (let i = 0; i < 3; i++) results.push(await fn(row, "203.0.113.4", { RATE_LIMIT_PER_MIN: "2" }));
+    } finally { console.error = realErr; }
+    assert.deepEqual(results, [false, false, true], "counting and gating are unaffected by a failed EXPIRE");
+    assert.equal(logged.filter((l) => l.includes("kv_failed")).length, 0, `EXPIRE failure must not go through the KV fail-open path, logged: ${logged}`);
+  });
+}
+
+test("STATIC: perIpMinuteCapExceeded/rateLimitExceeded each call kvFailOpen(", () => {
   for (const sig of [
-    "async function preAuthRateLimitExceeded(ip: string, env: Env): Promise<boolean> {",
+    CAP_SIG,
     "async function rateLimitExceeded(ip: string, env: Env, charge: RateLimitCharge): Promise<RateLimitClass | null> {",
   ]) {
     const body = sliceUpTo(sig, "\n}\n", sig);
@@ -314,7 +355,7 @@ test("STATIC: preAuthRateLimitExceeded/rateLimitExceeded each call kvFailOpen(",
 
 test("STATIC: no bare (unwrapped) kv.incr call remains in either of the two fixed functions", () => {
   for (const sig of [
-    "async function preAuthRateLimitExceeded(ip: string, env: Env): Promise<boolean> {",
+    CAP_SIG,
     "async function rateLimitExceeded(ip: string, env: Env, charge: RateLimitCharge): Promise<RateLimitClass | null> {",
   ]) {
     const body = sliceUpTo(sig, "\n}\n", sig);

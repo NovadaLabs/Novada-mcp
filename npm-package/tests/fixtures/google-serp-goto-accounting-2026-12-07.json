@@ -1,0 +1,222 @@
+{
+ "_note": "REDACTED live capture 2026-12-07 (G3 lane) - scraper.novada.com google.com/google_search inline submit responses (data.data.json[0].rest), recorded by running the origin/main f1f4ef0 build of novada_search against production upstream from the dev VM. Only organic rows (title/position/link/redirect_link/description/date/source/display_link) and search_information are kept; favicons, about_this_result, related, ai_overview, search_metadata (ids, spider_url) removed. No API key or account identifier present. captured_tool_output_header is the f1f4ef0 header line for the same response.",
+ "samples": {
+  "q089_week_no_organic": {
+   "params": {
+    "query": "EU AI Act enforcement",
+    "time_range": "week",
+    "num": 5
+   },
+   "captured_tool_output_header": "results:0 | engine:google",
+   "rest": {
+    "search_information": {
+     "total_results": "Aproximadamente 1 resultados",
+     "query_displayed": "EU AI Act enforcement",
+     "organic_results_state": "Results for exact spelling"
+    },
+    "spider_parameter": {
+     "engine": "google",
+     "num": "15",
+     "q": "EU AI Act enforcement",
+     "tbs": "qdr:w"
+    }
+   }
+  },
+  "q068_week_news_one_row": {
+   "params": {
+    "query": "EU AI Act enforcement",
+    "time_range": "week",
+    "source_type": "news",
+    "num": 5
+   },
+   "captured_tool_output_header": "results:1 | engine:google (via scraper-api) | source: live | reranked:true | search_id:search-1796647368625-1 | time:week | source:news | requested:5 returned:1",
+   "rest": {
+    "search_information": {
+     "total_results": "About 1 results",
+     "query_displayed": "EU AI Act enforcement",
+     "organic_results_state": "Results for exact spelling"
+    },
+    "spider_parameter": {
+     "engine": "google",
+     "num": "15",
+     "q": "EU AI Act enforcement",
+     "tbs": "qdr:w"
+    },
+    "organic": [
+     {
+      "title": "The EU AI Act crossed its main enforcement threshold. Its ...",
+      "position": 1,
+      "display_link": "https://dynamicdigital.live› read › ai-act-enforcement-is-...",
+      "source": "dynamicdigital.live",
+      "link": "https://dynamicdigital.live/read/ai-act-enforcement-is-here-but-the-toughest-system-rules-moved",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESmwEBxCJF16xzKCDG0LUWjO4yS8oLUArEc11E-0ap9qnEt7Ilv26p_Qoi7DhrJh4xc3YPmBQCOQ_43Fr9vOFMJU97B-9N8yc6v3gJFHDH1uOkdJqQyfFW0HeugFAlQcpWH-gTvL3ZzEDAYBPATbl25zSZ4Vvo69koAnT8noTnDm4qUznuLixm6Pqg2EHz0Ldnf_3kGenfR6EjpbNBqQ&ved=2ahUKEwjemYKBqcGYAxW2QzABHYd3I7oQFnoECBkQAQ&uoh=1",
+      "description": "6 days ago—Europe's AI governance regime crossed an important operational threshold on 2 August 2026. That is not the same thing as every high-risk requirement ...",
+      "date": "6 days ago"
+     }
+    ]
+   }
+  },
+  "q088_nofilter_9rows_7goto": {
+   "params": {
+    "query": "EU AI Act enforcement",
+    "num": 5
+   },
+   "captured_tool_output_header": "results:5 | engine:google (via scraper-api) | source: live | reranked:true | search_id:search-1796647378544-1 | goto_links_unresolved:7",
+   "rest": {
+    "search_information": {
+     "total_results": "Cerca de 14200000 resultados",
+     "query_displayed": "EU AI Act enforcement",
+     "organic_results_state": "Results for exact spelling"
+    },
+    "spider_parameter": {
+     "engine": "google",
+     "num": "15",
+     "q": "EU AI Act enforcement"
+    },
+    "organic": [
+     {
+      "title": "EU Artificial Intelligence Act | Up-to-date developments and ...",
+      "position": 1,
+      "display_link": "https://artificialintelligenceact.eu",
+      "source": "EU AI Act",
+      "link": "/goto?url=CAESYAHEIkXXODsu4OJ4QlmhQsa-PIhuHXMz7MjbrrA3OBIhNt9RpPBEEDV293Xi-5-r2hoeIKPLnVELGGvFWvzuvePEstoYMZACcuY-sTeXaBBvxhk0F2bu96b5UcQ3in7toA&gsessionid=b7Foj5QGOvhp3XEICajuKaqyxedSzZ8fxEWnpkc9cf6S8seLRKnogA",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESYAHEIkXXODsu4OJ4QlmhQsa-PIhuHXMz7MjbrrA3OBIhNt9RpPBEEDV293Xi-5-r2hoeIKPLnVELGGvFWvzuvePEstoYMZACcuY-sTeXaBBvxhk0F2bu96b5UcQ3in7toA&ved=2ahUKEwjspvKEqcGYAxULIEQIHUgKFhAQFnoECBcQAQ&uoh=1",
+      "description": "This page aims to provide an overview of theEU AI Act's enforcement provisionsrelating to Chapter V, namely the provisions that impose obligations on ..."
+     },
+     {
+      "title": "Governance and enforcement of the AI Act",
+      "position": 2,
+      "display_link": "https://digital-strategy.ec.europa.eu› ...",
+      "source": "Shaping Europe’s digital future",
+      "link": "https://digital-strategy.ec.europa.eu/en/policies/ai-act-governance-and-enforcement",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESjgEBxCJF11WWUnLZgzHHxeu3h3ZBM1raTn_5T_rYy3wFHhJRf6DT-8I5dO49tswFOCHjOv_haVeI0C5CiWuCZX4W9DDTHJdIwnSoEFa8xPlV_3rblzh4XGc-Z7xBPuXUL1QMrP8eY61zBRnnn-BiCeCy-DyNT1AO3uM-n4AnThSGubjfSmXd5vzhexb2Hiju&ved=2ahUKEwjspvKEqcGYAxULIEQIHUgKFhAQFnoECBkQAQ&uoh=1",
+      "description": "25 nov 2026—The AI Act's governance architecture is an essential pillar of its enforcement. The AI Office, established within the European Commission, ...",
+      "date": "25 nov 2026"
+     },
+     {
+      "title": "EU AI Act – Focus on Enforcement: the EU governance ...",
+      "position": 3,
+      "display_link": "https://cms.law› legal-updates",
+      "source": "CMS.law",
+      "link": "/goto?url=CAESmgEBxCJF1w_749rn767swzRuPKgXm8Vc6K-WbRESAxBsZt-vbelCh-cjm_zZuwLcWm8wRNgHx-CFbNIZ7fnEn4yesuHQm7-Fy4EDvFrL-L3oz5313kTfAoUE7nILlx6aG_sPnw-sW2Ida1NJafhYuWyX_bstZUB4Re2SzyTBvG6eX9AdcOb_28zUVy9kygR0myjpIQeIMKzj_ytw&gsessionid=b7Foj5QGOvhp3XEICajuKaqyxedSzZ8fxEWnpkc9cf6S8seLRKnogA",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESmgEBxCJF1w_749rn767swzRuPKgXm8Vc6K-WbRESAxBsZt-vbelCh-cjm_zZuwLcWm8wRNgHx-CFbNIZ7fnEn4yesuHQm7-Fy4EDvFrL-L3oz5313kTfAoUE7nILlx6aG_sPnw-sW2Ida1NJafhYuWyX_bstZUB4Re2SzyTBvG6eX9AdcOb_28zUVy9kygR0myjpIQeIMKzj_ytw&ved=2ahUKEwjspvKEqcGYAxULIEQIHUgKFhAQFnoECBoQAQ&uoh=1",
+      "description": "26 jul 2024—On 1 August 2024, the Regulation laying down harmonised rules on Artificial Intelligence (AI Act) will enter into force.",
+      "date": "26 jul 2024"
+     },
+     {
+      "title": "EU AI Act Section 3: Enforcement (Art. 74-84)",
+      "position": 4,
+      "display_link": "https://www.euaiact.com› chapter",
+      "source": "euaiact.com",
+      "link": "/goto?url=CAESXgHEIkXX1VRWEC-qZdprCk4zVvWS4UzKUGYP-6Oj-TTyesZ-q8xklhAVsqgebOzRG_nghV0kxbTXqxqnZ02gsXzdKFOpdWJOhfABQusl6eW5sG6Cd_xlfflaaQrz-sQ&gsessionid=b7Foj5QGOvhp3XEICajuKaqyxedSzZ8fxEWnpkc9cf6S8seLRKnogA",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESXgHEIkXX1VRWEC-qZdprCk4zVvWS4UzKUGYP-6Oj-TTyesZ-q8xklhAVsqgebOzRG_nghV0kxbTXqxqnZ02gsXzdKFOpdWJOhfABQusl6eW5sG6Cd_xlfflaaQrz-sQ&ved=2ahUKEwjspvKEqcGYAxULIEQIHUgKFhAQFnoECBgQAQ&uoh=1",
+      "description": "Section 3sets out the enforcement regime: the powers and procedures of market surveillance authorities, access to data and documentation, mutual assistance, ..."
+     },
+     {
+      "title": "High-level summary of the AI Act",
+      "position": 5,
+      "display_link": "https://artificialintelligenceact.eu› ...",
+      "source": "EU AI Act",
+      "link": "/goto?url=CAEScwHEIkXX4rzAvNesZWodoM5PqkBf7viRspU3JIaOeOTeuJ12XuGCZoOxv9xTL1gsBlXVZTI9ka6SlkoTtTEp_4J6LBaelmVPk_8FK1ProSt4vk9NKgCd17gO5hNxvl_htjAMt_C5weOLYsLlgJsWfOGdYcs&gsessionid=b7Foj5QGOvhp3XEICajuKaqyxedSzZ8fxEWnpkc9cf6S8seLRKnogA",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAEScwHEIkXX4rzAvNesZWodoM5PqkBf7viRspU3JIaOeOTeuJ12XuGCZoOxv9xTL1gsBlXVZTI9ka6SlkoTtTEp_4J6LBaelmVPk_8FK1ProSt4vk9NKgCd17gO5hNxvl_htjAMt_C5weOLYsLlgJsWfOGdYcs&ved=2ahUKEwjspvKEqcGYAxULIEQIHUgKFhAQFnoECFEQAQ&uoh=1",
+      "description": "Law enforcement:AI systems used to assess an individual's risk of becoming a crime victim. AI systems used as polygraphs. AI systems evaluating evidence ..."
+     },
+     {
+      "title": "EU AI Act Timeline and Enforcement - bastion.tech",
+      "position": 6,
+      "display_link": "https://bastion.tech› learn › time...",
+      "source": "bastion.tech",
+      "link": "/goto?url=CAESeQHEIkXX3QiWNdvwkntw3EzKYoH6yC4H3V-FPd_AqFCpfsv2MVVoTuG3O2_3t5Whsp2p1BR-Rc4p1VdCv7Tr-ezwbtaCxGluYopJQkz7e8UWqMmOt3LVbWRi5ZFC0uHb_oWWezwWUODsEl2HFqxedXB60poXkpuztzg&gsessionid=b7Foj5QGOvhp3XEICajuKaqyxedSzZ8fxEWnpkc9cf6S8seLRKnogA",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESeQHEIkXX3QiWNdvwkntw3EzKYoH6yC4H3V-FPd_AqFCpfsv2MVVoTuG3O2_3t5Whsp2p1BR-Rc4p1VdCv7Tr-ezwbtaCxGluYopJQkz7e8UWqMmOt3LVbWRi5ZFC0uHb_oWWezwWUODsEl2HFqxedXB60poXkpuztzg&ved=2ahUKEwjspvKEqcGYAxULIEQIHUgKFhAQFnoECFUQAQ&uoh=1",
+      "description": "19 nov 2026—The EU AI Act entered into force on August 1, 2024, but implementation follows a phased timeline extending through 2027.",
+      "date": "19 nov 2026"
+     },
+     {
+      "title": "Enforcement / fines in the European Union - AI Laws of ...",
+      "position": 7,
+      "display_link": "https://intelligence.dlapiper.com› ...",
+      "source": "DLA Piper Intelligence",
+      "link": "https://intelligence.dlapiper.com/artificial-intelligence/?t=08-enforcement&c=EU",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESiwEBxCJF17Y-PUDOV31wy8yEYYMd9L99R7UFWYqRMiCF5n_llqZQA0e2jGhDwaL0-90pbL_HzKGYxFjtv8hvw2IniNFqOdtZlFrGvZQvxD7UK4s-TXANSCQJDPDxQCiaC_i-y5DbhiTfTZi6LB5jeMdlGm7b10sJ6eEVxX0dHCQ1awOSnmjpT8vayHzM&ved=2ahUKEwjspvKEqcGYAxULIEQIHUgKFhAQFnoECFcQAQ&uoh=1",
+      "description": "TheEU AI Actenforces compliance through a structured framework of fines and sanctions, varying in severity based on the nature of the non-compliance. Member ..."
+     },
+     {
+      "title": "Enforcement of the AI Act",
+      "position": 8,
+      "display_link": "https://thefuturesociety.org› enf...",
+      "source": "The Future Society",
+      "link": "/goto?url=CAESfQHEIkXXkulhhnP1ww3aJAa0Rinf9EP8z9Kl0k62VE4lsDrN515P8S_cp-y0pYkVGzmCnsr9F4a2dIC0wJamXRtp_wS4feXaN09UIT9QG_ohDlrT3uE9dChmcr6i21rVoenM7kOUemKMcHfIJh5_5Ln5s5XfFwohZ3bmXB2B&gsessionid=b7Foj5QGOvhp3XEICajuKaqyxedSzZ8fxEWnpkc9cf6S8seLRKnogA",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESfQHEIkXXkulhhnP1ww3aJAa0Rinf9EP8z9Kl0k62VE4lsDrN515P8S_cp-y0pYkVGzmCnsr9F4a2dIC0wJamXRtp_wS4feXaN09UIT9QG_ohDlrT3uE9dChmcr6i21rVoenM7kOUemKMcHfIJh5_5Ln5s5XfFwohZ3bmXB2B&ved=2ahUKEwjspvKEqcGYAxULIEQIHUgKFhAQFnoECFYQAQ&uoh=1",
+      "description": "As important as theEU AI Act'senactment will be itsenforcement.Enforcementis critical for theAct'scredibility on the market: if the legislation is ..."
+     },
+     {
+      "title": "EU AI Act enforcement starts August 2026. I spent a ...",
+      "position": 9,
+      "display_link": "6 comentarios  ·  hace 8 meses",
+      "source": "Reddit · r/SaaS",
+      "link": "/goto?url=CAESmwEBxCJF1yZ_DsggkNfWbDs6yBEKu4oNgVLBm1IU60sVAkntkF0cgdHw8TuZWNtZ8IgQnu9WhWsctroeEyblZBXL4VUyetmG6I3Noht00CTNG0kTdA2I2mM1A7590L27IhFz9NK0nBzpRgJiymIqKUx6x4_FFBwdfi_y32C7Ek49_mxsfsRXSFbYkM7vK0-uJ52xtmQbEYxpQ9z1xQ&gsessionid=b7Foj5QGOvhp3XEICajuKaqyxedSzZ8fxEWnpkc9cf6S8seLRKnogA",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESmwEBxCJF1yZ_DsggkNfWbDs6yBEKu4oNgVLBm1IU60sVAkntkF0cgdHw8TuZWNtZ8IgQnu9WhWsctroeEyblZBXL4VUyetmG6I3Noht00CTNG0kTdA2I2mM1A7590L27IhFz9NK0nBzpRgJiymIqKUx6x4_FFBwdfi_y32C7Ek49_mxsfsRXSFbYkM7vK0-uJ52xtmQbEYxpQ9z1xQ&ved=2ahUKEwjspvKEqcGYAxULIEQIHUgKFhAQFnoECFkQAQ&uoh=1",
+      "description": "The EU AI Act has a hard enforcement date:August 2, 2026. It applies to you if any of your users are in Europe even if you're US-based."
+     }
+    ]
+   }
+  },
+  "q008_nofilter_4rows_2goto": {
+   "params": {
+    "query": "Node.js current LTS version release schedule",
+    "num": 5
+   },
+   "captured_tool_output_header": "results:4 | engine:google (via scraper-api) | source: live | reranked:true | search_id:search-1796647373632-1 | requested:5 returned:4 | goto_links_unresolved:2",
+   "rest": {
+    "search_information": {
+     "total_results": "Aproximadamente 24.900 resultados",
+     "query_displayed": "Node.js current LTS version release schedule",
+     "organic_results_state": "Results for exact spelling"
+    },
+    "spider_parameter": {
+     "engine": "google",
+     "num": "15",
+     "q": "Node.js current LTS version release schedule"
+    },
+    "organic": [
+     {
+      "title": "Node.js Releases",
+      "position": 1,
+      "display_link": "https://nodejs.org› about › previ...",
+      "source": "Node.js",
+      "link": "https://nodejs.org/en/about/previous-releases",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESaAHEIkXXRdV5_vWXlZI7T4klbRN-e8xZhF1qcCZufwaBnZz-tDL5ToIhe-iAN0QW7Y4tETAgmTZA3QpbfXy8_1oM11BlszAstK6jYqGw5wafKes05OIPaUehU03tRNXOsOc1l-g2pbkm&ved=2ahUKEwip7_GCqcGYAxW8l2oFHdLIMPMQFnoECBQQAQ&uoh=1",
+      "description": "Starting withNode.js27, thereleasecycle will be annual and every majorversionwill move toLTSstatus after its six-monthCurrentphase (and six additional ..."
+     },
+     {
+      "title": "Node.js Release Schedule and Release Dates: 26, 27 and LTS ...",
+      "position": 2,
+      "display_link": "https://www.nihardaily.com› no...",
+      "source": "nihardaily.com",
+      "link": "/goto?url=CAESigEBxCJF12JBj5xaTSd-6AvDSK9ayRuelTfLAk6RI4_DlH5AyASQI633mGv_DkWQLQeS-HPQoWF21rasaNdt4vmmrPU54C3sgXnqgIIBGtrtYTDYY8xG4xfKV_0b4Anlk2ldZybU-oP-MkiWbIVH0uoAqzZOs_UdFRomLng6MrX647QZDCOd5TnNdVI&gsessionid=HktZYRERMfdp2u95CODx81YlrppcF0vBmUTdscOmWQtqjd4Mo9XBpQ",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESigEBxCJF12JBj5xaTSd-6AvDSK9ayRuelTfLAk6RI4_DlH5AyASQI633mGv_DkWQLQeS-HPQoWF21rasaNdt4vmmrPU54C3sgXnqgIIBGtrtYTDYY8xG4xfKV_0b4Anlk2ldZybU-oP-MkiWbIVH0uoAqzZOs_UdFRomLng6MrX647QZDCOd5TnNdVI&ved=2ahUKEwip7_GCqcGYAxW8l2oFHdLIMPMQFnoECBUQAQ&uoh=1",
+      "description": "Node.js drops the odd/even rule, so every yearly release is now LTS-eligible, and version numbers track the release year:27.0.0 in 2027, 28.0.0 in 2028."
+     },
+     {
+      "title": "Node.js LTS Schedule: Current vs Active vs Maintenance - OSSeva",
+      "position": 3,
+      "display_link": "https://www.osseva.io› Blog",
+      "source": "osseva.io",
+      "link": "/goto?url=CAESaQHEIkXXESBflSKaTgQI0BAFd0RbvJAYzJMzkC4FIKk09W8zMzy1EwTtlPli1MWcdqqU6mbvrCZ-e8q2JQl-NnCkiHh6HAhU_bwpvNjf2Rzp3FmyvACMwdVDHHUT2nGX0EI0p9qajI1C7A&gsessionid=HktZYRERMfdp2u95CODx81YlrppcF0vBmUTdscOmWQtqjd4Mo9XBpQ",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESaQHEIkXXESBflSKaTgQI0BAFd0RbvJAYzJMzkC4FIKk09W8zMzy1EwTtlPli1MWcdqqU6mbvrCZ-e8q2JQl-NnCkiHh6HAhU_bwpvNjf2Rzp3FmyvACMwdVDHHUT2nGX0EI0p9qajI1C7A&ved=2ahUKEwip7_GCqcGYAxW8l2oFHdLIMPMQFnoECBgQAQ&uoh=1",
+      "description": "Node.js 26 becomes LTS on 28 October 2026and is supported until 30 April 2029. Node.js 20 reached end of life on 30 April 2026. From Node.js 27, the project ..."
+     },
+     {
+      "title": "Node.js 26 LTS: what is new and which version to pick",
+      "position": 4,
+      "display_link": "https://www.codeworlds.com› n...",
+      "source": "CodeWorlds",
+      "link": "https://www.codeworlds.com/en/collections/news/node-js-26-lts-and-github-universe-2026-2026-10-28",
+      "redirect_link": "https://www.google.com/url?sa=t&source=web&rct=j&opi=89978449&url=CAESnAEBxCJF149LExZ158yiD_HY6jfzpc57VfBHaiXCD6n9p55PBuvxbmOHq0qEWPnYboa-7kVNlB-HEaC_GI1sXGqJ5RNQqnmWL7QG62UUiSNK-BwSoKgscltN9u0YVO2gpFPfj-cdUjtr7Ry04sap8pINxOCLxgMRDXAXAW65rME6qNvAE13jUd2F3TF0ZOgaegGAp7YzRasfexPf_Hc&ved=2ahUKEwip7_GCqcGYAxW8l2oFHdLIMPMQFnoECFIQAQ&uoh=1",
+      "description": "Node.js 26 is now an LTS releasewith fixes until 2029. See what it includes, when to upgrade, and what GitHub, Next.js and VS Code shipped on October 28."
+     }
+    ]
+   }
+  }
+ }
+}
