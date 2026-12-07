@@ -147,7 +147,7 @@ async function withSilencedConsoleError(fn) {
   try { return await fn(); } finally { console.error = realConsoleError; }
 }
 
-// ─── preAuthRateLimitExceeded ─────────────────────────────────────────────────
+// ─── perIpMinuteCapExceeded (pre-auth gate + 429 telemetry cap) ─────────────────────────────────────────────────
 
 for (const row of CAP_ROWS) {
   test(`perIpMinuteCapExceeded(${row}): KV THROWING on incr -> fails open (returns false, never throws)`, async () => {

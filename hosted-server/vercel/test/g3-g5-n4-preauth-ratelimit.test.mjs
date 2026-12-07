@@ -62,7 +62,7 @@ function sliceBetween(startAnchor, endAnchor, label) {
   return mcpSrc.slice(start, end);
 }
 
-// ─── Layer 1: BEHAVIORAL — extract-and-execute the REAL preAuthRateLimitExceeded ──
+// ─── Layer 1: BEHAVIORAL — extract-and-execute the REAL pre-auth gate (perIpMinuteCapExceeded, pre_auth row) ──
 
 /** In-memory KV mock honoring the exact subset of the @vercel/kv API the gate uses. */
 function makeMockKv() {
