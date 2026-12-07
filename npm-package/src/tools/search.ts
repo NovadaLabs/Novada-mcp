@@ -930,6 +930,10 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
   }
 
   let results: NovadaSearchResult[] = scraperResults;
+  // G3: engines an agent could still switch to — every engine hint below
+  // (empty branch, all-urls-unavailable warning) lists only these, never the
+  // engine that was just used (068 suggested engine="google" after google).
+  const untriedEngines = [...SCRAPER_SEARCH_ENGINES].filter(e => !enginesTried.includes(e));
 
   // G3 (2026-12-07, Q-quality I-02): every upstream row is accounted for —
   // upstream_rows = returned + Σ dropped[reason]. Rows without a usable url
@@ -987,7 +991,6 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
     //     say so, with the count and the filter — never "No results found".
     // The engine hint only names engines NOT already tried (068 told the agent
     // to try engine="google" — the engine it had just used).
-    const untriedEngines = [...SCRAPER_SEARCH_ENGINES].filter(e => !enginesTried.includes(e));
     const engineHint = untriedEngines.length
       ? `Try a different engine: ${untriedEngines.map(e => `engine="${e}"`).join(" or ")}.`
       : "";
@@ -1117,8 +1120,7 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
   if (allUrlsUnavailable) {
     const noLinkRows = reranked.filter((r) => (r as FlaggedSearchResult).url_unavailable_reason === "no_link").length;
     const gotoRows = reranked.length - noLinkRows;
-    const otherEngines = [...SCRAPER_SEARCH_ENGINES].filter(e => !enginesTried.includes(e));
-    const tryOther = otherEngines.length ? `, or try ${otherEngines.map(e => `engine="${e}"`).join(" / ")}` : "";
+    const tryOther = untriedEngines.length ? `, or try ${untriedEngines.map(e => `engine="${e}"`).join(" / ")}` : "";
     urlUnavailableWarning = noLinkRows === 0
       ? `all ${reranked.length} result(s) could not be resolved to a real URL — Google's redirect-resolution ` +
         `step failed for every result in this batch (titles and snippets are still included). ` +
