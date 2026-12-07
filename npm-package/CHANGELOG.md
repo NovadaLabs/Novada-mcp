@@ -6,6 +6,11 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+### Fixed
+- **Hosted server (`mcp.novada.com`): no more false "not-yet-verified API key" lockouts.** After more than 60 rate-limited requests from one IP in a minute, valid keys behind that IP could get a misleading 429 "missing, invalid or not-yet-verified API key" (even for tools/list or a tool call with budget left) until the minute rolled over. The 429 telemetry cap no longer shares the pre-auth counter. Rejection telemetry for 401 and 429 is capped separately (up to 2×60 rows per IP per minute).
+- **`novada_map` no longer returns almost nothing on sites with deep paths.** `max_depth` now limits link hops only (it was also applied as a path-depth filter, so a site whose links are 3–5 segments deep returned 1–2 URLs with a false "fewer crawlable links" notice). Links held back by the per-section cap are used to fill free slots instead of being dropped. A crawl that stops at `limit` reports `map_partial reason:limit_reached`; `limit:1` returns one URL; with `search`, map keeps crawling (up to 100 URLs / ~45 s) until `limit` matches are found instead of filtering only the first `limit` URLs.
+- **`novada_search` accounts for every upstream result.** Results without a usable link are kept and flagged (`url_unavailable`), never skipped. When fewer results come back than upstream sent, or than `num` asked for, the header and JSON show `upstream_rows` and `dropped`, with reasons `duplicate`, `excluded_social` and `more_available`. `goto_links_unresolved` counts only returned results. "No results found" appears only when upstream sent nothing, and it names the date or domain filter to relax. The all-links-unavailable warning gives the real reason (unresolved Google redirect vs. no link from upstream). No hint suggests an engine that was already tried.
+
 ### Changed
 - **`novada_map`: a sub-path start URL (e.g. `https://example.com/docs`) now crawls only inside that sub-path** when the site has no sitemap. Links outside it are neither listed nor followed, so they no longer use up `limit`.
 
