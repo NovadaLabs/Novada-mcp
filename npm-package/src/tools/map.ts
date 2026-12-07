@@ -48,7 +48,9 @@ function matchesSearchTokens(url: string, tokens: string[]): boolean {
  *  - basePath: the seed's path segments (e.g. /docs/api → ["docs","api"]). Empty = whole site.
  *  - A discovered URL is in scope iff its segments start with basePath AND it lies no more
  *    than `maxDepth` segments BELOW basePath. This makes a seed sub-path actually scope the
- *    map, and makes max_depth bound discovered URLs even on the sitemap branch (finding #17). */
+ *    map (finding #17). A finite segment-depth `maxDepth` is used ONLY on the sitemap branch
+ *    for a sub-path seed (no hops exist there); the BFS branch passes Infinity because its
+ *    max_depth is link HOPS, enforced inside parallelBfsCrawl (I-01). */
 interface PathScope {
   basePath: string[];
   maxDepth: number;
@@ -243,8 +245,16 @@ async function novadaMapInner(
     // BFS respects max_depth (each hop = one depth level) — depth IS meaningful here.
     // Share the ONE overall map deadline (already partly consumed by the sitemap phase)
     // so sitemap-probe + BFS together never exceed the hosted wall-clock.
-    const bfsResult = await parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, mapDeadline);
-    discovered = bfsResult.urls.filter(u => inScope(u, scope));
+    //
+    // I-01 (2026-12-07): max_depth is enforced ONCE, as link hops, inside the crawl. The
+    // scope applied here (and at BFS admission) is the path PREFIX only — never path-segment
+    // depth. Applying `scope.maxDepth` as a segment filter made deep-path sites (books.toscrape.com:
+    // every link 3–5 segments deep) map to "/" + "/index.html" with a false "fewer links" notice.
+    // Admission uses the same predicate so out-of-prefix URLs never use up the limit.
+    const bfsScope: PathScope = { basePath: scope.basePath, maxDepth: Infinity };
+    const inBfsScope = (u: string): boolean => inScope(u, bfsScope);
+    const bfsResult = await parallelBfsCrawl(params, apiKey, maxUrls, baseHostname, mapDeadline, inBfsScope);
+    discovered = bfsResult.urls.filter(inBfsScope);
     bfsHitDeadline = bfsResult.hitDeadline;
   }
 
@@ -424,7 +434,8 @@ async function parallelBfsCrawl(
   apiKey: string | undefined,
   maxUrls: number,
   baseHostname: string,
-  deadline: number
+  deadline: number,
+  inScopeFn: (url: string) => boolean,
 ): Promise<BfsCrawlResult> {
   const CONCURRENCY = 5;
   const maxDepth = Math.min(params.max_depth ?? 2, 5);
@@ -435,13 +446,35 @@ async function parallelBfsCrawl(
   const prefixCounts = new Map<string, number>();
   const MAX_PER_PREFIX = Math.max(3, Math.floor(maxUrls / 5));
 
+  // Per-prefix diversity cap DEFERS, never drops (I-01): a link over its prefix's quota is
+  // parked here and fills the remaining slots once the capped-in frontier is exhausted. It
+  // used to be discarded (neither listed nor crawled), so a site whose links all share one
+  // prefix (books.toscrape.com: /catalogue/**) stopped at MAX_PER_PREFIX URLs.
+  const deferred: { url: string; depth: number }[] = [];
+  const deferredSet = new Set<string>();
+  const admit = (url: string, normalized: string, depth: number): void => {
+    discovered.add(normalized);
+    if (depth < maxDepth) queue.push({ url, depth });
+  };
+
   discovered.add(normalizeUrl(params.url));
 
-  while (queue.length > 0 && discovered.size < maxUrls) {
+  while ((queue.length > 0 || deferred.length > 0) && discovered.size < maxUrls) {
     // Deadline check: if we are at or past the deadline, stop immediately and
     // return whatever we have as a graceful partial result (never throw).
     if (Date.now() >= deadline) {
       return { urls: [...discovered], hitDeadline: true };
+    }
+
+    if (queue.length === 0) {
+      // Frontier exhausted: promote deferred links (BFS order) into the free slots; those
+      // still under the hop limit are queued and crawled like any other admitted link.
+      while (deferred.length > 0 && discovered.size < maxUrls) {
+        const next = deferred.shift()!;
+        const n = normalizeUrl(next.url);
+        if (!discovered.has(n) && !visited.has(n)) admit(next.url, n, next.depth);
+      }
+      continue;
     }
 
     // Take up to CONCURRENCY items from queue
@@ -499,7 +532,7 @@ async function parallelBfsCrawl(
           const isSameDomain = linkHostname === baseHostname;
           const isSubdomain = linkHostname.endsWith(`.${baseHostname}`);
 
-          if ((isSameDomain || (params.include_subdomains && isSubdomain)) && isContentLink(link)) {
+          if ((isSameDomain || (params.include_subdomains && isSubdomain)) && isContentLink(link) && inScopeFn(link)) {
             const normalizedLink = normalizeUrl(link);
             if (!discovered.has(normalizedLink) && !visited.has(normalizedLink)) {
               const pathParts = linkUrl.pathname.split("/").filter(Boolean);
@@ -508,10 +541,10 @@ async function parallelBfsCrawl(
 
               if (count < MAX_PER_PREFIX) {
                 prefixCounts.set(prefix, count + 1);
-                discovered.add(normalizedLink);
-                if (depth + 1 < maxDepth) {
-                  queue.push({ url: link, depth: depth + 1 });
-                }
+                admit(link, normalizedLink, depth + 1);
+              } else if (!deferredSet.has(normalizedLink)) {
+                deferredSet.add(normalizedLink);
+                deferred.push({ url: link, depth: depth + 1 });
               }
             }
           }
