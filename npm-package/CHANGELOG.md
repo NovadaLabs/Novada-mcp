@@ -6,6 +6,9 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+### Changed
+- **`novada_map`: a sub-path start URL (e.g. `https://example.com/docs`) now crawls only inside that sub-path** when the site has no sitemap. Links outside it are neither listed nor followed, so they no longer use up `limit`.
+
 ---
 
 ## [0.9.54] — 2026-12-03
