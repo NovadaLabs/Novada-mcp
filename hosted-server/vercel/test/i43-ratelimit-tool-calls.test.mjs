@@ -26,6 +26,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { createClient } from "redis";
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
@@ -81,7 +83,7 @@ function waitForLog(child, pattern, timeoutMs) {
 
 const START_TIMEOUT_MS = 45_000; // generous: the VM saw >15 s starts at load 31
 
-async function startServer(redisUrl) {
+async function startServer(redisUrl, extraEnv = {}) {
   const port = await freePort();
   const child = spawn(process.execPath, [DIST_SERVER], {
     cwd: ROOT,
@@ -95,6 +97,7 @@ async function startServer(redisUrl) {
       REDIS_URL: redisUrl,
       CRON_SECRET: "dummy-test-cron-secret-not-real",
       RATE_LIMIT_PER_MIN: String(LIMIT),
+      ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -127,7 +130,7 @@ async function freshWindow() {
 }
 
 let rpcId = 0;
-function post(base, ip, body, key = KEY) {
+function post(base, ip, body, key = KEY, extraHeaders = {}) {
   return fetch(`${base}/mcp`, {
     method: "POST",
     headers: {
@@ -135,6 +138,7 @@ function post(base, ip, body, key = KEY) {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
       "x-real-ip": ip,
+      ...extraHeaders,
     },
     body: JSON.stringify(body),
   });
@@ -163,14 +167,58 @@ async function sessionOverhead(base, ip, key = KEY) {
   return { statuses, initBody };
 }
 
+/** S-F1: a local stand-in for the telemetry Supabase REST endpoint — records
+ *  every mcp_events row the server inserts (rows are captured AWAITED before the
+ *  response returns, so they are all here once the response is read). */
+async function startTelemetrySink() {
+  const rows = [];
+  const srv = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      try { rows.push(JSON.parse(body)); } catch { /* not a row */ }
+      res.writeHead(201).end();
+    });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${srv.address().port}`,
+    rows,
+    count: (outcome, userAgent) => rows.filter((r) => r.outcome === outcome && r.user_agent === userAgent).length,
+    stop: () => new Promise((r) => srv.close(r)),
+  };
+}
+
+/** TTL (seconds) of a redis key; -2 = missing, -1 = no TTL. */
+async function redisTtl(redisUrl, key) {
+  const client = createClient({ url: redisUrl });
+  await client.connect();
+  try { return await client.ttl(key); } finally { client.destroy(); }
+}
+
+/** S-F1: expire a key's 90 s verification verdict now (what the TTL does in
+ *  production) — deletes `tokver:<sha256(key)>`. Returns how many keys were
+ *  deleted, so a test can prove the verdict really was cached beforehand. */
+async function expireVerdict(redisUrl, key) {
+  const client = createClient({ url: redisUrl });
+  await client.connect();
+  try {
+    return await client.del(`tokver:${createHash("sha256").update(key).digest("hex")}`);
+  } finally {
+    client.destroy();
+  }
+}
+
 const skipReason = !existsSync(DIST_SERVER) && "dist/server.mjs missing — run npm run build:server";
 
 test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real redis)", { skip: skipReason, timeout: 300000 }, async (t) => {
   const redis = await tryStartRedis();
   if (!redis) return t.skip("NO REDIS BINARY — #43 rate-limit e2e NOT run");
   let server;
+  let sink;
   try {
-    server = await startServer(redis.url);
+    sink = await startTelemetrySink();
+    server = await startServer(redis.url, { TELEMETRY_SUPABASE_URL: sink.url, TELEMETRY_SUPABASE_KEY: "i43-sink" });
     const { base } = server;
 
     await t.test("(a) a session's initialize/notifications/tools/list/prompts/resources/GET leave the full tool-call budget: LIMIT parallel tool calls all pass", async () => {
@@ -258,6 +306,95 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
       assert.equal(cached.status, 200, "a key with a cached positive verdict is not blocked by the saturated pre-auth counter");
       const call = await post(base, ip, toolCall());
       assert.equal(call.status, 200, "...and its tool-call budget is intact");
+    });
+
+    // ── S-F1 (2026-12-07 stress test): the post-auth 429 telemetry cap charged
+    // the pre-auth counter, so after > LIMIT rejected requests the next request
+    // whose key needed re-verification (90 s verdict cache expired) got a
+    // pre-auth 429 "missing, invalid or not-yet-verified API key" — the whole IP
+    // was locked out until the minute rolled over.
+    const notYetVerified = /missing, invalid or not-yet-verified/;
+
+    await t.test("S-F1: valid key over the tool-call limit, verification cache expires — tools/list (protocol budget left) → 200", async () => {
+      await freshWindow();
+      const ip = "198.51.100.40";
+      const ok = await Promise.all(Array.from({ length: LIMIT }, () => post(base, ip, toolCall())));
+      assert.deepEqual(ok.map((r) => r.status), Array(LIMIT).fill(200));
+      await Promise.all(ok.map((r) => r.text()));
+      const rejected = [];
+      for (let i = 0; i < LIMIT + 2; i++) { const r = await post(base, ip, toolCall()); rejected.push(r.status); await r.text(); }
+      assert.deepEqual(rejected, Array(LIMIT + 2).fill(429), "more tool-call 429s than the pre-auth ceiling");
+      assert.equal(await expireVerdict(redis.url, KEY), 1, "the key's verdict was cached, and is now expired");
+      const list = await post(base, ip, rpc("tools/list"));
+      const body = await list.json();
+      assert.equal(list.status, 200, `tools/list after the verdict expired must pass, got ${list.status}: ${body.error?.message}`);
+      assert.equal(await expireVerdict(redis.url, KEY), 1, "...and the key was re-verified (verdict cached again)");
+      const call = await post(base, ip, toolCall());
+      assert.equal(call.status, 429, "mirror: the tool-call budget is still spent");
+      assert.doesNotMatch((await call.json()).error.message, notYetVerified, "...and it is the tool-call limit that says so, not the pre-auth gate");
+    });
+
+    await t.test("S-F1: valid key over the protocol limit, verification cache expires — a tools/call with budget left → 200", async () => {
+      await freshWindow();
+      const ip = "198.51.100.41";
+      const ceiling = LIMIT * PROTOCOL_FACTOR;
+      const fill = await post(base, ip, Array.from({ length: ceiling }, () => rpc("tools/list")));
+      assert.equal(fill.status, 200);
+      await fill.text();
+      const rejected = [];
+      for (let i = 0; i < LIMIT + 2; i++) { const r = await post(base, ip, rpc("tools/list")); rejected.push(r.status); await r.text(); }
+      assert.deepEqual(rejected, Array(LIMIT + 2).fill(429), "more protocol 429s than the pre-auth ceiling");
+      assert.equal(await expireVerdict(redis.url, KEY), 1, "the key's verdict was cached, and is now expired");
+      const call = await post(base, ip, toolCall());
+      const body = await call.json();
+      assert.equal(call.status, 200, `a tool call with 0/${LIMIT} used must pass after the verdict expired, got ${call.status}: ${body.error?.message}`);
+    });
+
+    await t.test("S-F1 mirror: 429 telemetry rows are still capped at LIMIT per IP per minute", async () => {
+      await freshWindow();
+      await (await post(base, "198.51.100.42", rpc("tools/list"))).text(); // verdict cached, so nothing below touches the pre-auth gate
+      const ip = "198.51.100.43";
+      const ua = "sf1-telemetry-cap-mirror";
+      const statuses = [];
+      for (let i = 0; i < LIMIT * 4; i++) { const r = await post(base, ip, toolCall(), KEY, { "user-agent": ua }); statuses.push(r.status); await r.text(); }
+      assert.deepEqual(statuses, [...Array(LIMIT).fill(200), ...Array(LIMIT * 3).fill(429)]);
+      assert.equal(sink.count("GATEWAY_RATE_LIMITED", ua), LIMIT, `${LIMIT * 3} rejected calls must write exactly ${LIMIT} telemetry rows`);
+      // N2 (review round 2): the telemetry cap's minute key carries the 120 s TTL (never a key that lives forever).
+      const ttl = await redisTtl(redis.url, `rlt:${ip}:${Math.floor(Date.now() / 60_000)}`);
+      assert.ok(ttl > 0 && ttl <= 120, `rlt: minute key must have a TTL in (0, 120], got ${ttl}`);
+    });
+
+    await t.test("S-F1 mirror: invalid keys are still capped at LIMIT pre-auth per IP (401 + telemetry), also after the telemetry cap is saturated", async () => {
+      await freshWindow();
+      await (await post(base, "198.51.100.44", rpc("tools/list"))).text(); // verdict cached
+      const ip = "198.51.100.45";
+      for (let i = 0; i < LIMIT * 3; i++) { const r = await post(base, ip, toolCall()); await r.text(); } // saturates the telemetry cap
+      const ua = "sf1-invalid-key-mirror";
+      const statuses = [];
+      const messages = [];
+      for (let i = 0; i < LIMIT * 2; i++) {
+        const r = await post(base, ip, rpc("tools/list"), `i43-REJECT-test-key-not-real-${i}`, { "user-agent": ua });
+        statuses.push(r.status);
+        messages.push((await r.json()).error?.message ?? "");
+      }
+      assert.deepEqual(statuses, [...Array(LIMIT).fill(401), ...Array(LIMIT).fill(429)], "exactly LIMIT unverified requests per IP reach validateToken");
+      for (const m of messages.slice(LIMIT)) assert.match(m, notYetVerified);
+      assert.equal(sink.count("INVALID_TOKEN", ua), LIMIT, "401 telemetry stays bounded by the pre-auth gate");
+    });
+
+    await t.test("S-F1 mirror: a key due for re-verification is still charged pre-auth — a saturated pre-auth gate refuses it", async () => {
+      await freshWindow();
+      const ip = "198.51.100.46";
+      for (let i = 0; i < LIMIT; i++) {
+        const r = await post(base, ip, rpc("tools/list"), `i43-REJECT-test-key-not-real-x${i}`);
+        assert.equal(r.status, 401);
+        await r.text();
+      }
+      await (await post(base, "198.51.100.47", rpc("tools/list"))).text(); // make sure a verdict exists to expire
+      assert.equal(await expireVerdict(redis.url, KEY), 1);
+      const r = await post(base, ip, rpc("tools/list"));
+      assert.equal(r.status, 429, "re-verification is unverified work: the pre-auth gate still bounds it");
+      assert.match((await r.json()).error.message, notYetVerified);
     });
 
     await t.test("F1: a key with a cached REJECTION is still charged pre-auth — at most LIMIT 401s per IP, then 429", async () => {
@@ -363,6 +500,7 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
   } finally {
     try { await server?.stop(); } finally {
       for (const c of liveChildren) killHard(c);
+      await sink?.stop();
       await redis.stop();
     }
   }
@@ -370,9 +508,11 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
 
 // ─── STATIC: post-auth 429 telemetry stays capped (code review HIGH, 2026-11-28) ──
 // A cached-verified key skips the pre-auth counter, so the post-auth 429's
-// emitGuardRejection (AES encrypt + Supabase insert) must be charged to that
-// counter — otherwise one valid key over its ceiling emits without bound.
-test("#43 STATIC: the post-auth GATEWAY_RATE_LIMITED emit is gated by the pre-auth counter", async () => {
+// emitGuardRejection (AES encrypt + Supabase insert) needs its own cap —
+// otherwise one valid key over its ceiling emits without bound. S-F1
+// (2026-12-07): that cap has its OWN counter; charging the pre-auth one locked
+// the IP out of key re-verification.
+test("#43 / S-F1 STATIC: the post-auth GATEWAY_RATE_LIMITED emit is capped by its own counter, never the pre-auth one", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(join(ROOT, "api", "mcp.ts"), "utf8");
   const start = src.indexOf("const limitedClass = await rateLimitExceeded(ip, env, {");
@@ -381,6 +521,7 @@ test("#43 STATIC: the post-auth GATEWAY_RATE_LIMITED emit is gated by the pre-au
   const block = src.slice(start, end);
   const emits = [...block.matchAll(/await emitGuardRejection\(/g)];
   assert.equal(emits.length, 1, "exactly one emit in the post-auth 429 block");
-  assert.match(block, /if \(!\(await preAuthRateLimitExceeded\(ip, env\)\)\) \{\s*await emitGuardRejection\(\{ requestId, token, outcome: "GATEWAY_RATE_LIMITED"/,
-    "the emit must sit inside an `if (!(await preAuthRateLimitExceeded(ip, env)))` guard");
+  assert.match(block, /if \(!\(await perIpMinuteCapExceeded\("rate_limited_telemetry", ip, env\)\)\) \{\s*await emitGuardRejection\(\{ requestId, token, outcome: "GATEWAY_RATE_LIMITED"/,
+    'the emit must sit inside an `if (!(await perIpMinuteCapExceeded("rate_limited_telemetry", ip, env)))` guard');
+  assert.doesNotMatch(block, /"pre_auth"/, "the 429 block must not charge the pre-auth counter");
 });

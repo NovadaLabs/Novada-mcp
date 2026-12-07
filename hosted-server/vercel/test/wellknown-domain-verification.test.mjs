@@ -17,7 +17,7 @@
  *            never-logs, mirror test for an unlisted well-known path.
  *   WIRING — mcp.ts imports and routes handleWellKnownStaticText() BEFORE
  *            the isMcpPath 404 branch, the STUB_AUTH gate, the KV check, and
- *            preAuthRateLimitExceeded(), so OpenAI's verifier can never be
+ *            the pre-auth rate limiter, so OpenAI's verifier can never be
  *            401'd/429'd/503'd.
  */
 import { test } from "node:test";
@@ -167,12 +167,12 @@ test("mcp.ts imports ./_wellknown.js and calls handleWellKnownStaticText BEFORE 
   const notFoundIdx = src.indexOf('return jsonError(404, "NOT_FOUND", "Unknown path. The MCP endpoint is POST/GET /mcp.");');
   const stubAuthIdx = src.indexOf('"STUB_AUTH_UNACKED"');
   const kvCheckIdx = src.indexOf('"KV_NOT_CONFIGURED"');
-  const preAuthRlIdx = src.indexOf("await preAuthRateLimitExceeded(ip, env)");
+  const preAuthRlIdx = src.indexOf("await perIpMinuteCapExceeded(\"pre_auth\", ip, env)");
 
   assert.ok(notFoundIdx !== -1 && callIdx < notFoundIdx, "well-known routing must be wired before the isMcpPath 404 branch");
   assert.ok(stubAuthIdx !== -1 && callIdx < stubAuthIdx, "well-known routing must be wired before the STUB_AUTH gate (so it can't 503 a verifier)");
   assert.ok(kvCheckIdx !== -1 && callIdx < kvCheckIdx, "well-known routing must be wired before the KV_NOT_CONFIGURED check");
-  assert.ok(preAuthRlIdx !== -1 && callIdx < preAuthRlIdx, "well-known routing must be wired before preAuthRateLimitExceeded (so it can't 429 a verifier)");
+  assert.ok(preAuthRlIdx !== -1 && callIdx < preAuthRlIdx, "well-known routing must be wired before the pre-auth rate limiter (so it can't 429 a verifier)");
 });
 
 test("mcp.ts's well-known routing short-circuits on a non-null response (never falls through for a matched path)", () => {
