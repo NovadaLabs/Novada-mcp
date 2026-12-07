@@ -999,7 +999,13 @@ async function perIpMinuteCapExceeded(cap: PerIpMinuteCap, ip: string, env: Env)
   // into every caller being falsely rate-limited (or worse, crashing — see C1).
   return kvFailOpen(row.kvFailEvt, false, async () => {
     const count = await kv.incr(key);
-    if (count === 1) await kv.expire(key, 120);
+    // TTL when this charge created the key. Separate and best-effort, as in
+    // rateLimitExceeded: a failed EXPIRE must not turn a recorded charge into
+    // a "KV failed" fail-open answer (the minute bucket in the key's name
+    // still retires it).
+    if (count === 1) {
+      try { await kv.expire(key, 120); } catch { /* key keeps no TTL; never fails the gate */ }
+    }
     return count > limit;
   });
 }

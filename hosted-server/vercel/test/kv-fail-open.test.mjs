@@ -3,7 +3,7 @@
  *
  * Independent review of the round-1 golden-baseline regeneration (commit
  * 2ff7ddc) traced a real, reachable defect: decrementQuota/rateLimitExceeded/
- * preAuthRateLimitExceeded called `kv.incr`/`kv.expire` directly with NO
+ * preAuthRateLimitExceeded (now perIpMinuteCapExceeded) called `kv.incr`/`kv.expire` directly with NO
  * try/catch — the one class of KV call in this file inconsistent with its own
  * documented policy ("a KV hiccup here must never block the auth decision
  * already made", already honored by cacheTokenVerify, validateToken's cached-
@@ -24,7 +24,7 @@
  *
  * Fix: one shared `kvFailOpen(evt, fallback, op)` wrapper, used by both
  * remaining call sites. This file extracts and EXECUTES the real kvFailOpen +
- * preAuthRateLimitExceeded + rateLimitExceeded (not reimplementations)
+ * perIpMinuteCapExceeded + rateLimitExceeded (not reimplementations)
  * against both a THROWING kv mock (proving fail-open: the function returns
  * its documented fallback instead of throwing) and a HEALTHY kv mock (mirror
  * row: proving the fix didn't neuter the real behavior — rate limits still
@@ -313,6 +313,35 @@ test("#43 rateLimitExceeded: a failing REFUND never turns a rejection into an ad
 // here to extract or test. See npm-package/CHANGELOG.md.
 
 // ─── STATIC: every remaining call site actually routes through the shared helper ──
+
+for (const row of CAP_ROWS) {
+  test(`perIpMinuteCapExceeded(${row}): the charge that creates the minute key sets a 120 s TTL, later charges do not`, async () => {
+    const kv = makeHealthyKv();
+    const expires = [];
+    kv.expire = async (key, ttl) => { expires.push([key, ttl]); };
+    const fn = extractPerIpMinuteCapExceeded(kv, kvFailOpen);
+    for (let i = 0; i < 3; i++) await fn(row, "203.0.113.3", { RATE_LIMIT_PER_MIN: "60" });
+    assert.equal(expires.length, 1, `exactly one EXPIRE per minute key, got ${JSON.stringify(expires)}`);
+    assert.equal(expires[0][1], 120);
+    assert.equal(expires[0][0], kv.keys()[0], "the TTL is set on the key that was charged");
+  });
+
+  test(`perIpMinuteCapExceeded(${row}): a failing EXPIRE keeps the charge and is not reported as a KV failure (N2)`, async () => {
+    const kv = makeHealthyKv();
+    kv.expire = async () => { throw new Error("simulated EXPIRE failure"); };
+    const fn = extractPerIpMinuteCapExceeded(kv, kvFailOpen);
+    const logged = [];
+    const realErr = console.error;
+    console.error = (line) => { logged.push(String(line)); };
+    let results;
+    try {
+      results = [];
+      for (let i = 0; i < 3; i++) results.push(await fn(row, "203.0.113.4", { RATE_LIMIT_PER_MIN: "2" }));
+    } finally { console.error = realErr; }
+    assert.deepEqual(results, [false, false, true], "counting and gating are unaffected by a failed EXPIRE");
+    assert.equal(logged.filter((l) => l.includes("kv_failed")).length, 0, `EXPIRE failure must not go through the KV fail-open path, logged: ${logged}`);
+  });
+}
 
 test("STATIC: perIpMinuteCapExceeded/rateLimitExceeded each call kvFailOpen(", () => {
   for (const sig of [

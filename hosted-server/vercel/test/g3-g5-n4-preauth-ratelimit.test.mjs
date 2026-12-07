@@ -17,7 +17,8 @@
  *   (401) happens first and the limiter is never reached. The 90s verdict
  *   cache only absorbs repeats of the SAME key; unique dummy keys are trivial.
  *
- * Fix: a new `preAuthRateLimitExceeded()` gate — same per-minute-bucket KV
+ * Fix: a new pre-auth gate (formerly `preAuthRateLimitExceeded()`; since S-F1,
+ * 2026-12-07, the `pre_auth` row of `perIpMinuteCapExceeded()`) — same per-minute-bucket KV
  * counter mechanics as the existing post-auth `rateLimitExceeded()`, separate
  * `pra:` key namespace, NO telemetry emit on rejection — checked immediately
  * after `ip` is resolved and BEFORE token extraction / validateToken / any
@@ -31,7 +32,7 @@
  * it unsafe to `import` directly in a test.
  *
  * Layers:
- *   1. BEHAVIORAL — extract-and-execute the REAL preAuthRateLimitExceeded()
+ *   1. BEHAVIORAL — extract-and-execute the REAL perIpMinuteCapExceeded("pre_auth")
  *      function body against an in-memory KV mock, wired in front of a
  *      validateToken spy in the exact order fetchHandler wires it, and prove
  *      61 requests from ONE IP call the spy <=60 times (SOP exit condition).
@@ -79,9 +80,9 @@ function makeMockKv() {
 
 /**
  * Extract and EXECUTE the real kvFailOpen helper verbatim (S1-connector round 2 /
- * C1: preAuthRateLimitExceeded/rateLimitExceeded now route their KV calls
+ * C1: perIpMinuteCapExceeded/rateLimitExceeded now route their KV calls
  * through this one shared fail-open wrapper instead of calling kv.* directly,
- * so extracting preAuthRateLimitExceeded's body alone is no longer enough —
+ * so extracting perIpMinuteCapExceeded's body alone is no longer enough —
  * kvFailOpen must be in scope too). Strips only the TS-only generic/
  * type annotations present in this exact signature.
  */
@@ -91,7 +92,7 @@ function extractKvFailOpen() {
     .replace(SIG, "async function kvFailOpen(evt, fallback, op) {");
   // sliceBetween in THIS file stops just before the end anchor (the closing
   // "\n}\n" itself is not included) — the caller appends it back, same
-  // convention extractPreAuthRateLimitExceeded below already relies on.
+  // convention extractPreAuthGate below already relies on.
   const fn = new Function(`${code}\n}\nreturn kvFailOpen;`);
   return fn();
 }
@@ -112,14 +113,14 @@ function extractPerIpMinuteCapExceeded(kv) {
 }
 
 /** The pre-auth gate exactly as fetchHandler calls it. */
-function extractPreAuthRateLimitExceeded(kv) {
+function extractPreAuthGate(kv) {
   const cap = extractPerIpMinuteCapExceeded(kv);
   return (ip, env) => cap("pre_auth", ip, env);
 }
 
-test("G-5/V2-N4 BEHAVIORAL: preAuthRateLimitExceeded, wired before validateToken exactly as fetchHandler wires it, bounds validateToken to <=60 calls across 61 requests from one IP", async () => {
+test("G-5/V2-N4 BEHAVIORAL: the pre-auth gate (perIpMinuteCapExceeded pre_auth), wired before validateToken exactly as fetchHandler wires it, bounds validateToken to <=60 calls across 61 requests from one IP", async () => {
   const kv = makeMockKv();
-  const preAuthRateLimitExceeded = extractPreAuthRateLimitExceeded(kv);
+  const preAuthGate = extractPreAuthGate(kv);
   const env = { RATE_LIMIT_PER_MIN: "60" };
   const ip = "203.0.113.42";
 
@@ -136,7 +137,7 @@ test("G-5/V2-N4 BEHAVIORAL: preAuthRateLimitExceeded, wired before validateToken
   let preAuthRejections = 0;
   for (let i = 0; i < 61; i++) {
     const dummyKey = `dummy-format-valid-key-${i}-0000000000000000`;
-    if (await preAuthRateLimitExceeded(ip, env)) {
+    if (await preAuthGate(ip, env)) {
       preAuthRejections++;
       continue; // 429 returned immediately — validateToken is never reached
     }
@@ -150,12 +151,12 @@ test("G-5/V2-N4 BEHAVIORAL: preAuthRateLimitExceeded, wired before validateToken
 
 test("G-5/V2-N4 BEHAVIORAL: the gate is per-IP, not global — a different IP is unaffected by another IP's counter", async () => {
   const kv = makeMockKv();
-  const preAuthRateLimitExceeded = extractPreAuthRateLimitExceeded(kv);
+  const preAuthGate = extractPreAuthGate(kv);
   const env = { RATE_LIMIT_PER_MIN: "60" };
 
-  for (let i = 0; i < 60; i++) await preAuthRateLimitExceeded("203.0.113.42", env);
-  const sameIpExceeded = await preAuthRateLimitExceeded("203.0.113.42", env);
-  const otherIpExceeded = await preAuthRateLimitExceeded("198.51.100.7", env);
+  for (let i = 0; i < 60; i++) await preAuthGate("203.0.113.42", env);
+  const sameIpExceeded = await preAuthGate("203.0.113.42", env);
+  const otherIpExceeded = await preAuthGate("198.51.100.7", env);
 
   assert.equal(sameIpExceeded, true, "the 61st request from the SAME IP must be gated");
   assert.equal(otherIpExceeded, false, "a DIFFERENT IP's first request must not be gated by another IP's count");
@@ -163,12 +164,12 @@ test("G-5/V2-N4 BEHAVIORAL: the gate is per-IP, not global — a different IP is
 
 test("G-5/V2-N4 BEHAVIORAL: respects a custom RATE_LIMIT_PER_MIN threshold (not hardcoded to 60)", async () => {
   const kv = makeMockKv();
-  const preAuthRateLimitExceeded = extractPreAuthRateLimitExceeded(kv);
+  const preAuthGate = extractPreAuthGate(kv);
   const env = { RATE_LIMIT_PER_MIN: "5" };
   const ip = "203.0.113.99";
 
   const results = [];
-  for (let i = 0; i < 6; i++) results.push(await preAuthRateLimitExceeded(ip, env));
+  for (let i = 0; i < 6; i++) results.push(await preAuthGate(ip, env));
 
   assert.deepEqual(results, [false, false, false, false, false, true], "requests 1-5 pass, request 6 is gated when RATE_LIMIT_PER_MIN=5");
 });

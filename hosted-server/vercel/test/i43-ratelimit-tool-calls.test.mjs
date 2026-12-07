@@ -189,6 +189,13 @@ async function startTelemetrySink() {
   };
 }
 
+/** TTL (seconds) of a redis key; -2 = missing, -1 = no TTL. */
+async function redisTtl(redisUrl, key) {
+  const client = createClient({ url: redisUrl });
+  await client.connect();
+  try { return await client.ttl(key); } finally { client.destroy(); }
+}
+
 /** S-F1: expire a key's 90 s verification verdict now (what the TTL does in
  *  production) — deletes `tokver:<sha256(key)>`. Returns how many keys were
  *  deleted, so a test can prove the verdict really was cached beforehand. */
@@ -352,6 +359,9 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
       for (let i = 0; i < LIMIT * 4; i++) { const r = await post(base, ip, toolCall(), KEY, { "user-agent": ua }); statuses.push(r.status); await r.text(); }
       assert.deepEqual(statuses, [...Array(LIMIT).fill(200), ...Array(LIMIT * 3).fill(429)]);
       assert.equal(sink.count("GATEWAY_RATE_LIMITED", ua), LIMIT, `${LIMIT * 3} rejected calls must write exactly ${LIMIT} telemetry rows`);
+      // N2 (review round 2): the telemetry cap's minute key carries the 120 s TTL (never a key that lives forever).
+      const ttl = await redisTtl(redis.url, `rlt:${ip}:${Math.floor(Date.now() / 60_000)}`);
+      assert.ok(ttl > 0 && ttl <= 120, `rlt: minute key must have a TTL in (0, 120], got ${ttl}`);
     });
 
     await t.test("S-F1 mirror: invalid keys are still capped at LIMIT pre-auth per IP (401 + telemetry), also after the telemetry cap is saturated", async () => {
