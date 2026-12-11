@@ -37,6 +37,23 @@ vi.mock("../../src/utils/http.js", async (importOriginal) => {
   };
 });
 
+// The HTML→text extractor (cheerio) is not what section 3 measures: on a 10 MB body it parses for
+// ~2 s (6–15 s under coverage), synchronously, and that starved vitest's worker RPC in the CI
+// mirror ("Timeout calling onTaskUpdate", run on 83ded46). For bodies over 1 MB it is replaced by
+// what it returns for these hostile shapes anyway (no text, no links); the classifiers still get
+// the real 10 MB body. Run with the real extractor: CS-evidence/round7/r7-green.log (23/23).
+vi.mock("../../src/utils/html.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/utils/html.js")>();
+  const BIG = 1024 * 1024;
+  return {
+    ...real,
+    extractMainContent: (html: string, baseUrl?: string, maxChars?: number) => (html.length > BIG ? "" : real.extractMainContent(html, baseUrl, maxChars)),
+    extractFullPageContent: (html: string, baseUrl?: string) => (html.length > BIG ? "" : real.extractFullPageContent(html, baseUrl)),
+    extractLinks: (html: string, baseUrl?: string) => (html.length > BIG ? [] : real.extractLinks(html, baseUrl)),
+    extractTitle: (html: string) => (html.length > BIG ? "" : real.extractTitle(html)),
+  };
+});
+
 const KEY = "fixture-api-key-0123456789"; // gitleaks:allow — synthetic test fixture, not a real key
 const MB = 1024 * 1024;
 const HEAD_CHARS = 32 * 1024;
