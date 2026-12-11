@@ -663,10 +663,22 @@ function surfaceResourceFor(pathname: string, prefix: string, paths: ReadonlySet
   return paths.has(rest) ? rest : null;
 }
 
-/** True when an RFC 8707 `resource` URL names one of the surface paths (consent wording, F9). */
-function isSurfaceResource(resource: string | undefined | null, surfacePaths: ReadonlySet<string>): boolean {
+/**
+ * True when an RFC 8707 `resource` URL is one of THIS server's own surface resources (consent
+ * wording, F9). R6: the whole resource is compared — scheme + host (+ port) against this server's
+ * issuer origin, and the path against the surface paths; a query or fragment never matches. Any
+ * other resource (another host with the same path included) keeps the default consent text.
+ */
+function isSurfaceResource(resource: string | undefined | null, host: string, deps: OAuthDeps): boolean {
   if (!resource) return false;
-  try { return surfacePaths.has(new URL(resource).pathname); } catch { return false; }
+  const surfacePaths = deps.surfaceResourcePaths ?? NO_SURFACE_PATHS;
+  try {
+    const r = new URL(resource);
+    const own = new URL(deriveIssuer(host, deps.issuerOverride));
+    return r.origin === own.origin && r.search === "" && r.hash === "" && surfacePaths.has(r.pathname);
+  } catch {
+    return false;
+  }
 }
 
 /** RFC 9728 / RFC 8414 path-suffixed discovery for a surface path (e.g. /.well-known/oauth-protected-resource/claude/mcp). */
@@ -771,7 +783,7 @@ async function dispatchGrantEndpoint(request: Request, url: URL, ip: string, dep
   }
   if (pathname === "/authorize") {
     if (method === "GET") return handleAuthorizeGet(url, deps);
-    if (method === "POST") return handleAuthorizePost(request, ip, deps);
+    if (method === "POST") return handleAuthorizePost(request, ip, deps, url.host);
     return methodNotAllowed("GET, POST, OPTIONS");
   }
   if (pathname === "/token") {
@@ -963,7 +975,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
     codeChallengeMethod: "S256",
     state,
     resource: q.get("resource") || undefined,
-    surfaceResource: isSurfaceResource(q.get("resource"), deps.surfaceResourcePaths ?? NO_SURFACE_PATHS),
+    surfaceResource: isSurfaceResource(q.get("resource"), url.host, deps),
     scope: q.get("scope") || undefined,
   }), buildAuthorizeCsp(redirectUri));
 }
@@ -985,7 +997,10 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
  * The hidden form fields are UNTRUSTED input — a forged POST re-runs the full
  * GET-authorize validation and must fail identically.
  */
-export async function handleAuthorizePost(request: Request, ip: string, deps: OAuthDeps): Promise<Response> {
+export async function handleAuthorizePost(request: Request, ip: string, deps: OAuthDeps, requestHost?: string): Promise<Response> {
+  // Host this request reached (consent wording compares the resource against it, R6).
+  let host = requestHost ?? "";
+  if (!requestHost) { try { host = new URL(request.url).host; } catch { /* unknown host → never a surface resource */ } }
   if (await oauthRateLimited(deps, ip, GRANT_RATE_LIMIT_PER_MIN)) {
     return rateLimitedResponse(GRANT_RATE_LIMIT_PER_MIN);
   }
@@ -1034,7 +1049,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
       codeChallengeMethod,
       state,
       resource,
-      surfaceResource: isSurfaceResource(resource, deps.surfaceResourcePaths ?? NO_SURFACE_PATHS),
+      surfaceResource: isSurfaceResource(resource, host, deps),
       scope,
       errorMessage,
       // Same CSP widening as the GET consent page: redirectUri is exact-match

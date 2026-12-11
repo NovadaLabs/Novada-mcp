@@ -162,7 +162,7 @@ import {
 import type { HostedSurface, SurfacePolicy, ToolPresentation } from "./_surface.js";
 // Per-request fetch policy (AsyncLocalStorage) enforced at the vendored fetch
 // layer — the SAME module instance core.dispatch's tools import.
-import { withFetchPolicy, DIRECT_FETCH_POLICY } from "../vendor/novada-mcp/utils/fetch-policy.js";
+import { withFetchPolicy, DIRECT_FETCH_POLICY, FetchPolicyViolation } from "../vendor/novada-mcp/utils/fetch-policy.js";
 import type { OAuthDeps } from "./_oauth.js";
 
 // Public "well-known static text" domain-verification routes (OpenAI Apps
@@ -1720,6 +1720,8 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
   // policy: proxy / render / browser helpers throw, one fixed User-Agent.
   const runDispatch = <T>(fn: () => Promise<T>): Promise<T> =>
     policy.directFetch ? withFetchPolicy(DIRECT_FETCH_POLICY, fn) : fn();
+  // R2 (re-review round 2): names this surface lists at all, before any ?tools= filter.
+  const surfaceToolNames = new Set(SURFACE_TOOLS[ctx.surface].filter((t) => !HOSTED_HIDDEN.has(t.name)).map((t) => t.name));
 
   // B2 fix (2026-07-20, synthesis.md blocker): this filter used to be gated on
   // `isHosted` (a VERCEL/VERCEL_ENV env-var sniff) — fail-OPEN, because those vars
@@ -1780,7 +1782,13 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
     try { waitUntil(promise); } catch { /* outside Vercel context */ }
   };
 
+  // V-F1 (verify 2026-12-11): on a direct-fetch surface the WHOLE handler — every gateway-side
+  // pre-dispatch hook as well as the dispatch — runs inside the vendored fetch policy, so a product-
+  // credential lookup any hook might make (now or later) is refused at the lowest layer (vendored
+  // utils/credentials.ts, _core/developer_api.ts) instead of relying on a list of hooks.
+  // Default / openai: runDispatch is a plain call — unchanged.
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    return runDispatch(async () => {
     // F3: every `return` below resolves this IIFE, not the outer handler
     // directly — applyHonestFailureFlag() is the ONE choke point that sees
     // every branch's result (including the one inside withCredentials()).
@@ -1895,8 +1903,9 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         rejectionStage: "tool_filtered",
         isHostedLimitation: false,
       });
-      // A surface with its own not-on-surface text (never echoes the name) uses it here too.
-      if (policy.notOnSurfaceMessage) {
+      // R2: only for a name this surface does not list at all, and only where the surface opts in
+      // (openai keeps origin/main's filter text in every case; a listed name always gets it).
+      if (policy.offSurfaceNameBeatsFilter && policy.notOnSurfaceMessage && !surfaceToolNames.has(name)) {
         return { content: [{ type: "text" as const, text: policy.notOnSurfaceMessage(name) }], isError: true };
       }
       return {
@@ -2003,7 +2012,11 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         lookupDomain(argsObj.url)?.method === "browser")
     );
     let browserWs: string | undefined;
-    if (name === "novada_browser" || extractNeedsBrowserTier) {
+    // V-F1 (verify 2026-12-11): every gateway-side product-credential hook is gated by the SAME
+    // decision as the dispatch policy — on a direct-fetch surface none runs, for any tool or domain
+    // (this prefetch is the only such hook today; the handler-wide policy refuses any future one).
+    const productCredentialHooks = !policy.directFetch;
+    if (productCredentialHooks && (name === "novada_browser" || extractNeedsBrowserTier)) {
       // Bound the auto-provision round-trip: it runs BEFORE the withWallClock guard,
       // so a hung management API could otherwise push total latency toward the 60s
       // Vercel function limit. Cap → null → the tool emits its own "Not Configured"
@@ -2029,7 +2042,9 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
       //     now-warm cache, instead of re-paying the full round-trip, or racing the
       //     SAME slow/failing call again, from scratch.
       browserWs = (await Promise.race([
-        resolveBrowserWs(apiKey).catch(() => null),
+        // A policy refusal is never swallowed into "no browser": if this hook ever runs under
+        // the fetch policy, the call fails loudly (V-F1 mutation guard) instead of silently.
+        resolveBrowserWs(apiKey).catch((err) => { if (err instanceof FetchPolicyViolation) throw err; return null; }),
         new Promise<null>((r) => setTimeout(() => r(null), 8000)),
       ])) ?? undefined;
     }
@@ -2266,6 +2281,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
     }
     }); // end withCredentials
     })());
+    }); // end runDispatch (V-F1)
   });
 
   // MCP prompts — list + get, delegated to the vendored prompts module (npm parity).

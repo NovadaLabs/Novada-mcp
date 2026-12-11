@@ -146,6 +146,13 @@ export interface SurfacePolicy {
   rateLimitNotice: boolean;
   /** Text returned when a client calls a tool this surface does not list; undefined = mcp.ts's default text. */
   notOnSurfaceMessage?: (toolName: string) => string;
+  /**
+   * R2: when a ?tools=/?groups= filter refuses a name this surface does not list AT ALL, answer
+   * with notOnSurfaceMessage instead of the filter text (which echoes the name and suggests adding
+   * it to the filter — impossible for an unlisted tool). A listed name always gets the filter text.
+   * undefined = origin/main behaviour (the filter text in every case).
+   */
+  offSurfaceNameBeatsFilter?: boolean;
   /** Per-tool description/param rewrite; tools without a row keep the catalog presentation. */
   toolPresentation?: Readonly<Record<string, ToolPresentation>>;
   /** Run every dispatch under the vendored DIRECT fetch policy (npm-package utils/fetch-policy.ts). */
@@ -294,6 +301,7 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     // Never echoes the requested name: it may be a tool this surface does not list.
     notOnSurfaceMessage: () =>
       "Error [TOOL_NOT_ENABLED]: that tool is not available on this endpoint.\nagent_instruction: Use one of the tools returned by tools/list.",
+    offSurfaceNameBeatsFilter: true,
     toolPresentation: CLAUDE_TOOL_PRESENTATION,
     directFetch: true,
     // No billing line: what a plain fetch costs is an owner decision (none is charged by this gateway).

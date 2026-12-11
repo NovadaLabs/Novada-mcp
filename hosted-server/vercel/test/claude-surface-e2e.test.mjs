@@ -278,6 +278,48 @@ test("F10: telemetry for a claude extract carries product null (no Unblocker/Scr
   }
 });
 
+test("V-F1: extract on a browser-registry domain (g2.com) on /claude/mcp — the page only, zero management-API calls besides auth", async () => {
+  resetUpstream();
+  const page = "https://www.g2.com/products/fixture/reviews";
+  const r = await call(FAKE_API_KEY, "novada_extract", { url: page });
+  assert.ok(r.json?.result, `a tool result, not a JSON-RPC error: ${r.text.slice(0, 300)}`);
+  assert.match(textOf(r), /## Extracted Content/);
+  const reqs = upstream();
+  const isAuth = (q) => new URL(q.url).pathname === "/v1/wallet/balance";
+  const mgmt = reqs.filter((q) => /(^|\.)novada\.com$/.test(new URL(q.url).hostname) && !isAuth(q));
+  assert.deepEqual(mgmt, [], "management-API calls other than the auth check");
+  assert.deepEqual(reqs.filter((q) => !isAuth(q)).map((q) => q.url), [page]);
+});
+
+test("R2: ?tools= refusals — openai text pinned to origin/main; claude's own text only for a name it does not list", async () => {
+  const filterText = (n) => `Error [TOOL_NOT_ENABLED]: '${n}' is not enabled on this endpoint. It was filtered out by the ?tools=/?groups= URL parameter.\nagent_instruction: Remove the filter from the MCP URL, or add this tool/group to it, to use ${n}.`;
+  const chatgpt = await oauthToken(srv.base, CHATGPT_REDIRECT);
+  // openai: a listed tool (novada_search) and an unlisted one (novada_map) — origin/main answers both with the filter text.
+  for (const n of ["novada_search", "novada_map"]) {
+    const r = await rpc(srv.base, "/mcp?tools=novada_extract", chatgpt, "tools/call", { name: n, arguments: {} });
+    assert.equal(textOf(r), filterText(n), n);
+  }
+  // claude: a listed tool filtered out → the filter text; an unlisted one → claude's text, name never echoed.
+  const listed = await rpc(srv.base, `${CLAUDE}?tools=novada_extract`, FAKE_API_KEY, "tools/call", { name: "novada_crawl", arguments: {} });
+  assert.equal(textOf(listed), filterText("novada_crawl"));
+  const unlisted = textOf(await rpc(srv.base, `${CLAUDE}?tools=novada_extract`, FAKE_API_KEY, "tools/call", { name: "novada_search", arguments: {} }));
+  assert.match(unlisted, /that tool is not available on this endpoint/);
+  assert.ok(!unlisted.includes("novada_search"));
+});
+
+test("R6: consent drops the billing sentence only for this server's own /claude/mcp resource", async () => {
+  const own = `${srv.base}${CLAUDE}`;
+  assert.doesNotMatch(await authorizeHtml(own), BILLING);
+  for (const resource of [
+    "https://evil.example/claude/mcp",
+    own.replace("127.0.0.1", "localhost"),
+    `${own}?x=1`,
+    `${srv.base}/mcp`,
+  ]) {
+    assert.match(await authorizeHtml(resource), /Calls will be billed to YOUR Novada account balance\./, resource);
+  }
+});
+
 /** SUCCESS_WHEN 6 as a table: every served kind of text on /claude/mcp. Adding a row extends coverage. */
 async function authorizeHtml(resource) {
   const reg = await fetch(`${srv.base}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "scan", redirect_uris: [CLAUDE_AI_REDIRECT] }) });
@@ -302,6 +344,7 @@ const SCAN_TABLE = [
   ["404-near-surface", async () => { const r = await rpc(srv.base, "/claude/mcp/", FAKE_API_KEY, "tools/list"); assert.equal(r.status, 404); assert.match(r.text, /POST to \/claude\/mcp/); return r.text; }],
   ["405-get", async () => { const r = await fetch(`${srv.base}${CLAUDE}`, { headers: { authorization: `Bearer ${FAKE_API_KEY}`, accept: "application/json, text/event-stream" } }); const t = await r.text(); assert.equal(r.status, 405); assert.match(t, /this URL/); return t; }],
   ["tools-filter", async () => { const t = textOf(await rpc(srv.base, `${CLAUDE}?tools=novada_extract`, FAKE_API_KEY, "tools/call", { name: "novada_unblock", arguments: {} })); assert.match(t, /TOOL_NOT_ENABLED/); assert.ok(!t.includes("novada_unblock")); return t; }],
+  ["tools-filter-listed", async () => textOf(await rpc(srv.base, `${CLAUDE}?tools=novada_extract`, FAKE_API_KEY, "tools/call", { name: "novada_crawl", arguments: {} }))],
   ["consent-claude", async () => { const t = await authorizeHtml(`${srv.base}${CLAUDE}`); assert.match(t, /wants to access/); assert.doesNotMatch(t, BILLING); return t.replace(/<[^>]+>/g, " "); }],
 ];
 for (const [kind, produce] of SCAN_TABLE) {
@@ -323,6 +366,6 @@ test("F6/F9: default-path texts unchanged — /mcp 404, 405 and consent", async 
 
 test("S6 evidence dump (all scanned texts incl. table rows)", () => {
   if (process.env.CLAUDE_SURFACE_EVIDENCE_DIR) {
-    writeFileSync(join(process.env.CLAUDE_SURFACE_EVIDENCE_DIR, "served-texts-r2.json"), JSON.stringify(scanned, null, 2));
+    writeFileSync(join(process.env.CLAUDE_SURFACE_EVIDENCE_DIR, "served-texts-r3.json"), JSON.stringify(scanned, null, 2));
   }
 });
