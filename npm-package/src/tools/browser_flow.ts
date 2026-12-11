@@ -11,6 +11,7 @@ import {
   toolFailure,
 } from "../_core/errors.js";
 import { isBlockedHost } from "../utils/ssrf.js";
+import { refuseUnderFetchPolicy } from "../utils/fetch-policy.js";
 
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 
@@ -120,6 +121,8 @@ export async function novadaBrowserFlow(
   params: BrowserFlowParams,
   apiKey: string
 ): Promise<string> {
+  // Fetch policy: no browser session under a direct-fetch policy (utils/fetch-policy.ts).
+  refuseUnderFetchPolicy("browser");
   const { url, actions, country, session_id } = params;
 
   let apiResponse: BrowserFlowApiResponse | undefined;

@@ -46,7 +46,10 @@ export function extractSitemapUrls(xml: string, out: string[], max: number, base
 export async function discoverViaSitemap(
   origin: string,
   apiKey: string | undefined,
-  maxUrls: number
+  maxUrls: number,
+  // Which fetcher reads robots.txt / sitemaps. Default = the existing static tier;
+  // the direct-fetch reader (tools/plain_reader.ts) passes its own direct fetcher.
+  fetchPage: (url: string, apiKey: string | undefined, opts: { timeout: number }) => Promise<{ data: unknown }> = fetchViaProxy,
 ): Promise<string[]> {
   const urls: string[] = [];
 
@@ -62,7 +65,7 @@ export async function discoverViaSitemap(
   const sitemapCandidates: string[] = [];
 
   try {
-    const robotsResp = await fetchViaProxy(`${origin}/robots.txt`, apiKey, { timeout: TIMEOUTS.SITEMAP });
+    const robotsResp = await fetchPage(`${origin}/robots.txt`, apiKey, { timeout: TIMEOUTS.SITEMAP });
     if (typeof robotsResp.data === "string") {
       const sitemapMatches = robotsResp.data.match(/^Sitemap:\s*(.+)$/gim);
       if (sitemapMatches) {
@@ -83,7 +86,7 @@ export async function discoverViaSitemap(
   for (const sitemapUrl of sitemapCandidates.slice(0, 3)) {
     if (urls.length >= maxUrls) break;
     try {
-      const resp = await fetchViaProxy(sitemapUrl, apiKey, { timeout: TIMEOUTS.CRAWL_STATIC });
+      const resp = await fetchPage(sitemapUrl, apiKey, { timeout: TIMEOUTS.CRAWL_STATIC });
       if (typeof resp.data !== "string") continue;
       const xml = resp.data;
       if (!xml.includes("<urlset") && !xml.includes("<sitemapindex")) continue;
@@ -101,7 +104,7 @@ export async function discoverViaSitemap(
         for (const childUrl of childSitemaps.slice(0, 50)) {
           if (urls.length >= maxUrls) break;
           try {
-            const childResp = await fetchViaProxy(childUrl, apiKey, { timeout: TIMEOUTS.SITEMAP });
+            const childResp = await fetchPage(childUrl, apiKey, { timeout: TIMEOUTS.SITEMAP });
             if (typeof childResp.data === "string") {
               extractSitemapUrls(childResp.data, urls, maxUrls, baseHostname);
             }
