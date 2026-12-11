@@ -25,7 +25,18 @@ const CF_JUST_A_MOMENT = `<!DOCTYPE html><html lang="en-US"><head><title>Just a 
 const CF_BLOCKED = `<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body><div id="cf-wrapper"><div id="cf-error-details" class="cf-error-details-wrapper"><h1>Sorry, you have been blocked</h1><h2>You are unable to access example.net</h2><p>This website is using a security service to protect itself from online attacks. The action you just performed triggered the security solution.</p></div><div class="cf-error-footer">Cloudflare Ray ID: 8a1b2c3d4e5f6789</div></div></body></html>`;
 const SHORT_ARTICLE = `<!doctype html><html><head><title>Release notes 1.2</title></head><body><main><h1>Release notes 1.2</h1><p>This release fixes the import dialog, speeds up search on large folders, and adds a dark theme that follows the system setting. Thanks to everyone who reported issues.</p></main></body></html>`;
 const PROSE_PRESS_HOLD = `<!doctype html><html><head><title>Using the recorder</title></head><body><article><h1>Using the recorder</h1>${"<p>Press & hold the red button to record a voice memo; release it to stop. The recorder keeps every memo on the device until you choose to share it with a contact or upload it to your own storage.</p>".repeat(8)}</article></body></html>`;
+// Round 4 (R5 discriminator) fixtures.
+const DIR_LISTING = `<html><head><title>Index of /pub/releases</title></head><body><h1>Index of /pub/releases</h1><hr><pre><a href="../">../</a>
+${Array.from({ length: 15 }, (_, i) => `<a href="tool-1.${i}.0.tar.gz">tool-1.${i}.0.tar.gz</a>   ${10 + i}-Jan-2026 10:0${i % 10}   ${i + 1}.2M`).join("\n")}
+</pre><hr></body></html>`;
+const NO_TITLE_SHORT = `<html><body><h1>Opening hours</h1><ul><li>Monday to Friday: from nine in the morning to six in the evening, with a lunch break.</li><li>Saturday: from ten to two, appointments only.</li><li>Sunday and public holidays: closed. Call the front desk for urgent requests.</li></ul></body></html>`;
+const LONG_ACCESS_DENIED = `<!doctype html><html><head><title>Fixing access denied errors on shared drives</title></head><body><article><h1>Fixing access denied errors on shared drives</h1>${"<p>When a colleague sees an access denied message on a shared drive, check the folder permissions first, then the group membership, and finally whether the drive was moved to a new team space. Most cases are solved by re-adding the user to the right group.</p>".repeat(7)}</article></body></html>`;
+const AKAMAI_200 = `<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY><H1>Access Denied</H1>You don't have permission to access "http://www.example.com/" on this server.<P>Reference #18.6f2c1702.1733900000.1a2b3c4d<P>https://errors.edgesuite.net/18.6f2c1702.1733900000.1a2b3c4d</BODY></HTML>`;
 const BODIES: Record<string, { ct: string; body: string | Buffer; finalUrl?: string }> = {
+  "https://files.example.com/pub/releases/": { ct: "text/html", body: DIR_LISTING },
+  "https://hours.example.com/": { ct: "text/html", body: NO_TITLE_SHORT },
+  "https://help.example.com/access-denied": { ct: "text/html", body: LONG_ACCESS_DENIED },
+  "https://akamai.example.com/": { ct: "text/html", body: AKAMAI_200 },
   "https://px.example.com/": { ct: "text/html", body: PX_PRESS_HOLD },
   "https://dd.example.com/": { ct: "text/html", body: DATADOME_JS },
   "https://ddc.example.com/": { ct: "text/html", body: DATADOME_CAPTCHA },
@@ -222,5 +233,25 @@ describe("R5 — pages that are not the content are never returned as content", 
     const out = await run("novada_map", { url: "https://px.example.com/" });
     expect(out).toMatch(/could not be mapped/);
     expect(out).toMatch(/does not look like its content/);
+  });
+});
+
+describe("R5 round 4 — discriminator: structural signal AND a challenge signal", () => {
+  const rows: Array<[string, string, string | null]> = [
+    ["MIRROR: a short directory listing (structure only)", "https://files.example.com/pub/releases/", null],
+    ["MIRROR: a short page with no title (structure only)", "https://hours.example.com/", null],
+    ["MIRROR: a long article that contains 'access denied' (phrase only)", "https://help.example.com/access-denied", null],
+    ["Akamai access-denied page served with HTTP 200 (structure + phrase + vendor)", "https://akamai.example.com/", "ambiguous_page"],
+  ];
+  for (const [label, url, reason] of rows) {
+    it(`extract: ${label} → ${reason ?? "content"}`, async () => {
+      const js = parse(await run("novada_extract", { url, format: "json" }));
+      if (reason === null) { expect(js.status, JSON.stringify(js)).toBe("ok"); return; }
+      expect(js.status).toBe("failed");
+      expect(js.reason_code).toBe(reason);
+    });
+  }
+  it("crawl: the directory listing is crawled as content", async () => {
+    expect(parse(await run("novada_crawl", { url: "https://files.example.com/pub/releases/", max_pages: 1, format: "json" })).status).toBe("ok");
   });
 });

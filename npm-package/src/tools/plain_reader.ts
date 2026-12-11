@@ -18,7 +18,7 @@
  * core.ts dispatch routes here only while a fetch policy is active.
  */
 import { AxiosError, type AxiosResponse } from "axios";
-import { fetchWithRetry, detectDefinitiveBotChallenge, detectBotChallenge, detectJsHeavyContent, isTlsCertificateError } from "../utils/http.js";
+import { fetchWithRetry, detectDefinitiveBotChallenge, structuralChallengeSignals, detectJsHeavyContent, isTlsCertificateError } from "../utils/http.js";
 import { extractMainContent, extractFullPageContent, extractTitle, extractLinks } from "../utils/html.js";
 import { normalizeUrl, isContentLink } from "../utils/url.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
@@ -58,7 +58,7 @@ const FAILURE_REASONS = {
   http_error: { text: "the site answered with an error status", retryLater: true },
   check_page: { text: "the site answered with an automated-access check page instead of the content", retryLater: false },
   needs_javascript: { text: "the page builds its content with JavaScript, which a plain HTTP request does not run", retryLater: false },
-  // R5: a page only the heuristics flag (no definitive check marker, not a JS shell) — fail closed, claim neither.
+  // R5: a suspect page (structural signal AND a challenge signal, no definitive marker, not a JS shell) — fail closed, claim neither.
   ambiguous_page: { text: "the site answered with a page that does not look like its content (it may be an access check, or a page that needs JavaScript)", retryLater: false },
   empty: { text: "the page returned no readable text", retryLater: false },
   timeout: { text: "the site did not answer in time", retryLater: true },
@@ -172,17 +172,82 @@ function bodyKindOf(resp: AxiosResponse, finalUrl: string): BodyKind {
 }
 
 /**
+ * Round 4 (R5 discriminator) — challenge signals, ONE table: vendor markers of a challenge page
+ * (script src, cookie names, element ids/classes) and challenge phrases. Lower-case substrings,
+ * matched after "&amp;" → "&". Only CHALLENGE-specific markers are listed: the passive sensor tags
+ * every page of a protected site carries (PerimeterX _pxAppId / client.perimeterx.net, DataDome
+ * js.datadome.co, Akamai /akam/ sensor) are deliberately absent, so a short normal page on such a
+ * site is not refused. Extending = a new row.
+ */
+const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string; kind: "vendor" | "phrase"; source: string }> = [
+  // PerimeterX / HUMAN
+  { signal: "px-captcha", kind: "vendor", source: "PerimeterX element id/class" },
+  { signal: "captcha.px-cdn.net", kind: "vendor", source: "PerimeterX challenge script src" },
+  { signal: "captcha.px-cloud.net", kind: "vendor", source: "PerimeterX challenge script src" },
+  { signal: "_px2", kind: "vendor", source: "PerimeterX cookie name" },
+  { signal: "_px3", kind: "vendor", source: "PerimeterX cookie name" },
+  { signal: "_pxhd", kind: "vendor", source: "PerimeterX cookie name" },
+  // DataDome
+  { signal: "captcha-delivery.com", kind: "vendor", source: "DataDome challenge host (script src / iframe)" },
+  { signal: "var dd={", kind: "vendor", source: "DataDome challenge config" },
+  { signal: "datadome-captcha", kind: "vendor", source: "DataDome element id/class" },
+  // Cloudflare
+  { signal: "challenges.cloudflare.com", kind: "vendor", source: "Cloudflare challenge script src" },
+  { signal: "/cdn-cgi/challenge-platform/", kind: "vendor", source: "Cloudflare challenge script src" },
+  { signal: "cf-turnstile", kind: "vendor", source: "Cloudflare Turnstile element class" },
+  { signal: "cf-chl", kind: "vendor", source: "Cloudflare challenge element id/class" },
+  // Akamai
+  { signal: "sec-if-cpt", kind: "vendor", source: "Akamai challenge element id" },
+  { signal: "errors.edgesuite.net", kind: "vendor", source: "Akamai block-page reference link" },
+  { signal: "ak_bmsc", kind: "vendor", source: "Akamai cookie name" },
+  { signal: "bm_sv", kind: "vendor", source: "Akamai cookie name" },
+  // Phrases
+  { signal: "verify you are human", kind: "phrase", source: "challenge phrase" },
+  { signal: "verify you are a human", kind: "phrase", source: "challenge phrase" },
+  { signal: "verifying you are human", kind: "phrase", source: "challenge phrase" },
+  { signal: "confirm you are a human", kind: "phrase", source: "challenge phrase" },
+  { signal: "are you a robot", kind: "phrase", source: "challenge phrase" },
+  { signal: "not a robot", kind: "phrase", source: "challenge phrase" },
+  { signal: "unusual traffic", kind: "phrase", source: "challenge phrase" },
+  { signal: "access denied", kind: "phrase", source: "challenge phrase" },
+  { signal: "access to this page has been denied", kind: "phrase", source: "challenge phrase" },
+  { signal: "enable cookies", kind: "phrase", source: "challenge phrase" },
+  { signal: "checking your browser", kind: "phrase", source: "challenge phrase" },
+  { signal: "checking if the site connection is secure", kind: "phrase", source: "challenge phrase" },
+  { signal: "press & hold", kind: "phrase", source: "challenge phrase" },
+  { signal: "complete the security check", kind: "phrase", source: "challenge phrase" },
+  { signal: "request unsuccessful", kind: "phrase", source: "challenge phrase" },
+  { signal: "pardon our interruption", kind: "phrase", source: "challenge phrase" },
+  { signal: "suspicious activity", kind: "phrase", source: "challenge phrase" },
+];
+
+function hasChallengeSignal(html: string): boolean {
+  const lower = html.toLowerCase().replace(/&amp;/g, "&");
+  return CHALLENGE_SIGNALS.some((row) => lower.includes(row.signal));
+}
+
+/**
+ * R5 discriminator (round 4): a page is suspect only when the STRUCTURAL heuristics fire (short
+ * body, no title, no real layout — http.ts structuralChallengeSignals) AND a challenge signal is
+ * present. Structure alone (a short directory listing, a short untitled page) is content; a
+ * challenge phrase alone in a full article is content. One decision for extract, crawl and map.
+ */
+function challengeSuspect(html: string): boolean {
+  return structuralChallengeSignals(html) > 0 && hasChallengeSignal(html);
+}
+
+/**
  * R5 — whether an HTML page is something other than the content, decided once for extract and
- * crawl. Definitive challenge markers → check_page. Otherwise, a page the heuristics flag, or one
- * with too few words, is never returned as content: a JS shell → needs_javascript; a heuristic-only
- * hit → ambiguous_page (claims neither cause); too few words and no flag → empty.
+ * crawl. Definitive challenge markers → check_page. Otherwise, a suspect page (challengeSuspect),
+ * or one with too few words, is never returned as content: a JS shell → needs_javascript; a
+ * suspect page → ambiguous_page (claims neither cause); too few words and not suspect → empty.
  */
 function htmlPageProblem(html: string, readableWords: number): FailureReason | null {
   if (detectDefinitiveBotChallenge(html)) return "check_page";
-  const flagged = detectBotChallenge(html);
-  if (!flagged && readableWords >= MIN_READABLE_WORDS) return null;
+  const suspect = challengeSuspect(html);
+  if (!suspect && readableWords >= MIN_READABLE_WORDS) return null;
   if (detectJsHeavyContent(html)) return "needs_javascript";
-  return flagged ? "ambiguous_page" : "empty";
+  return suspect ? "ambiguous_page" : "empty";
 }
 
 interface PageRead {
@@ -466,9 +531,9 @@ export async function plainMap(params: MapParams): Promise<string> {
             baseHost = siteHost(r.finalUrl);
             seen.add(normalizeUrl(r.finalUrl));
             if (detectDefinitiveBotChallenge(r.html)) { rootFailure = new PlainReadFailure("check_page"); continue; }
-            // R5: a heuristic-only root still gives its links (a sparse link page is not a block page);
-            // the neutral failure is served only if no same-site link is found at all.
-            if (detectBotChallenge(r.html)) rootFailure = new PlainReadFailure(detectJsHeavyContent(r.html) ? "needs_javascript" : "ambiguous_page");
+            // R5: a suspect root (challengeSuspect) still gives its links; the neutral failure is
+            // served only if no same-site link is found at all.
+            if (challengeSuspect(r.html)) rootFailure = new PlainReadFailure(detectJsHeavyContent(r.html) ? "needs_javascript" : "ambiguous_page");
           }
           for (const link of extractLinks(r.html, r.finalUrl)) {
             const key = normalizeUrl(link);

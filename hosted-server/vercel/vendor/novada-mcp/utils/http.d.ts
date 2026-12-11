@@ -77,6 +77,13 @@ export declare function detectJsHeavyContent(html: string): boolean;
 export declare function detectDefinitiveBotChallenge(html: string): boolean;
 export declare function detectBotChallenge(html: string): boolean;
 /**
+ * The STRUCTURAL half of detectBotChallenge's heuristics, one point each: short body text
+ * (< 1500 chars after stripping scripts/styles), a blank or missing title, and no real layout
+ * (< 3 divs and no <p>). Extracted unchanged (2026-12-11, claude surface round 4) so the
+ * plain reader can require these AND a challenge signal; detectBotChallenge sums the same points.
+ */
+export declare function structuralChallengeSignals(html: string): number;
+/**
  * Identify which anti-bot provider is active in a page's HTML.
  * Returns a human-readable provider name, or null if none detected.
  * Unlike detectBotChallenge (boolean gate), this pinpoints the specific provider

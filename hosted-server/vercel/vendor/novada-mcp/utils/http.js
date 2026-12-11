@@ -756,6 +756,17 @@ export function detectBotChallenge(html) {
     // "akamaized" in a script src context (not just CDN asset URLs)
     if (/src=["'][^"']*akamaized[^"']*\.js/i.test(html))
         signals++;
+    signals += structuralChallengeSignals(html);
+    return signals >= 2;
+}
+/**
+ * The STRUCTURAL half of detectBotChallenge's heuristics, one point each: short body text
+ * (< 1500 chars after stripping scripts/styles), a blank or missing title, and no real layout
+ * (< 3 divs and no <p>). Extracted unchanged (2026-12-11, claude surface round 4) so the
+ * plain reader can require these AND a challenge signal; detectBotChallenge sums the same points.
+ */
+export function structuralChallengeSignals(html) {
+    let signals = 0;
     // Body text length < 1500 chars after stripping scripts/styles
     const bodyTextLen = html
         .replace(/<script[\s\S]*?<\/script>/gi, "")
@@ -775,7 +786,7 @@ export function detectBotChallenge(html) {
     const pCount = (html.match(/<p[\b\s>]/gi) ?? []).length;
     if (divCount < 3 && pCount === 0)
         signals++;
-    return signals >= 2;
+    return signals;
 }
 /**
  * Identify which anti-bot provider is active in a page's HTML.
