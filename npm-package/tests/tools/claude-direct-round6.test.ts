@@ -40,10 +40,11 @@ const TARGET_SHAPE = page("Target store hours", `<main><h1>Store hours</h1><p>${
 const COSTCO_SHAPE = page("Costco warehouse hours", `<main><h1>Warehouse hours</h1><p>${PROSE}</p></main>`,
   `<meta http-equiv="Content-Security-Policy" content="connect-src 'self' https://dcs.adobedc.net/ https://*.akstat.io https://*.go-mpulse.net/ https://*.akamaihd.net https://adobedc.demdex.net/">`);
 
-// 3: resource-bound fixtures.
-const HEAVY_FILLER = `<!--${"x".repeat(9 * MB - 7)}-->`; // 9 MB of comment: read, but no text
-const heavyPage = (n: number) => page(`Part ${n}`, `<main><h1>Part ${n}</h1><p>${PROSE} This is part ${n} of the handbook.</p>${HEAVY_FILLER}</main>`);
-const SITEMAP_JUNK = `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><!--${"y".repeat(6 * MB)}--></urlset>`;
+// 3: resource-bound fixtures. The heavy bodies are cheap to reject after they are read (a 9 MB
+// text file is not a crawlable page; 6 MB of non-sitemap bytes is skipped), so the tests measure
+// the READ bound without parsing megabytes of HTML (that took > 60 s under coverage).
+const HEAVY_TEXT = "x".repeat(9 * MB);
+const SITEMAP_JUNK = "y".repeat(6 * MB);
 const sitemapIndex = (host: string, n: number) =>
   `<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${Array.from({ length: n }, (_, i) => `<sitemap><loc>https://${host}/sm-${i + 1}.xml</loc></sitemap>`).join("")}</sitemapindex>`;
 const urlset = (host: string, child: number, n: number) =>
@@ -60,7 +61,8 @@ const BODIES: Record<string, Fx> = {
   "https://costco.example.com/": { ct: "text/html", body: COSTCO_SHAPE },
   // 3
   "https://heavy.example.com/": { ct: "text/html", body: page("Handbook", `<main><h1>Handbook</h1><p>${PROSE}</p>${[1, 2, 3, 4, 5, 6].map((n) => `<a href="/p${n}">Part ${n}</a>`).join(" ")}</main>`) },
-  ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`https://heavy.example.com/p${n}`, { ct: "text/html", body: heavyPage(n) }])),
+  "https://heavy.example.com/p1": { ct: "text/html", body: page("Part 1", `<main><h1>Part 1</h1><p>${PROSE} This is part one of the handbook.</p></main>`) },
+  ...Object.fromEntries([2, 3, 4, 5, 6].map((n) => [`https://heavy.example.com/p${n}`, { ct: "text/plain", body: HEAVY_TEXT }])),
   "https://bigmap.example.com/sitemap.xml": { ct: "application/xml", body: sitemapIndex("bigmap.example.com", 20) },
   ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`https://bigmap.example.com/sm-${i + 1}.xml`, { ct: "application/xml", body: SITEMAP_JUNK }])),
   "https://manymap.example.com/sitemap.xml": { ct: "application/xml", body: sitemapIndex("manymap.example.com", 10) },
@@ -148,23 +150,24 @@ describe("3 — resource bound: sitemap reads stop at `limit`; crawl / map have 
     expect(out).toMatch(/partial/);
     expect(servedBytes()).toBeLessThanOrEqual(BUDGET);
     expect(served.filter((r) => /\/sm-\d+\.xml$/.test(r.url)).length).toBeLessThan(20);
-  }, 60_000);
-  it("crawl of 9 MB pages stops at the budget: the pages read so far, a reason, never a failure", async () => {
+  }, 120_000);
+  it("crawl over 9 MB responses stops at the budget: the pages read so far, a reason, never a failure", async () => {
     const out = await run("novada_crawl", { url: "https://heavy.example.com/", max_pages: 8, format: "json" });
     const js = parse(out);
     expect(js.status, out.slice(0, 400)).toBe("ok");
     expect(js.stopped_early).toBe(true);
     expect(js.stop_reason).toMatch(/read budget of 30 MB/);
     expect(js.agent_instruction).toMatch(/partial/);
-    expect(js.pages_crawled).toBeGreaterThanOrEqual(2);
-    expect(js.pages_crawled).toBeLessThan(7);
+    expect(js.pages.map((p: { url: string }) => p.url)).toEqual(["https://heavy.example.com/", "https://heavy.example.com/p1"]);
+    expect(js.failed).toBe(3); // p2–p4 were read (9 MB each, not pages); p5 was cut by the budget, p6 never started
     expect(servedBytes()).toBeLessThanOrEqual(BUDGET);
-  }, 60_000);
+    expect(served.some((r) => r.url.endsWith("/p6"))).toBe(false);
+  }, 120_000);
   it("crawl text format names the stop too", async () => {
     const out = await run("novada_crawl", { url: "https://heavy.example.com/", max_pages: 8 });
     expect(out).toMatch(/## Crawl Results/);
     expect(out).toMatch(/stopped: the call reached its read budget of 30 MB/);
-  }, 60_000);
+  }, 120_000);
 });
 
 describe("4a — a tiny page is a tiny page; 'needs JavaScript' needs evidence", () => {

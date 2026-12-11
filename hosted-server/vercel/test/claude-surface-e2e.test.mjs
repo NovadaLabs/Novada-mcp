@@ -380,24 +380,31 @@ test("R2-F6: 401 and 429 rows from /claude/mcp carry surface=claude; /mcp reject
     assert.equal((await rpc(srv.base, path, "short", "tools/list", {}, as(`r2f6-format-${tag}`, `198.51.100.${n + 10}`))).status, 401);
     assert.equal((await rpc(srv.base, path, `nvo_at_${"z".repeat(40)}`, "tools/list", {}, as(`r2f6-oauth-${tag}`, `198.51.100.${n + 20}`))).status, 401);
   }
-  // 429, tool-call budget (RATE_LIMIT_PER_MIN=5): calls 6 and 7 are rejected
-  for (const [path, tag, n, tool] of [[CLAUDE, "claude", 31, "novada_scrape"], ["/mcp", "default", 32, "novada_definitely_unknown"]]) {
-    let last;
-    for (let i = 0; i < 7; i++) last = await rpc(srv.base, path, FAKE_API_KEY, "tools/call", { name: tool, arguments: {} }, as(`r2f6-tool429-${tag}`, `198.51.100.${n}`));
-    assert.equal(last.status, 429, last.text);
-  }
-  // 429, protocol budget (5 × 4 = 20 non-tool messages): messages 21 and 22 are rejected
-  let lastProto;
-  for (let i = 0; i < 22; i++) lastProto = await rpc(srv.base, CLAUDE, FAKE_API_KEY, "tools/list", {}, as("r2f6-proto429-claude", "198.51.100.41"));
-  assert.equal(lastProto.status, 429, lastProto.text);
+  // The rate limits count per wall-clock minute, so a burst can straddle a window boundary and the
+  // first 429 arrive later than "call 6". Each burst therefore runs until it has seen two 429s
+  // (bounded) and the test expects exactly one row per rejected response actually received.
+  const burst = async (path, key, method, params, ua, ip, cap) => {
+    const statuses = [];
+    while (statuses.filter((s) => s === 429).length < 2 && statuses.length < cap) {
+      statuses.push((await rpc(srv.base, path, key, method, params, as(ua, ip))).status);
+    }
+    assert.equal(statuses.filter((s) => s === 429).length, 2, `${ua}: ${statuses.join(",")}`);
+    return statuses;
+  };
+  const count = (statuses, code) => statuses.filter((s) => s === code).length;
+  // 429, tool-call budget (RATE_LIMIT_PER_MIN=5)
+  const toolClaude = await burst(CLAUDE, FAKE_API_KEY, "tools/call", { name: "novada_scrape", arguments: {} }, "r2f6-tool429-claude", "198.51.100.31", 14);
+  const toolDefault = await burst("/mcp", FAKE_API_KEY, "tools/call", { name: "novada_definitely_unknown", arguments: {} }, "r2f6-tool429-default", "198.51.100.32", 14);
+  // 429, protocol budget (5 × 4 = 20 non-tool messages a minute)
+  const proto = await burst(CLAUDE, FAKE_API_KEY, "tools/list", {}, "r2f6-proto429-claude", "198.51.100.41", 44);
   // 429, pre-auth budget: by design it writes NO row on any path (the gate exists to stop unmetered
-  // telemetry emits, G-5 / V2-N4); its 5 preceding 401s are rows and are tagged like any other 401.
-  let lastPre;
-  for (let i = 0; i < 7; i++) lastPre = await rpc(srv.base, CLAUDE, null, "tools/list", {}, as("r2f6-preauth-claude", "198.51.100.51"));
-  assert.equal(lastPre.status, 429, lastPre.text);
+  // telemetry emits, G-5 / V2-N4); the 401s before it are rows and are tagged like any other 401.
+  const pre = await burst(CLAUDE, null, "tools/list", {}, "r2f6-preauth-claude", "198.51.100.51", 14);
+  assert.equal(count(pre, 401) + count(pre, 429), pre.length, `preauth: ${pre.join(",")}`);
 
-  const want = { "r2f6-missing-claude": 1, "r2f6-format-claude": 1, "r2f6-oauth-claude": 1, "r2f6-tool429-claude": 2, "r2f6-proto429-claude": 2, "r2f6-preauth-claude": 5,
-    "r2f6-missing-default": 1, "r2f6-format-default": 1, "r2f6-oauth-default": 1, "r2f6-tool429-default": 2 };
+  const want = { "r2f6-missing-claude": 1, "r2f6-format-claude": 1, "r2f6-oauth-claude": 1,
+    "r2f6-tool429-claude": count(toolClaude, 429), "r2f6-proto429-claude": count(proto, 429), "r2f6-preauth-claude": count(pre, 401),
+    "r2f6-missing-default": 1, "r2f6-format-default": 1, "r2f6-oauth-default": 1, "r2f6-tool429-default": count(toolDefault, 429) };
   const GUARD = new Set(["MISSING_TOKEN", "INVALID_TOKEN", "GATEWAY_RATE_LIMITED"]); // the gateway's rejection rows (not tool rows)
   const rowsOf = (ua) => telemetry.filter((t) => t.user_agent === ua && GUARD.has(t.outcome));
   for (let i = 0; i < 50 && Object.entries(want).some(([ua, n]) => rowsOf(ua).length < n); i++) await new Promise((r) => setTimeout(r, 100));
