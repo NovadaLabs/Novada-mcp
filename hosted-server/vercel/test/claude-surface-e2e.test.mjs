@@ -36,7 +36,7 @@ const REFUSED = [
 /** SUCCESS_WHEN 6 word list (+ billing claims, coordinator item 2). */
 const BANNED = /proxy|residential|unblock|captcha|stealth|anti-bot|bypass|rotat|render="(render|browser)"|npx|local (mcp )?server|free credit|novada_(?!extract\b|crawl\b|map\b|account\b)[a-z_]+/i;
 const BILLING = /\bbill|charg/i;
-const REJECTED_KEY = "surfaceRejectedKey0123456789"; // gateway-valid (cached verdict), wallet API answers 401
+const REJECTED_KEY = "surfaceRejectedKey0123456789"; // gitleaks:allow — synthetic test fixture, not a real key (gateway-valid via cached verdict; the wallet stub answers 401)
 
 let srv, upstreamLog, telemetry = [], sink, scanned = {};
 const upstream = () => (existsSync(upstreamLog) ? readFileSync(upstreamLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);

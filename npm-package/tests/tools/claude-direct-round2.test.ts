@@ -55,7 +55,7 @@ beforeEach(() => { seen.length = 0; walletMode = "ok"; axios.defaults.adapter = 
 afterEach(() => { axios.defaults.adapter = original; });
 
 const BANNED = /proxy|residential|unblock|captcha|stealth|anti-bot|bypass|rotat|render|npx|local server|free credit|section=|novada_(?!extract\b|crawl\b|map\b|account\b)[a-z_]+/i;
-const KEY = "fixture-api-key-0123456789";
+const KEY = "fixture-api-key-0123456789"; // gitleaks:allow — synthetic test fixture, not a real key
 const run = (name: string, args: Record<string, unknown>) => withFetchPolicy(DIRECT_FETCH_POLICY, () => dispatch(name, args, KEY));
 const uaOf = (c: InternalAxiosRequestConfig) => (c.headers as unknown as { get(n: string): unknown }).get?.("User-Agent") ?? (c.headers as Record<string, unknown>)["User-Agent"];
 
