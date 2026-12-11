@@ -18,7 +18,7 @@
  * core.ts dispatch routes here only while a fetch policy is active.
  */
 import { AxiosError } from "axios";
-import { fetchWithRetry, detectDefinitiveBotChallenge, detectJsHeavyContent, isTlsCertificateError } from "../utils/http.js";
+import { fetchWithRetry, detectDefinitiveBotChallenge, detectBotChallenge, detectJsHeavyContent, isTlsCertificateError } from "../utils/http.js";
 import { extractMainContent, extractFullPageContent, extractTitle, extractLinks } from "../utils/html.js";
 import { normalizeUrl, isContentLink } from "../utils/url.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
@@ -40,7 +40,6 @@ const CRAWL_PAGE_CHARS = 3_000;
 const CRAWL_TOTAL_CHARS = 25_000;
 const MAP_MAX_URLS = 100;
 const MAP_DEADLINE_MS = 45_000;
-/** One reason per way a plain read can fail — a table, not branches. `retryLater` = the cause may clear by itself. */
 const FAILURE_REASONS = {
     not_allowed: { text: "the address points to a private, loopback or link-local network location, which this service never requests", retryLater: false },
     denied: { text: "the site refused the request", retryLater: false },
@@ -49,22 +48,30 @@ const FAILURE_REASONS = {
     http_error: { text: "the site answered with an error status", retryLater: true },
     check_page: { text: "the site answered with an automated-access check page instead of the content", retryLater: false },
     needs_javascript: { text: "the page builds its content with JavaScript, which a plain HTTP request does not run", retryLater: false },
+    // R5: a page only the heuristics flag (no definitive check marker, not a JS shell) — fail closed, claim neither.
+    ambiguous_page: { text: "the site answered with a page that does not look like its content (it may be an access check, or a page that needs JavaScript)", retryLater: false },
     empty: { text: "the page returned no readable text", retryLater: false },
     timeout: { text: "the site did not answer in time", retryLater: true },
     dns: { text: "the domain name could not be resolved", retryLater: false },
     too_large: { text: "the response is larger than the 10 MB limit", retryLater: false },
-    unreadable: { text: "the response could not be read as a page or a PDF", retryLater: false },
+    unreadable: { text: "the response is a file this service cannot read as text (not a web page, text, JSON or PDF)", retryLater: false },
     network: { text: "the connection to the site failed", retryLater: true },
     tls: { text: "the site's TLS certificate could not be verified", retryLater: false },
-    off_site: { text: "the address redirected to a different site", retryLater: false },
+    // R3: only a NON-root crawl page can still end here (a root that changes host is re-based on its final URL).
+    off_site: { text: "the address redirected to a different site", retryLater: false, next: "If that address is what the user wants, read it directly." },
+    // Verifier F6: crawl / map need an HTML page with links; text, JSON, PDF and other files have none.
+    not_html: { text: "the address returned a file or data, not a web page with links to follow", retryLater: false, next: "Read it with novada_extract, which returns text and JSON data as they are." },
 };
 class PlainReadFailure extends Error {
     reason;
     status;
-    constructor(reason, status) {
+    target;
+    /** `target`: the URL the request ended at, when the reason is about where it went (off_site). */
+    constructor(reason, status, target) {
         super(FAILURE_REASONS[reason].text);
         this.reason = reason;
         this.status = status;
+        this.target = target;
     }
 }
 /** The ONE way this reader touches the network: a single direct GET under the direct fetch policy. */
@@ -110,15 +117,25 @@ function finalUrlOf(resp, requested) {
     const u = resp.request?.res?.responseUrl;
     return typeof u === "string" && /^https?:\/\//i.test(u) ? u : requested;
 }
-/** Markdown → plain text (format "text"): headings, emphasis and link syntax removed. */
-function markdownToText(md) {
+/** Host identity for same-site checks (a leading "www." is the same site). */
+function siteHost(u) {
+    return new URL(u).hostname.replace(/^www\./, "");
+}
+/**
+ * Markdown → plain text (format "text"): headings, emphasis and link syntax removed.
+ * R1: every pattern is linear — line-anchored patterns use [ \t] (never \s, which crosses
+ * newlines under /m and made whitespace-heavy input quadratic), and the bracket/paren
+ * classes exclude their own openers so a run of "[" or "](" cannot rescan to the end.
+ * Exported for the timing test only.
+ */
+export function markdownToText(md) {
     return md
-        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/^#{1,6}[ \t]+/gm, "")
         .replace(/\*\*([^*]+)\*\*/g, "$1")
         .replace(/__([^_]+)__/g, "$1")
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)")
-        .replace(/^\s*[-*+]\s+/gm, "  * ")
+        .replace(/!\[([^[\]]*)\]\([^)\s[\]]*\)/g, "$1")
+        .replace(/\[([^[\]]+)\]\(([^)\s[\]]+)\)/g, "$1 ($2)")
+        .replace(/^[ \t]*[-*+][ \t]+/gm, "  * ")
         .replace(/`{1,3}/g, "");
 }
 function wordCount(text) {
@@ -126,39 +143,73 @@ function wordCount(text) {
 }
 function failureLines(url, f) {
     const row = FAILURE_REASONS[f.reason];
-    const reasonLine = `${row.text}${f.status && f.reason !== "rate_limited" ? ` (HTTP ${f.status})` : ""}`;
-    const instruction = row.retryLater
-        ? `This page could not be read with a plain HTTP request from Novada's server: ${reasonLine}. Tell the user; trying again later may work.`
-        : `This page could not be read with a plain HTTP request from Novada's server: ${reasonLine}. Tell the user the page could not be read; do not retry the same URL.`;
-    return { reasonLine, instruction };
+    const reasonLine = `${row.text}${f.target ? ` (${f.target})` : ""}${f.status && f.reason !== "rate_limited" ? ` (HTTP ${f.status})` : ""}`;
+    const closing = row.next ?? (row.retryLater
+        ? "Tell the user; trying again later may work."
+        : "Tell the user the page could not be read; do not retry the same URL.");
+    return { reasonLine, instruction: `This page could not be read with a plain HTTP request from Novada's server: ${reasonLine}. ${closing}` };
+}
+const TEXT_MIME = /^(text\/[\w.+-]+|application\/([\w.-]+\+)?(json|xml)|application\/(javascript|ecmascript|x-javascript|x-ndjson|x-yaml|yaml|toml|csv))$/;
+const HTML_MIME = new Set(["", "text/html", "application/xhtml+xml"]);
+function bodyKindOf(resp, finalUrl) {
+    const contentType = String(resp.headers?.["content-type"] ?? "");
+    if (isPdfResponse(finalUrl, contentType) && Buffer.isBuffer(resp.data))
+        return "pdf";
+    if (typeof resp.data !== "string")
+        return "binary";
+    const mime = contentType.split(";")[0].trim().toLowerCase();
+    if (HTML_MIME.has(mime))
+        return "html";
+    if (TEXT_MIME.test(mime))
+        return "text";
+    return /^\s*<(!doctype\s+html|html[\s>])/i.test(resp.data) ? "html" : "binary";
+}
+/**
+ * R5 — whether an HTML page is something other than the content, decided once for extract and
+ * crawl. Definitive challenge markers → check_page. Otherwise, a page the heuristics flag, or one
+ * with too few words, is never returned as content: a JS shell → needs_javascript; a heuristic-only
+ * hit → ambiguous_page (claims neither cause); too few words and no flag → empty.
+ */
+function htmlPageProblem(html, readableWords) {
+    if (detectDefinitiveBotChallenge(html))
+        return "check_page";
+    const flagged = detectBotChallenge(html);
+    if (!flagged && readableWords >= MIN_READABLE_WORDS)
+        return null;
+    if (detectJsHeavyContent(html))
+        return "needs_javascript";
+    return flagged ? "ambiguous_page" : "empty";
 }
 /** Read one page with one GET. Throws PlainReadFailure (never anything else). */
 async function readPage(url, opts) {
     const resp = await directGet(url, opts.tool, opts.timeout);
-    const contentType = String(resp.headers?.["content-type"] ?? "");
     const finalUrl = finalUrlOf(resp, url);
-    if (isPdfResponse(finalUrl, contentType) && Buffer.isBuffer(resp.data)) {
+    const kind = bodyKindOf(resp, finalUrl);
+    if (kind === "pdf") {
         try {
             const pdf = await extractPdf(resp.data);
             if (wordCount(pdf.text) === 0)
                 throw new PlainReadFailure("empty");
-            return { finalUrl, title: pdf.title ?? "", content: pdf.text, status: resp.status, isPdf: true };
+            return { finalUrl, title: pdf.title ?? "", content: pdf.text, status: resp.status, kind };
         }
         catch (err) {
             throw err instanceof PlainReadFailure ? err : new PlainReadFailure("unreadable");
         }
     }
-    if (typeof resp.data !== "string")
+    if (kind === "binary")
         throw new PlainReadFailure("unreadable");
-    const html = resp.data;
-    if (detectDefinitiveBotChallenge(html))
-        throw new PlainReadFailure("check_page");
-    const readable = extractMainContent(html, finalUrl, Number.MAX_SAFE_INTEGER);
-    if (wordCount(readable) < MIN_READABLE_WORDS) {
-        throw new PlainReadFailure(detectJsHeavyContent(html) ? "needs_javascript" : "empty");
+    if (kind === "text") {
+        if (resp.data.trim() === "")
+            throw new PlainReadFailure("empty");
+        return { finalUrl, title: "", content: resp.data, status: resp.status, kind };
     }
+    const html = resp.data;
+    const readable = extractMainContent(html, finalUrl, Number.MAX_SAFE_INTEGER);
+    const problem = htmlPageProblem(html, wordCount(readable));
+    if (problem)
+        throw new PlainReadFailure(problem);
     const content = opts.mode === "html" ? html : opts.mode === "main" ? readable : extractFullPageContent(html, finalUrl);
-    return { finalUrl, title: extractTitle(html), content, status: resp.status, isPdf: false };
+    return { finalUrl, title: extractTitle(html), content, status: resp.status, kind };
 }
 function truncate(text, max) {
     return text.length > max ? { text: text.slice(0, max), truncated: true } : { text, truncated: false };
@@ -170,30 +221,34 @@ async function extractOne(url, params) {
     const max = params.max_chars ?? (format === "html" ? HTML_MAX_CHARS_DEFAULT : MAX_CHARS_DEFAULT);
     try {
         const page = await readPage(url, { tool: "extract", timeout: TIMEOUTS.STATIC_FETCH, mode });
-        const { text, truncated } = truncate(format === "text" && !page.isPdf ? markdownToText(page.content) : page.content, max);
+        const { text, truncated } = truncate(format === "text" && page.kind === "html" ? markdownToText(page.content) : page.content, max);
+        // R3: content is labelled with where it actually came from — a redirect's final URL is shown and is the untrusted-content source.
+        const redirected = page.finalUrl !== url;
         const json = {
             status: "ok",
             url,
+            ...(redirected ? { final_url: page.finalUrl } : {}),
             title: page.title,
             content: text,
             chars: text.length,
             content_truncated: truncated,
             ...(truncated ? { total_chars: page.content.length } : {}),
-            source: page.isPdf ? "pdf" : "html",
+            source: page.kind,
             fetch: "plain HTTP GET",
             fetched_at: new Date().toISOString(),
         };
         const body = [
             `## Extracted Content`,
             `url: ${url}`,
+            redirected ? `final_url: ${page.finalUrl}` : null,
             `title: ${page.title || "(no title)"}`,
             `chars:${text.length} | content_truncated:${truncated}${truncated ? ` | total_chars:${page.content.length}` : ""} | source:${json.source}`,
-            truncated ? `agent_instruction: Content was cut at max_chars=${max}; call again with a higher max_chars (up to 100000) for more.` : "",
+            truncated ? `agent_instruction: Content was cut at max_chars=${max}; call again with a higher max_chars (up to 100000) for more.` : null,
             ``,
             `---`,
             ``,
-            wrapUntrusted(text, url),
-        ].filter((l, i) => !(i === 4 && l === "")).join("\n");
+            wrapUntrusted(text, page.finalUrl),
+        ].filter((l) => l !== null).join("\n");
         return { ok: true, body, json };
     }
     catch (err) {
@@ -229,11 +284,15 @@ export async function plainExtract(params) {
 export async function plainCrawl(params) {
     const maxPages = Math.min(params.max_pages ?? 5, 20);
     const strategy = params.strategy ?? "bfs";
-    const baseHost = new URL(params.url).hostname.replace(/^www\./, "");
+    // R3: the site being crawled is where the ROOT landed — re-based below if the root redirects.
+    let baseHost = siteHost(params.url);
+    let rootFinal = null;
     const selectPatterns = compilePatterns(params.select_paths);
     const excludePatterns = compilePatterns(params.exclude_paths);
     const queue = [{ url: params.url, depth: 0 }];
     const visited = new Set();
+    /** Final URLs already read — two addresses that redirect to the same page are one page. */
+    const landed = new Set();
     const pages = [];
     const failures = [];
     while (queue.length > 0 && pages.length < maxPages) {
@@ -254,36 +313,45 @@ export async function plainCrawl(params) {
             try {
                 const resp = await directGet(item.url, "crawl", TIMEOUTS.CRAWL_STATIC);
                 const finalUrl = finalUrlOf(resp, item.url);
-                if (new URL(finalUrl).hostname.replace(/^www\./, "") !== baseHost)
-                    throw new PlainReadFailure("off_site");
-                if (typeof resp.data !== "string")
-                    throw new PlainReadFailure("unreadable");
+                if (item.depth === 0) {
+                    // The root is always alone in the first batch. Every redirect hop was SSRF-checked
+                    // (fetchWithRetry's beforeRedirect), so the crawl continues on the site it landed on.
+                    if (finalUrl !== item.url)
+                        rootFinal = finalUrl;
+                    baseHost = siteHost(finalUrl);
+                }
+                else if (siteHost(finalUrl) !== baseHost) {
+                    throw new PlainReadFailure("off_site", undefined, finalUrl);
+                }
+                const kind = bodyKindOf(resp, finalUrl);
+                if (kind !== "html")
+                    throw new PlainReadFailure(kind === "binary" ? "unreadable" : "not_html");
                 return { item, html: resp.data, finalUrl };
             }
             catch (err) {
-                const f = classifyFetchError(err);
-                failures.push({ url: item.url, reason: f.reason, status: f.status });
+                failures.push(classifyFetchError(err));
                 return null;
             }
         }));
         for (const r of reads) {
             if (!r)
                 continue;
-            if (detectDefinitiveBotChallenge(r.html)) {
-                failures.push({ url: r.item.url, reason: "check_page" });
+            const finalKey = normalizeUrl(r.finalUrl);
+            if (landed.has(finalKey))
                 continue;
-            }
+            landed.add(finalKey);
+            visited.add(finalKey);
             const text = extractMainContent(r.html, r.finalUrl, CRAWL_PAGE_CHARS);
             const words = wordCount(text);
-            if (words < MIN_READABLE_WORDS) {
-                failures.push({ url: r.item.url, reason: detectJsHeavyContent(r.html) ? "needs_javascript" : "empty" });
+            const problem = htmlPageProblem(r.html, words);
+            if (problem) {
+                failures.push(new PlainReadFailure(problem));
                 continue;
             }
-            pages.push({ url: r.item.url, title: extractTitle(r.html), text, depth: r.item.depth, words });
+            pages.push({ url: r.finalUrl, title: extractTitle(r.html), text, depth: r.item.depth, words });
             for (const link of extractLinks(r.html, r.finalUrl)) {
                 try {
-                    const host = new URL(link).hostname.replace(/^www\./, "");
-                    if (host === baseHost && !visited.has(normalizeUrl(link)) && isContentLink(link)
+                    if (siteHost(link) === baseHost && !visited.has(normalizeUrl(link)) && isContentLink(link)
                         && shouldCrawlUrl(link, selectPatterns, excludePatterns)) {
                         queue.push({ url: link, depth: r.item.depth + 1 });
                     }
@@ -293,12 +361,12 @@ export async function plainCrawl(params) {
         }
     }
     if (pages.length === 0) {
-        const first = failures[0] ? new PlainReadFailure(failures[0].reason, failures[0].status) : new PlainReadFailure("empty");
+        const first = failures[0] ?? new PlainReadFailure("empty");
         const { reasonLine, instruction } = failureLines(params.url, first);
         if (params.format === "json") {
-            return toolFailure(JSON.stringify({ status: "failed", root_url: params.url, reason_code: first.reason, reason: reasonLine, agent_instruction: instruction }, null, 2));
+            return toolFailure(JSON.stringify({ status: "failed", root_url: params.url, ...(rootFinal ? { root_final_url: rootFinal } : {}), reason_code: first.reason, reason: reasonLine, agent_instruction: instruction }, null, 2));
         }
-        return toolFailure([`## Site could not be crawled`, `root: ${params.url}`, `reason: ${reasonLine}`, ``, `agent_instruction: ${instruction}`].join("\n"));
+        return toolFailure([`## Site could not be crawled`, `root: ${params.url}`, ...(rootFinal ? [`root_final_url: ${rootFinal}`] : []), `reason: ${reasonLine}`, ``, `agent_instruction: ${instruction}`].join("\n"));
     }
     const perPage = Math.max(200, Math.floor(CRAWL_TOTAL_CHARS / pages.length));
     const shown = pages.map((p) => ({ ...p, ...truncate(p.text, perPage) }));
@@ -307,6 +375,7 @@ export async function plainCrawl(params) {
         return JSON.stringify({
             status: "ok",
             root_url: params.url,
+            ...(rootFinal ? { root_final_url: rootFinal } : {}),
             pages_crawled: pages.length,
             strategy,
             total_words: totalWords,
@@ -318,6 +387,7 @@ export async function plainCrawl(params) {
     const lines = [
         `## Crawl Results`,
         `root: ${params.url}`,
+        ...(rootFinal ? [`root_final_url: ${rootFinal}`] : []),
         `pages:${pages.length} | strategy:${strategy} | total_words:${totalWords} | failed:${failures.length}`,
         `agent_instruction: Crawl complete: ${pages.length} page(s) read with plain HTTP requests. Use novada_extract on one URL for its full text.`,
         ``,
@@ -334,11 +404,13 @@ export async function plainMap(params) {
     const limit = Math.min(params.limit ?? 50, MAP_MAX_URLS);
     const maxDepth = params.max_depth ?? 2;
     const root = new URL(params.url);
-    const baseHost = root.hostname.replace(/^www\./, "");
+    // R3: re-based on where the root landed if it redirects (link-following step below).
+    let baseHost = siteHost(params.url);
+    let rootFinal = null;
     const tokens = params.search ? tokenizeSearch(params.search) : [];
     const hostOk = (u) => {
         try {
-            const h = new URL(u).hostname.replace(/^www\./, "");
+            const h = siteHost(u);
             return h === baseHost || (params.include_subdomains === true && h.endsWith(`.${baseHost}`));
         }
         catch {
@@ -372,7 +444,14 @@ export async function plainMap(params) {
                 const reads = await Promise.all(slice.map(async (u) => {
                     try {
                         const resp = await directGet(u, "map", TIMEOUTS.CRAWL_STATIC);
-                        return typeof resp.data === "string" ? { u, html: resp.data, finalUrl: finalUrlOf(resp, u) } : null;
+                        const finalUrl = finalUrlOf(resp, u);
+                        const kind = bodyKindOf(resp, finalUrl);
+                        if (kind !== "html") {
+                            if (u === params.url)
+                                rootFailure = new PlainReadFailure(kind === "binary" ? "unreadable" : "not_html");
+                            return null;
+                        }
+                        return { u, html: resp.data, finalUrl };
                     }
                     catch (err) {
                         if (u === params.url)
@@ -383,13 +462,20 @@ export async function plainMap(params) {
                 for (const r of reads) {
                     if (!r)
                         continue;
-                    if (r.u === params.url && detectDefinitiveBotChallenge(r.html)) {
-                        rootFailure = new PlainReadFailure("check_page");
-                        continue;
-                    }
-                    if (r.u === params.url && !hostOk(r.finalUrl)) {
-                        rootFailure = new PlainReadFailure("off_site");
-                        continue;
+                    if (r.u === params.url) {
+                        // Every redirect hop was SSRF-checked (fetchWithRetry's beforeRedirect): map the site the root landed on.
+                        if (r.finalUrl !== r.u)
+                            rootFinal = r.finalUrl;
+                        baseHost = siteHost(r.finalUrl);
+                        seen.add(normalizeUrl(r.finalUrl));
+                        if (detectDefinitiveBotChallenge(r.html)) {
+                            rootFailure = new PlainReadFailure("check_page");
+                            continue;
+                        }
+                        // R5: a heuristic-only root still gives its links (a sparse link page is not a block page);
+                        // the neutral failure is served only if no same-site link is found at all.
+                        if (detectBotChallenge(r.html))
+                            rootFailure = new PlainReadFailure(detectJsHeavyContent(r.html) ? "needs_javascript" : "ambiguous_page");
                     }
                     for (const link of extractLinks(r.html, r.finalUrl)) {
                         const key = normalizeUrl(link);
@@ -407,11 +493,12 @@ export async function plainMap(params) {
     const urls = [...found];
     if (urls.length === 0 && rootFailure) {
         const { reasonLine, instruction } = failureLines(params.url, rootFailure);
-        return toolFailure([`## Site could not be mapped`, `root: ${params.url}`, `reason: ${reasonLine}`, ``, `agent_instruction: ${instruction}`].join("\n"));
+        return toolFailure([`## Site could not be mapped`, `root: ${params.url}`, ...(rootFinal ? [`root_final_url: ${rootFinal}`] : []), `reason: ${reasonLine}`, ``, `agent_instruction: ${instruction}`].join("\n"));
     }
     return [
         `## Site Map`,
         `root: ${params.url}`,
+        ...(rootFinal ? [`root_final_url: ${rootFinal}`] : []),
         `urls:${urls.length} | source:${source}${params.search ? ` | search:"${params.search}"` : ""}`,
         urls.length === 0
             ? `agent_instruction: No same-site links were found with plain HTTP requests. The site may build its links with JavaScript, which a plain request does not run.`

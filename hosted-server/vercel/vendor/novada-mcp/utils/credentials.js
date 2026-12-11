@@ -7,6 +7,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { refuseUnderFetchPolicy } from "./fetch-policy.js";
 const store = new AsyncLocalStorage();
 /**
  * Run a function with specific credentials in scope.
@@ -101,6 +102,8 @@ const _credCache = new Map();
  * one caller's credentials are never returned to another (see keyFingerprint).
  */
 export async function fetchProxySubAccountCredentials(apiKey) {
+    // V-F1: a product-credential lookup never runs under a fetch policy (no management-API call, any caller).
+    refuseUnderFetchPolicy("proxy");
     const fp = keyFingerprint(apiKey);
     const cached = _credCache.get(fp);
     if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
@@ -171,6 +174,7 @@ const BROWSER_WS_HOST = "upg-scbr2.novada.com"; // confirmed from credentials fi
  * the same key share one in-flight request instead of each issuing their own.
  */
 export async function fetchBrowserSubAccountCredentials(apiKey) {
+    refuseUnderFetchPolicy("browser"); // V-F1 (see fetchProxySubAccountCredentials)
     const fp = keyFingerprint(apiKey);
     const cached = _browserWsCache.get(fp);
     if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
@@ -244,6 +248,7 @@ export function clearBrowserWsCachesForTest() {
  * 3. Auto-fetch via NOVADA_API_KEY (product=10)
  */
 export async function resolveBrowserWs(apiKey) {
+    refuseUnderFetchPolicy("browser"); // V-F1: not even a store/env read — the browser family does not exist under a policy
     const direct = getBrowserWs();
     if (direct)
         return direct;
@@ -323,6 +328,7 @@ export async function autoProvisionProxyCredentialsAtBoot() {
  *   so hosted-server requests are billed to the caller, not the server account.
  */
 export async function resolveProxyCredentials(apiKey) {
+    refuseUnderFetchPolicy("proxy"); // V-F1 (see fetchProxySubAccountCredentials)
     // Prefer the explicit arg, then the request-scoped store key (hosted pass-through),
     // then the server-level env var. Without the store fallback, hosted proxy calls would
     // bill the server account instead of the caller.

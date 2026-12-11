@@ -154,9 +154,14 @@ describe("F12 — links resolve against the final URL after redirects", () => {
     const out = await run("novada_crawl", { url: "https://site.example.com/docs", max_pages: 3 });
     expect(seen.map((c) => String(c.url))).toContain("https://site.example.com/docs/two");
   });
-  it("a crawl root that redirects to another host is not read as on-site", async () => {
-    const out = await run("novada_crawl", { url: "https://hop.example.com/", max_pages: 3, format: "json" });
-    expect(JSON.parse(out.replace(/^[^{]*/, "")).reason_code).toBe("off_site");
-    expect(seen.map((c) => String(c.url))).not.toContain("https://elsewhere.example.org/x");
+  // Re-review R3 (round 3): a root that changes host is RE-BASED on its final URL (no dead end) —
+  // the crawl continues on the site it landed on, and pages are labelled with their final URL.
+  it("a crawl root that redirects to another host is re-based on the final host", async () => {
+    const js = JSON.parse((await run("novada_crawl", { url: "https://hop.example.com/", max_pages: 3, format: "json" })).replace(/^[^{]*/, ""));
+    expect(js.status).toBe("ok");
+    expect(js.root_final_url).toBe("https://elsewhere.example.org/");
+    expect(js.pages[0].url).toBe("https://elsewhere.example.org/");
+    expect(seen.map((c) => String(c.url))).toContain("https://elsewhere.example.org/x");
+    expect(seen.map((c) => String(c.url))).not.toContain("https://hop.example.com/x");
   });
 });

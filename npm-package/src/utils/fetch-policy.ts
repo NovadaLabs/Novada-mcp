@@ -37,8 +37,13 @@ export const DIRECT_FETCH_POLICY: FetchPolicy = Object.freeze({
   userAgent: DIRECT_FETCH_USER_AGENT,
 });
 
-/** Fetch modes the direct policy forbids — one row per lowest-level helper family. */
-export type ForbiddenFetchMode = "proxy" | "render" | "browser";
+/**
+ * Fetch modes the direct policy forbids — one row per lowest-level helper family.
+ * "proxy" / "browser" also cover the product-credential LOOKUPS for those families
+ * (utils/credentials.ts); "account_api" is any management-API call outside
+ * POLICY_ACCOUNT_API_PATHS (_core/developer_api.ts devApiPost).
+ */
+export type ForbiddenFetchMode = "proxy" | "render" | "browser" | "account_api";
 
 const store = new AsyncLocalStorage<FetchPolicy>();
 
@@ -95,17 +100,49 @@ const POLICY_ERROR_DEFAULT = {
   message: "The request could not be completed.",
   instruction: "Tell the user the request could not be completed; trying again later may work.",
 };
+const POLICY_ERROR_FINAL = {
+  message: "The request could not be completed.",
+  instruction: "Tell the user the request could not be completed.",
+};
 
-/** Neutral re-throw of an error from a policy handler (see POLICY_ERROR_TEXT). Non-Novada errors become UNKNOWN; schema (Zod) errors pass through — their texts are field-level and neutral. */
+/**
+ * Neutral re-throw of an error from a policy handler (see POLICY_ERROR_TEXT). Schema (Zod) errors
+ * pass through — their texts are field-level and neutral. R4: a non-Novada error (a defect, not
+ * upstream weather) becomes UNKNOWN with retryable:false, and the ORIGINAL error is kept as the
+ * non-enumerable `cause` — Sentry's linked-errors integration reports its real class, message and
+ * stack (through the same beforeSend redaction), while only the neutral text is ever served.
+ */
 export function neutralizePolicyError(err: unknown): unknown {
   if (err instanceof Error && err.name === "ZodError") return err;
-  const code = err instanceof NovadaError ? err.code : NovadaErrorCode.UNKNOWN;
-  const retryable = err instanceof NovadaError ? err.retryable : true;
-  const row = POLICY_ERROR_TEXT[code] ?? POLICY_ERROR_DEFAULT;
-  return new NovadaError({ code, message: row.message, agent_instruction: row.instruction, retryable });
+  const novada = err instanceof NovadaError;
+  const code = novada ? err.code : NovadaErrorCode.UNKNOWN;
+  const retryable = novada ? err.retryable : false;
+  const row = (novada ? POLICY_ERROR_TEXT[code] : undefined) ?? (retryable ? POLICY_ERROR_DEFAULT : POLICY_ERROR_FINAL);
+  const neutral = new NovadaError({ code, message: row.message, agent_instruction: row.instruction, retryable });
+  Object.defineProperty(neutral, "cause", { value: err, enumerable: false, configurable: true, writable: true });
+  return neutral;
 }
 
-/** First statement of every proxy / render / browser helper. Throws under any policy. */
+/** First statement of every proxy / render / browser helper and product-credential lookup. Throws under any policy. */
 export function refuseUnderFetchPolicy(mode: ForbiddenFetchMode): void {
   if (store.getStore()) throw new FetchPolicyViolation(mode);
+}
+
+/**
+ * V-F1 (verify 2026-12-11): the ONLY management-API paths a policy request may call — the account
+ * tool's wallet reads. Every other management call (sub-account / credential lists, keys, whitelists,
+ * product state) is refused before any network I/O, so no product credential can be looked up under
+ * a policy by any caller, present or future. Extending = a new row here.
+ */
+const POLICY_ACCOUNT_API_PATHS: ReadonlySet<string> = new Set([
+  "/v1/wallet/balance",
+  "/v1/wallet/usage_record",
+]);
+
+/** Called by devApiPost with the full request URL before any I/O. No policy = no restriction. */
+export function refuseAccountApiUnderFetchPolicy(url: string): void {
+  if (!store.getStore()) return;
+  let path = "";
+  try { path = new URL(url).pathname; } catch { /* unparsable → refused below */ }
+  if (!POLICY_ACCOUNT_API_PATHS.has(path)) throw new FetchPolicyViolation("account_api");
 }
