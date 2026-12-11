@@ -6,7 +6,7 @@ import { getResidentialProxyCredentials, resolveProxyCredentials, getWebUnblocke
 import { assertUrlSafe, safeLookup } from "./ssrf.js";
 import { currentFetchPolicy, refuseUnderFetchPolicy } from "./fetch-policy.js";
 import { logRequest } from "../_core/request-log.js";
-import { isPdfResponse } from "./pdf.js";
+import { isPdfResponse, hasPdfSignature } from "./pdf.js";
 const _sharedHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 10 });
 /**
  * NOV-321: per-request telemetry headers (`x-mcp-*`) attached to every outbound
@@ -219,7 +219,12 @@ function normalizeResponseBody(resp, url) {
         return resp;
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
     const contentType = String(resp.headers?.["content-type"] ?? "");
-    resp.data = isPdfResponse(url, contentType) ? buf : decodeHtmlBuffer(buf, contentType);
+    // N5 (claude surface round 5): under a fetch policy (the direct-fetch reader) a body with the
+    // %PDF- signature is kept as bytes too, whatever the requested URL and content type say — a PDF
+    // can sit behind a redirect or a generic octet-stream type. Without a policy (default /mcp)
+    // the decision is unchanged.
+    const keepBytes = isPdfResponse(url, contentType) || (currentFetchPolicy() !== undefined && hasPdfSignature(buf));
+    resp.data = keepBytes ? buf : decodeHtmlBuffer(buf, contentType);
     return resp;
 }
 /**

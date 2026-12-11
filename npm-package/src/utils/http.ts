@@ -6,7 +6,7 @@ import { getProxyCredentials, getResidentialProxyCredentials, resolveProxyCreden
 import { assertUrlSafe, safeLookup } from "./ssrf.js";
 import { currentFetchPolicy, refuseUnderFetchPolicy } from "./fetch-policy.js";
 import { logRequest } from "../_core/request-log.js";
-import { isPdfResponse } from "./pdf.js";
+import { isPdfResponse, hasPdfSignature } from "./pdf.js";
 
 const _sharedHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 10 });
 
@@ -239,7 +239,12 @@ function normalizeResponseBody<T>(resp: AxiosResponse<T>, url: string): AxiosRes
   if (!isRawBytes) return resp as AxiosResponse;
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
   const contentType = String((resp.headers as Record<string, string>)?.["content-type"] ?? "");
-  (resp as AxiosResponse).data = isPdfResponse(url, contentType) ? buf : decodeHtmlBuffer(buf, contentType);
+  // N5 (claude surface round 5): under a fetch policy (the direct-fetch reader) a body with the
+  // %PDF- signature is kept as bytes too, whatever the requested URL and content type say — a PDF
+  // can sit behind a redirect or a generic octet-stream type. Without a policy (default /mcp)
+  // the decision is unchanged.
+  const keepBytes = isPdfResponse(url, contentType) || (currentFetchPolicy() !== undefined && hasPdfSignature(buf));
+  (resp as AxiosResponse).data = keepBytes ? buf : decodeHtmlBuffer(buf, contentType);
   return resp as AxiosResponse;
 }
 

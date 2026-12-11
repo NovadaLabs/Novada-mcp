@@ -22,7 +22,7 @@ import { fetchWithRetry, detectDefinitiveBotChallenge, structuralChallengeSignal
 import { extractMainContent, extractFullPageContent, extractTitle, extractLinks } from "../utils/html.js";
 import { normalizeUrl, isContentLink } from "../utils/url.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
-import { extractPdf, isPdfResponse } from "../utils/pdf.js";
+import { extractPdf, isPdfResponse, hasPdfSignature } from "../utils/pdf.js";
 import { discoverViaSitemap } from "../utils/sitemap.js";
 import { currentFetchPolicy, withFetchPolicy, DIRECT_FETCH_POLICY } from "../utils/fetch-policy.js";
 import { compilePatterns, shouldCrawlUrl } from "./crawl.js";
@@ -66,6 +66,8 @@ const FAILURE_REASONS = {
   too_large: { text: "the response is larger than the 10 MB limit", retryLater: false },
   unreadable: { text: "the response is a file this service cannot read as text (not a web page, text, JSON or PDF)", retryLater: false },
   network: { text: "the connection to the site failed", retryLater: true },
+  // N4 (round 5): a redirect loop, or a chain longer than the redirect limit — retrying the same URL cannot help.
+  too_many_redirects: { text: "the address redirects in a loop or through too many steps", retryLater: false },
   tls: { text: "the site's TLS certificate could not be verified", retryLater: false },
   // R3: only a NON-root crawl page can still end here (a root that changes host is re-based on its final URL).
   off_site: { text: "the address redirected to a different site", retryLater: false, next: "If that address is what the user wants, read it directly." },
@@ -98,6 +100,9 @@ function classifyFetchError(err: unknown): PlainReadFailure {
   if (/SSRF guard|^Blocked (fetch|redirect) target/i.test(msg)) return new PlainReadFailure("not_allowed");
   if (/exceeds the 10MB content limit|maxContentLength/i.test(msg)) return new PlainReadFailure("too_large");
   if (isTlsCertificateError(err)) return new PlainReadFailure("tls");
+  // N4: follow-redirects' RedirectionError (wrapped by axios with the same code).
+  const errCode = (err as { code?: unknown } | null)?.code;
+  if (errCode === "ERR_FR_TOO_MANY_REDIRECTS" || /maximum number of redirects exceeded/i.test(msg)) return new PlainReadFailure("too_many_redirects");
   if (err instanceof AxiosError) {
     const status = err.response?.status;
     if (status === 401 || status === 403 || status === 451) return new PlainReadFailure("denied", status);
@@ -155,16 +160,30 @@ function failureLines(url: string, f: PlainReadFailure): { reasonLine: string; i
 
 /**
  * What a response body is — decided ONCE, here, for extract, crawl and map alike (verifier F6:
- * a JSON or text answer must never be judged as a web page). The content type decides; only a
- * missing type, or a generic/binary type whose body is plainly an HTML document, is read as HTML.
+ * a JSON or text answer must never be judged as a web page). A PDF is recognised by its %PDF-
+ * signature or by its final URL / content type (N5); a body that is binary is binary whatever its
+ * content type says (N2). Otherwise the content type decides; only a missing type, or a
+ * generic/binary type whose body is plainly an HTML document, is read as HTML.
  */
 type BodyKind = "html" | "pdf" | "text" | "binary";
 const TEXT_MIME = /^(text\/[\w.+-]+|application\/([\w.-]+\+)?(json|xml)|application\/(javascript|ecmascript|x-javascript|x-ndjson|x-yaml|yaml|toml|csv))$/;
 const HTML_MIME = new Set(["", "text/html", "application/xhtml+xml"]);
+const BINARY_SNIFF_CHARS = 4096;
+/** N2: the first 4 KB hold a NUL, or more than 10% C0 control characters other than \t \n \r. */
+function looksBinary(text: string): boolean {
+  const head = text.slice(0, BINARY_SNIFF_CHARS);
+  let controls = 0;
+  for (let i = 0; i < head.length; i++) {
+    const c = head.charCodeAt(i);
+    if (c === 0) return true;
+    if (c < 32 && c !== 9 && c !== 10 && c !== 13) controls++;
+  }
+  return controls * 10 > head.length;
+}
 function bodyKindOf(resp: AxiosResponse, finalUrl: string): BodyKind {
   const contentType = String((resp.headers as Record<string, string> | undefined)?.["content-type"] ?? "");
-  if (isPdfResponse(finalUrl, contentType) && Buffer.isBuffer(resp.data)) return "pdf";
-  if (typeof resp.data !== "string") return "binary";
+  if (Buffer.isBuffer(resp.data) && (hasPdfSignature(resp.data) || isPdfResponse(finalUrl, contentType))) return "pdf";
+  if (typeof resp.data !== "string" || looksBinary(resp.data)) return "binary";
   const mime = contentType.split(";")[0].trim().toLowerCase();
   if (HTML_MIME.has(mime)) return "html";
   if (TEXT_MIME.test(mime)) return "text";
@@ -173,11 +192,14 @@ function bodyKindOf(resp: AxiosResponse, finalUrl: string): BodyKind {
 
 /**
  * Round 4 (R5 discriminator) — challenge signals, ONE table: vendor markers of a challenge page
- * (script src, cookie names, element ids/classes) and challenge phrases. Lower-case substrings,
- * matched after "&amp;" → "&". Only CHALLENGE-specific markers are listed: the passive sensor tags
- * every page of a protected site carries (PerimeterX _pxAppId / client.perimeterx.net, DataDome
- * js.datadome.co, Akamai /akam/ sensor) are deliberately absent, so a short normal page on such a
- * site is not refused. Extending = a new row.
+ * (script src, cookie names, element ids/classes) and challenge phrases. Lower-case substrings.
+ * A vendor row is matched in the raw HTML (after "&amp;" → "&"); a phrase row only in the visible
+ * text (round 5, N3 — see challengeSuspect). Only CHALLENGE-specific markers are listed: the
+ * passive sensor tags every page of a protected site carries (PerimeterX _pxAppId /
+ * client.perimeterx.net, DataDome js.datadome.co, Akamai /akam/ sensor) and the Cloudflare
+ * Turnstile form widget (challenges.cloudflare.com/turnstile, class cf-turnstile — N1, it sits on
+ * ordinary contact and login forms) are deliberately absent, so a short normal page is not
+ * refused. Extending = a new row.
  */
 const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string; kind: "vendor" | "phrase"; source: string }> = [
   // PerimeterX / HUMAN
@@ -192,9 +214,7 @@ const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string; kind: "vendor" | "phras
   { signal: "var dd={", kind: "vendor", source: "DataDome challenge config" },
   { signal: "datadome-captcha", kind: "vendor", source: "DataDome element id/class" },
   // Cloudflare
-  { signal: "challenges.cloudflare.com", kind: "vendor", source: "Cloudflare challenge script src" },
   { signal: "/cdn-cgi/challenge-platform/", kind: "vendor", source: "Cloudflare challenge script src" },
-  { signal: "cf-turnstile", kind: "vendor", source: "Cloudflare Turnstile element class" },
   { signal: "cf-chl", kind: "vendor", source: "Cloudflare challenge element id/class" },
   // Akamai
   { signal: "sec-if-cpt", kind: "vendor", source: "Akamai challenge element id" },
@@ -221,19 +241,77 @@ const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string; kind: "vendor" | "phras
   { signal: "suspicious activity", kind: "phrase", source: "challenge phrase" },
 ];
 
-function hasChallengeSignal(html: string): boolean {
-  const lower = html.toLowerCase().replace(/&amp;/g, "&");
-  return CHALLENGE_SIGNALS.some((row) => lower.includes(row.signal));
+const VENDOR_SIGNALS = CHALLENGE_SIGNALS.filter((row) => row.kind === "vendor").map((row) => row.signal);
+const PHRASE_SIGNALS = CHALLENGE_SIGNALS.filter((row) => row.kind === "phrase").map((row) => row.signal);
+
+/** Tags removed, "&amp;" / "&nbsp;" decoded, whitespace collapsed. Linear: the tag class excludes "<", so nothing rescans. */
+function tagFreeText(lowerHtml: string): string {
+  return lowerHtml.replace(/<[^<>]*>/g, " ").replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").replace(/\s+/g, " ");
+}
+
+/** Lower-case visible text: <script> / <style> blocks dropped (indexOf scan, linear), then tagFreeText. */
+function visibleText(lowerHtml: string): string {
+  let kept = "";
+  let at = 0;
+  let script = lowerHtml.indexOf("<script");
+  let style = lowerHtml.indexOf("<style");
+  for (;;) {
+    if (script !== -1 && script < at) script = lowerHtml.indexOf("<script", at);
+    if (style !== -1 && style < at) style = lowerHtml.indexOf("<style", at);
+    const start = script === -1 ? style : style === -1 ? script : Math.min(script, style);
+    if (start === -1) { kept += lowerHtml.slice(at); break; }
+    kept += `${lowerHtml.slice(at, start)} `;
+    const close = lowerHtml.indexOf(start === script ? "</script" : "</style", start);
+    if (close === -1) break; // an unclosed block runs to the end of the document
+    const gt = lowerHtml.indexOf(">", close);
+    at = gt === -1 ? lowerHtml.length : gt + 1;
+  }
+  return tagFreeText(kept);
+}
+
+/** Lower-case text of every <title> and <h1> element (indexOf scan, linear). */
+function headlineText(lowerHtml: string): string {
+  const parts: string[] = [];
+  for (const tag of ["title", "h1"]) {
+    let from = 0;
+    for (;;) {
+      const open = lowerHtml.indexOf(`<${tag}`, from);
+      if (open === -1) break;
+      const next = lowerHtml.charAt(open + tag.length + 1);
+      if (next !== ">" && !/\s/.test(next)) { from = open + 1; continue; } // <titlebar>, <h10>: another element
+      const gt = lowerHtml.indexOf(">", open);
+      if (gt === -1) break;
+      const close = lowerHtml.indexOf(`</${tag}`, gt);
+      if (close === -1) break;
+      parts.push(lowerHtml.slice(gt + 1, close));
+      from = close;
+    }
+  }
+  return tagFreeText(parts.join(" "));
 }
 
 /**
- * R5 discriminator (round 4): a page is suspect only when the STRUCTURAL heuristics fire (short
- * body, no title, no real layout — http.ts structuralChallengeSignals) AND a challenge signal is
- * present. Structure alone (a short directory listing, a short untitled page) is content; a
- * challenge phrase alone in a full article is content. One decision for extract, crawl and map.
+ * R5 discriminator (round 4, refined in round 5 — N3): a page is suspect only when the STRUCTURAL
+ * heuristics fire (short body, no title, no real layout — http.ts structuralChallengeSignals) AND
+ * a challenge signal counts:
+ *  - a vendor row, anywhere in the raw HTML, with ≥ 1 structural point;
+ *  - a phrase row, in the VISIBLE text only (not scripts, styles or attributes), and only when the
+ *    phrase is in the <title> or an <h1>, or the page has ≥ 2 structural points.
+ * Structure alone (a short directory listing, a short untitled page) is content; a phrase in the
+ * body text of a short titled page ("enable cookies" on a cart-help page) is content; a challenge
+ * phrase in a full article is content. One decision for extract, crawl and map.
  */
 function challengeSuspect(html: string): boolean {
-  return structuralChallengeSignals(html) > 0 && hasChallengeSignal(html);
+  const structural = structuralChallengeSignals(html);
+  if (structural === 0) return false;
+  const lower = html.toLowerCase();
+  const raw = lower.replace(/&amp;/g, "&");
+  if (VENDOR_SIGNALS.some((signal) => raw.includes(signal))) return true;
+  const headline = headlineText(lower);
+  if (PHRASE_SIGNALS.some((phrase) => headline.includes(phrase))) return true;
+  if (structural < 2) return false;
+  const text = visibleText(lower);
+  return PHRASE_SIGNALS.some((phrase) => text.includes(phrase));
 }
 
 /**
@@ -492,57 +570,73 @@ export async function plainMap(params: MapParams): Promise<string> {
 
   // 1) sitemap (robots.txt → sitemap.xml), read with the same direct GET
   const sitemapFetch = (u: string, _k: string | undefined, o: { timeout: number }) => directGet(u, "map", o.timeout);
+  const readSitemap = async (origin: string): Promise<void> => {
+    try {
+      for (const u of await discoverViaSitemap(origin, undefined, limit * 10, sitemapFetch)) add(u);
+    } catch { /* no sitemap */ }
+  };
   let source = "sitemap";
-  try {
-    for (const u of await discoverViaSitemap(root.origin, undefined, limit * 10, sitemapFetch)) add(u);
-  } catch { /* no sitemap */ }
+  await readSitemap(root.origin);
 
-  // 2) link-following fallback, depth-bounded
+  // 2) the root, read once: re-based on where it landed; then link-following, depth-bounded
   let rootFailure: PlainReadFailure | null = null;
   if (found.size === 0) {
     source = "links";
     const deadline = Date.now() + MAP_DEADLINE_MS;
-    let frontier = [params.url];
     const seen = new Set<string>([normalizeUrl(params.url)]);
-    for (let depth = 0; depth <= maxDepth && frontier.length > 0 && found.size < limit && Date.now() < deadline; depth++) {
+    const readHtml = async (u: string): Promise<{ u: string; html: string; finalUrl: string } | null> => {
+      try {
+        const resp = await directGet(u, "map", TIMEOUTS.CRAWL_STATIC);
+        const finalUrl = finalUrlOf(resp, u);
+        const kind = bodyKindOf(resp, finalUrl);
+        if (kind !== "html") {
+          if (u === params.url) rootFailure = new PlainReadFailure(kind === "binary" ? "unreadable" : "not_html");
+          return null;
+        }
+        return { u, html: resp.data as string, finalUrl };
+      } catch (err) {
+        if (u === params.url) rootFailure = classifyFetchError(err);
+        return null;
+      }
+    };
+    const collectLinks = (r: { html: string; finalUrl: string }, next: string[]): void => {
+      for (const link of extractLinks(r.html, r.finalUrl)) {
+        const key = normalizeUrl(link);
+        if (seen.has(key) || !hostOk(link) || !isContentLink(link)) continue;
+        seen.add(key);
+        add(link);
+        next.push(link);
+      }
+    };
+    let frontier: string[] = [];
+    const rootRead = await readHtml(params.url);
+    if (rootRead) {
+      // Every redirect hop was SSRF-checked (fetchWithRetry's beforeRedirect): map the site the root landed on.
+      if (rootRead.finalUrl !== params.url) rootFinal = rootRead.finalUrl;
+      baseHost = siteHost(rootRead.finalUrl);
+      seen.add(normalizeUrl(rootRead.finalUrl));
+      // N6 (round 5): a root that landed on another origin — that origin's sitemap is the site's sitemap.
+      const finalOrigin = new URL(rootRead.finalUrl).origin;
+      if (finalOrigin !== root.origin) {
+        await readSitemap(finalOrigin);
+        if (found.size > 0) source = "sitemap";
+      }
+      if (found.size === 0) {
+        if (detectDefinitiveBotChallenge(rootRead.html)) {
+          rootFailure = new PlainReadFailure("check_page");
+        } else {
+          // R5: a suspect root (challengeSuspect) still gives its links; the neutral failure is
+          // served only if no same-site link is found at all.
+          if (challengeSuspect(rootRead.html)) rootFailure = new PlainReadFailure(detectJsHeavyContent(rootRead.html) ? "needs_javascript" : "ambiguous_page");
+          collectLinks(rootRead, frontier);
+        }
+      }
+    }
+    for (let depth = 1; depth <= maxDepth && frontier.length > 0 && found.size < limit && Date.now() < deadline; depth++) {
       const next: string[] = [];
       for (let i = 0; i < frontier.length && found.size < limit && Date.now() < deadline; i += CRAWL_CONCURRENCY) {
-        const slice = frontier.slice(i, i + CRAWL_CONCURRENCY);
-        const reads = await Promise.all(slice.map(async (u) => {
-          try {
-            const resp = await directGet(u, "map", TIMEOUTS.CRAWL_STATIC);
-            const finalUrl = finalUrlOf(resp, u);
-            const kind = bodyKindOf(resp, finalUrl);
-            if (kind !== "html") {
-              if (u === params.url) rootFailure = new PlainReadFailure(kind === "binary" ? "unreadable" : "not_html");
-              return null;
-            }
-            return { u, html: resp.data as string, finalUrl };
-          } catch (err) {
-            if (u === params.url) rootFailure = classifyFetchError(err);
-            return null;
-          }
-        }));
-        for (const r of reads) {
-          if (!r) continue;
-          if (r.u === params.url) {
-            // Every redirect hop was SSRF-checked (fetchWithRetry's beforeRedirect): map the site the root landed on.
-            if (r.finalUrl !== r.u) rootFinal = r.finalUrl;
-            baseHost = siteHost(r.finalUrl);
-            seen.add(normalizeUrl(r.finalUrl));
-            if (detectDefinitiveBotChallenge(r.html)) { rootFailure = new PlainReadFailure("check_page"); continue; }
-            // R5: a suspect root (challengeSuspect) still gives its links; the neutral failure is
-            // served only if no same-site link is found at all.
-            if (challengeSuspect(r.html)) rootFailure = new PlainReadFailure(detectJsHeavyContent(r.html) ? "needs_javascript" : "ambiguous_page");
-          }
-          for (const link of extractLinks(r.html, r.finalUrl)) {
-            const key = normalizeUrl(link);
-            if (seen.has(key) || !hostOk(link) || !isContentLink(link)) continue;
-            seen.add(key);
-            add(link);
-            next.push(link);
-          }
-        }
+        const reads = await Promise.all(frontier.slice(i, i + CRAWL_CONCURRENCY).map(readHtml));
+        for (const r of reads) if (r) collectLinks(r, next);
       }
       frontier = next;
     }
