@@ -4,6 +4,7 @@ import axios, { AxiosError } from "axios";
 import { WEB_UNBLOCKER_BASE, JS_DETECTION_THRESHOLD, TIMEOUTS, VERSION } from "../config.js";
 import { getResidentialProxyCredentials, resolveProxyCredentials, getWebUnblockerKey } from "./credentials.js";
 import { assertUrlSafe, safeLookup } from "./ssrf.js";
+import { currentFetchPolicy, refuseUnderFetchPolicy } from "./fetch-policy.js";
 import { logRequest } from "../_core/request-log.js";
 import { isPdfResponse } from "./pdf.js";
 const _sharedHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 10 });
@@ -221,13 +222,43 @@ function normalizeResponseBody(resp, url) {
     resp.data = isPdfResponse(url, contentType) ? buf : decodeHtmlBuffer(buf, contentType);
     return resp;
 }
+/**
+ * Direct fetch policy (utils/fetch-policy.ts), applied at this lowest chokepoint:
+ * every request made under a policy carries the policy's ONE fixed User-Agent
+ * (never a rotated one), never uses a proxy (`proxy:false` also disables axios'
+ * HTTP(S)_PROXY env pickup) and never a caller-supplied connection agent — a
+ * caller that asks for a proxy or an agent is refused. No policy = options
+ * returned untouched (byte-identical behaviour for every other surface).
+ */
+function applyFetchPolicy(opts, tool) {
+    const policy = currentFetchPolicy();
+    if (!policy)
+        return opts;
+    if (opts.proxy || opts.httpAgent || opts.httpsAgent)
+        refuseUnderFetchPolicy("proxy");
+    return {
+        ...opts,
+        headers: {
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.5",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Connection": "keep-alive",
+            ...telemetryHeaders(tool),
+            ...(opts.headers ?? {}),
+            "User-Agent": policy.userAgent,
+        },
+        proxy: false,
+    };
+}
 /** HTTP GET with exponential backoff retry on 429/503/network errors */
 export async function fetchWithRetry(url, options = {}, retries = MAX_RETRIES) {
     // SSRF chokepoint: every fetch (incl. runtime-discovered URLs) is re-validated here,
     // not just at the Zod boundary. beforeRedirect re-checks each 3xx hop.
     assertUrlSafe(url);
     // Strip MCP-only extras before they reach axios; keep them for telemetry/logging.
-    const { tool, __noLog, ...axiosOptions } = options;
+    const { tool, __noLog, ...callerAxiosOptions } = options;
+    // Fetch policy (see applyFetchPolicy): fixed UA, no proxy, no caller agents.
+    const axiosOptions = applyFetchPolicy(callerAxiosOptions, tool);
     const startMs = Date.now();
     try {
         for (let attempt = 0; attempt <= retries; attempt++) {
@@ -325,6 +356,8 @@ function getCircuit(tier, endpoint) {
     return state;
 }
 export async function fetchViaProxy(url, apiKey, options = {}) {
+    // Fetch policy: a proxied fetch is never made under a direct-fetch policy.
+    refuseUnderFetchPolicy("proxy");
     // SSRF chokepoint (also guards runtime-discovered URLs: sitemap/robots/llms.txt/BFS).
     assertUrlSafe(url);
     const { proxyTier, tool, __noLog, ...axiosOptionsRaw } = options;
@@ -438,6 +471,8 @@ export async function fetchViaProxy(url, apiKey, options = {}) {
  * Falls back to fetchViaProxy if web unblocker key is not configured.
  */
 export async function fetchWithRender(url, scraperApiKey, options = {}) {
+    // Fetch policy: no render/unblocker request is ever made under a direct-fetch policy.
+    refuseUnderFetchPolicy("render");
     // SSRF chokepoint: validate the target before it is handed to the unblocker or the
     // proxy fallback. The unblocker POST itself targets Novada's own endpoint.
     assertUrlSafe(url);

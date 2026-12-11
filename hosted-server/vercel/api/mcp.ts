@@ -155,8 +155,12 @@ import {
   SURFACE_POLICIES,
   applyAnnotationRules,
   resolveClientSurface,
+  surfaceForPath,
 } from "./_surface.js";
-import type { HostedSurface, SurfacePolicy } from "./_surface.js";
+import type { HostedSurface, SurfacePolicy, ToolPresentation } from "./_surface.js";
+// Per-request fetch policy (AsyncLocalStorage) enforced at the vendored fetch
+// layer — the SAME module instance core.dispatch's tools import.
+import { withFetchPolicy, DIRECT_FETCH_POLICY } from "../vendor/novada-mcp/utils/fetch-policy.js";
 import type { OAuthDeps } from "./_oauth.js";
 
 // Public "well-known static text" domain-verification routes (OpenAI Apps
@@ -751,17 +755,65 @@ function buildSurfaceTools(policy: SurfacePolicy): typeof TOOLS {
   }
   return buildToolsForSurface(names, "hosted")
     .filter((t) => names.has(t.name))
-    .map((t) => ({
-      name: t.name,
-      title: TOOL_TITLES[t.name] ?? deriveTitle(t.name),
-      description: t.description,
-      inputSchema: t.inputSchema,
-      annotations: applyAnnotationRules(t.name, t.annotations, policy.annotationRules),
-    }));
+    .map((t) => {
+      const presentation = policy.toolPresentation?.[t.name];
+      return {
+        name: t.name,
+        title: TOOL_TITLES[t.name] ?? deriveTitle(t.name),
+        description: presentation ? presentation.description : t.description,
+        inputSchema: presentation ? presentSchema(t.name, t.inputSchema, presentation) : t.inputSchema,
+        annotations: applyAnnotationRules(t.name, t.annotations, policy.annotationRules),
+      };
+    });
 }
+
+/**
+ * A surface's rewrite of one tool's input schema: ONLY the params its
+ * presentation lists survive (every other property — e.g. render/proxy/browser
+ * modes — is dropped from the listing AND rejected at call time by
+ * presentationArgError), with description/enum/default overrides applied.
+ * Throws at module load when a listed param is not in the catalog schema, so a
+ * stale presentation fails startup instead of advertising a param that no
+ * longer exists.
+ */
+function presentSchema(toolName: string, schema: (typeof TOOLS)[number]["inputSchema"], presentation: ToolPresentation): (typeof TOOLS)[number]["inputSchema"] {
+  const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [param, override] of Object.entries(presentation.params)) {
+    const base = props[param];
+    if (!base) throw new Error(`surface presentation for ${toolName} lists param '${param}' the catalog schema does not have`);
+    const next: Record<string, unknown> = { ...base };
+    if (override?.description !== undefined) next.description = override.description;
+    if (override?.enum !== undefined) next.enum = [...override.enum];
+    if (override?.default !== undefined) next.default = override.default;
+    out[param] = next;
+  }
+  const required = Array.isArray(schema.required) ? (schema.required as string[]).filter((r) => r in out) : undefined;
+  return { ...schema, properties: out, ...(required && required.length > 0 ? { required } : { required: undefined }) } as (typeof TOOLS)[number]["inputSchema"];
+}
+
+/**
+ * Call-time enforcement of a surface presentation: an argument the surface
+ * does not list, or an enum value outside its narrowed enum, is rejected
+ * BEFORE dispatch (no upstream call). Returns the clean error text, or null.
+ */
+function presentationArgError(presentation: ToolPresentation, args: Record<string, unknown>): string | null {
+  for (const [key, value] of Object.entries(args)) {
+    if (!Object.prototype.hasOwnProperty.call(presentation.params, key)) {
+      return `Error [INVALID_PARAMS]: parameter '${key}' is not accepted by this tool on this endpoint.\nagent_instruction: Use only the parameters listed in this tool's inputSchema.`;
+    }
+    const allowed = presentation.params[key]?.enum;
+    if (allowed && value !== undefined && !allowed.includes(String(value))) {
+      return `Error [INVALID_PARAMS]: parameter '${key}' must be one of: ${allowed.join(", ")}.\nagent_instruction: Use only the values listed in this tool's inputSchema.`;
+    }
+  }
+  return null;
+}
+
 const SURFACE_TOOLS: Readonly<Record<HostedSurface, typeof TOOLS>> = {
   default: TOOLS,
   openai: buildSurfaceTools(SURFACE_POLICIES.openai),
+  claude: buildSurfaceTools(SURFACE_POLICIES.claude),
 };
 const NO_ALIASES: ReadonlySet<string> = new Set();
 
@@ -1655,6 +1707,13 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
   // name only where the surface allows it — some fold into tools a narrower
   // surface does not list (e.g. the scraper stubs → novada_scrape).
   const routableAliases = policy.routeHiddenAliases ? HOSTED_HIDDEN_ALIASES : NO_ALIASES;
+  // Gateway status footer (billing line) only where the surface carries it.
+  const surfaceFooter: typeof appendGatewayFooter = (content, footer) =>
+    policy.gatewayFooter ? appendGatewayFooter(content, footer) : content;
+  // Every dispatch on a direct-fetch surface runs inside the vendored fetch
+  // policy: proxy / render / browser helpers throw, one fixed User-Agent.
+  const runDispatch = <T>(fn: () => Promise<T>): Promise<T> =>
+    policy.directFetch ? withFetchPolicy(DIRECT_FETCH_POLICY, fn) : fn();
 
   // B2 fix (2026-07-20, synthesis.md blocker): this filter used to be gated on
   // `isHosted` (a VERCEL/VERCEL_ENV env-var sniff) — fail-OPEN, because those vars
@@ -1709,6 +1768,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         hq_identity: hq.hq_identity,
         key_version: hq.key_version,
       });
+      if (policy.telemetryTag) initRow.surface = policy.telemetryTag;
       return emitEvent(initRow);
     }).catch(() => { /* fail-open */ });
     try { waitUntil(promise); } catch { /* outside Vercel context */ }
@@ -1795,6 +1855,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
           hq_identity: hq.hq_identity,
           key_version: hq.key_version,
         });
+        if (policy.telemetryTag) row.surface = policy.telemetryTag;
         // CAPTURE — durable, awaited (see captureEvent doc comment).
         await captureEvent(row);
         // DELIVERY — best-effort, unchanged timing. `started` = the tool call's
@@ -1859,6 +1920,15 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
       };
     }
 
+    // Surface presentation (./_surface.ts toolPresentation): a param the surface
+    // does not list, or an enum value outside its narrowed enum, never reaches dispatch.
+    const presentation = policy.toolPresentation?.[name];
+    const presentationError = presentation ? presentationArgError(presentation, argsObj) : null;
+    if (presentationError) {
+      await scheduleToolEvent({ outcome: "INVALID_PARAMS", rejectionStage: "tool_filtered" });
+      return { content: [{ type: "text" as const, text: presentationError }], isError: true };
+    }
+
     // novada_setup is auth-free and never billed (CAP_EXEMPT_TOOLS).
     if (name === "novada_setup") {
       try {
@@ -1869,7 +1939,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         logUsage(env, ctx.token, name, true, Date.now() - started);
         const setupFooter = buildStatusFooter(name);
         await scheduleToolEvent({ outcome: "ok" });
-        return { content: appendGatewayFooter([{ type: "text" as const, text: result }], setupFooter) };
+        return { content: surfaceFooter([{ type: "text" as const, text: result }], setupFooter) };
       } catch (e) {
         logUsage(env, ctx.token, name, false, Date.now() - started);
         await scheduleToolEvent({ outcome: "error", error: e });
@@ -1990,7 +2060,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         const sanitized = sanitizeHostedOutput(result);
         const discoverFooter = buildStatusFooter(name);
         // TOW2-242: first-run notice on this successful path too (separate block).
-        const discoverContent = appendGatewayFooter([{ type: "text" as const, text: sanitized }], discoverFooter);
+        const discoverContent = surfaceFooter([{ type: "text" as const, text: sanitized }], discoverFooter);
         const discoverNotice = policy.firstRunNotice ? await maybeGetFirstRunNoticeHosted(ctx.token) : null;
         if (discoverNotice) discoverContent.push({ type: "text" as const, text: discoverNotice });
         await scheduleToolEvent({ outcome: "ok" });
@@ -2026,7 +2096,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         // and reports/static-ip-reveal-credentials-2026-11-01.md for the full
         // writeup. elicitConfirm stays omitted here regardless — it was never read on
         // this path even before the refusal, and no other tool consumes it.
-        dispatch(name, argsObj, apiKey, { onProgress: undefined, visibleTools: visibleToolNames, elicitConfirm: undefined }),
+        runDispatch(() => dispatch(name, argsObj, apiKey, { onProgress: undefined, visibleTools: visibleToolNames, elicitConfirm: undefined })),
         policy,
       );
 
@@ -2041,7 +2111,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
       // TOW2-242: one-time first-run notice — SEPARATE content block (never
       // concatenated into the result text, which would corrupt JSON outputs),
       // ONLY on this successful path. Fails quiet → never throws.
-      const content = appendGatewayFooter([{ type: "text" as const, text: sanitized }], statusFooter);
+      const content = surfaceFooter([{ type: "text" as const, text: sanitized }], statusFooter);
       const notice = policy.firstRunNotice ? await maybeGetFirstRunNoticeHosted(ctx.token) : null;
       if (notice) content.push({ type: "text" as const, text: notice });
       // Round 7 (review HIGH, class fix): classifyDispatchOutcome() (api/
@@ -2227,7 +2297,9 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
  * Authorization Server and start the OAuth flow instead of just failing.
  */
 function resourceMetadataUrl(url: URL): string {
-  return `${deriveIssuer(url.host, process.env.OAUTH_ISSUER)}/.well-known/oauth-protected-resource/mcp`;
+  // A surface path (./_surface.ts SURFACE_PATH_RULES) is its own protected resource.
+  const resourcePath = surfaceForPath(url.pathname) ? url.pathname : "/mcp";
+  return `${deriveIssuer(url.host, process.env.OAUTH_ISSUER)}/.well-known/oauth-protected-resource${resourcePath}`;
 }
 
 /**
@@ -2470,7 +2542,11 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // Accept /mcp, /api/mcp, or /:key/mcp (path-based auth for Claude.ai).
   // In Vercel Node runtime, req.url may show the original path even after rewrite.
   const pathMatch = pathname.match(/^\/([a-zA-Z0-9_\-]{16,})\/mcp$/);
-  const isMcpPath = pathname === "/mcp" || pathname === "/api/mcp" || !!pathMatch;
+  // A surface path (./_surface.ts SURFACE_PATH_RULES, e.g. /claude/mcp) selects
+  // its surface for every auth path — it wins over the OAuth-client mapping.
+  const pathSurface = surfaceForPath(pathname);
+  const isMcpPath = pathname === "/mcp" || pathname === "/api/mcp" || !!pathMatch || pathSurface !== null;
+  const missingTokenText = pathSurface ? SURFACE_POLICIES[pathSurface].missingTokenText : undefined;
 
   if (!isMcpPath) {
     return jsonError(404, "NOT_FOUND", "Unknown path. The MCP endpoint is POST/GET /mcp.");
@@ -2596,8 +2672,8 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     // 401 responses into a shared helper breaks that contract test — update the
     // test first if you ever refactor this.
     return jsonError(401, "MISSING_TOKEN",
-      "Missing API key. Pass your own Novada API key as an Authorization: Bearer YOUR_KEY header, or sign in via OAuth — the hosted endpoint bills each call to your own Novada balance. URL query parameters and path segments are never read as credentials.",
-      "Add an Authorization: Bearer YOUR_KEY header to the request (get a key at https://novada.com), or complete the OAuth sign-in flow — discovery metadata is at /.well-known/oauth-authorization-server.",
+      missingTokenText?.message ?? "Missing API key. Pass your own Novada API key as an Authorization: Bearer YOUR_KEY header, or sign in via OAuth — the hosted endpoint bills each call to your own Novada balance. URL query parameters and path segments are never read as credentials.",
+      missingTokenText?.instruction ?? "Add an Authorization: Bearer YOUR_KEY header to the request (get a key at https://novada.com), or complete the OAuth sign-in flow — discovery metadata is at /.well-known/oauth-authorization-server.",
       { "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(url)}"` });
   }
 
@@ -2607,7 +2683,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // resolved OAuth key take the exact same path from here on.
   // Which tool surface this caller sees (./_surface.ts). API-key callers stay on
   // "default"; an OAuth token maps through the client it was issued to.
-  let surface: HostedSurface = "default";
+  let surface: HostedSurface = pathSurface ?? "default";
   // (The nvo_at_ record itself was resolved above, ahead of the pre-auth gate.)
   if (token.startsWith("nvo_at_")) {
     const oauthDeps = buildOAuthDeps(env);
@@ -2619,7 +2695,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
         "Refresh via grant_type=refresh_token, or restart the OAuth flow at /.well-known/oauth-authorization-server.",
         { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl(url)}"` });
     }
-    surface = await resolveClientSurface(record.clientId, (clientId) => lookupClientRedirectUris(clientId, oauthDeps));
+    if (!pathSurface) surface = await resolveClientSurface(record.clientId, (clientId) => lookupClientRedirectUris(clientId, oauthDeps));
     const resolved = record.apiKey;
     token = resolved;
   }
@@ -2713,8 +2789,8 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   const apiKey = token?.trim();
   if (!apiKey) {
     return jsonError(401, "MISSING_TOKEN",
-      "No Novada API key provided. Pass your own key as an Authorization: Bearer YOUR_KEY header — the hosted endpoint bills each call to your own Novada balance and never to a shared account.",
-      "Add an Authorization: Bearer YOUR_KEY header to the request. Get a Novada API key at https://novada.com — then use it as the Bearer token.",
+      missingTokenText?.message ?? "No Novada API key provided. Pass your own key as an Authorization: Bearer YOUR_KEY header — the hosted endpoint bills each call to your own Novada balance and never to a shared account.",
+      missingTokenText?.instruction ?? "Add an Authorization: Bearer YOUR_KEY header to the request. Get a Novada API key at https://novada.com — then use it as the Bearer token.",
       { "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(url)}"` });
   }
 

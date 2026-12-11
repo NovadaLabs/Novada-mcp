@@ -272,6 +272,11 @@ export interface McpEventRow {
   /** Restored (§2.2) — distribution/auth channel. Always "mcp" today (the only
    *  channel this gateway serves); auth-method detail lives in `auth_method`. */
   channel: string | null;
+  /** Hosted tool surface (./_surface.ts) — written ONLY on rows from a surface with a
+   *  telemetryTag (today: "claude"); absent on default/openai rows, so their inserts
+   *  are byte-unchanged. Needs migrations/2026-12-11-mcp-events-surface.sql applied
+   *  before deploy (owner gate). */
+  surface?: string;
   /** Kept by design, ALWAYS null (§2.2) — identity resolution is HQ's job, never backfilled here. */
   account_uid: string | null;
   /** Product family, write-time-fixed via the governed TOOL_TO_PRODUCT map — never re-derived downstream. */

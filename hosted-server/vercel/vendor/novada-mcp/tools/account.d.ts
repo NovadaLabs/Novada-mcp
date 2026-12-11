@@ -34,6 +34,23 @@ export declare const AccountParamsSchema: z.ZodObject<{
 }, z.core.$strip>;
 export type AccountParams = z.infer<typeof AccountParamsSchema>;
 export declare function validateAccountParams(args: Record<string, unknown> | undefined): AccountParams;
+/** Render wallet usage as a markdown table card. */
+export declare function renderUsageCard(raw: Record<string, unknown>): string;
+/**
+ * Determine whether a thrown error is a genuine auth failure (key rejected by
+ * the server via HTTP 401/403 or a confirmed auth business code) vs. any other
+ * kind of failure (undocumented business codes, network, 5xx, 404-product-not-
+ * provisioned, "No approval received", etc.).
+ *
+ * Only true auth failures should surface as "key invalid" to the user.
+ * Everything else is "data temporarily unavailable" — the key itself is fine.
+ */
+export declare function isAuthFailure(err: unknown): boolean;
+/**
+ * Build a concise, sanitized reason string from any thrown error.
+ * Strips secrets, collapses to one line, caps at 120 chars.
+ */
+export declare function shortReason(err: unknown): string;
 /**
  * Unified account & billing tool.
  * Routes to the appropriate underlying function based on `section`.

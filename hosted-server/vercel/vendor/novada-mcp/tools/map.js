@@ -16,7 +16,7 @@ function pathSegments(pathname) {
 /** Tokenize a free-text search query: lowercase, split on whitespace AND on the
  *  hyphen/underscore separators so "user guide", "user-guide" and "user_guide" all
  *  yield the same tokens. Used to match against URL path segments (finding #17). */
-function tokenizeSearch(query) {
+export function tokenizeSearch(query) {
     return query.toLowerCase().split(/[\s\-_]+/).filter(Boolean);
 }
 /** Match a URL against tokenized search: every token must appear inside some path
@@ -24,7 +24,7 @@ function tokenizeSearch(query) {
  *  into sub-tokens (so token "guide" matches segment "user-guide"). Falls back to
  *  matching against the raw segment string too, so a token like "v2" still matches a
  *  segment "api-v2". Replaces the old literal full-URL substring match (finding #17). */
-function matchesSearchTokens(url, tokens) {
+export function matchesSearchTokens(url, tokens) {
     if (tokens.length === 0)
         return true;
     let segments;

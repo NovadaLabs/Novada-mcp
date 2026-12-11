@@ -3,6 +3,7 @@ import { getSession, storeSession, closeSession, listSessions, sanitizeBrowserEr
 import { makeNovadaError, NovadaErrorCode, toolFailure } from "../_core/errors.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
 import { isBrowserTransportAvailable } from "../utils/runtime.js";
+import { refuseUnderFetchPolicy } from "../utils/fetch-policy.js";
 /**
  * Fix C (2026-09-21): novada_browser variant of utils/runtime.ts's
  * getBrowserUnavailableError(). The shared template is phrased around a
@@ -51,6 +52,8 @@ function browserUnavailableOnRuntimeMessage() {
  * - list_sessions: list all currently active session IDs
  */
 export async function novadaBrowser(params, apiKey) {
+    // Fetch policy: no browser session under a direct-fetch policy (utils/fetch-policy.ts).
+    refuseUnderFetchPolicy("browser");
     const { actions, timeout, session_id: sessionId, country } = params;
     const warnings = [];
     if (country) {

@@ -81,10 +81,10 @@ export declare const ExtractParamsSchema: z.ZodPipe<z.ZodTransform<unknown, unkn
     }>>;
     query: z.ZodOptional<z.ZodString>;
     render: z.ZodDefault<z.ZodEnum<{
-        static: "static";
         render: "render";
-        js: "js";
         browser: "browser";
+        static: "static";
+        js: "js";
         auto: "auto";
     }>>;
     fields: z.ZodOptional<z.ZodArray<z.ZodString>>;
@@ -110,8 +110,8 @@ export declare const CrawlParamsSchema: z.ZodPipe<z.ZodTransform<unknown, unknow
         markdown: "markdown";
     }>>;
     render: z.ZodDefault<z.ZodEnum<{
-        static: "static";
         render: "render";
+        static: "static";
         auto: "auto";
     }>>;
 }, z.core.$strip>>;
@@ -152,8 +152,8 @@ export declare const SiteCopyParamsSchema: z.ZodPipe<z.ZodTransform<unknown, unk
     max_depth: z.ZodDefault<z.ZodNumber>;
     include_subdomains: z.ZodDefault<z.ZodBoolean>;
     render: z.ZodDefault<z.ZodEnum<{
-        static: "static";
         render: "render";
+        static: "static";
         auto: "auto";
     }>>;
     project: z.ZodOptional<z.ZodString>;

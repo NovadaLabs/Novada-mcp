@@ -330,7 +330,7 @@ function renderBalanceCard(raw) {
     return `## Wallet Balance\n\n**${currency}${balance.toFixed(2)}** available *(currency as shown in your dashboard)*\n\n*Use \`section=plans\` for per-product MB quotas.*`;
 }
 /** Render wallet usage as a markdown table card. */
-function renderUsageCard(raw) {
+export function renderUsageCard(raw) {
     const data = raw.data;
     if (!data || typeof data !== "object")
         return "**Usage:** no records returned.";
@@ -526,7 +526,7 @@ const DASHBOARD_WALLET_URL = "https://dashboard.novada.com/wallet/";
  * Only true auth failures should surface as "key invalid" to the user.
  * Everything else is "data temporarily unavailable" — the key itself is fine.
  */
-function isAuthFailure(err) {
+export function isAuthFailure(err) {
     if (!(err instanceof NovadaError) || err.code !== NovadaErrorCode.INVALID_API_KEY) {
         return false;
     }
@@ -543,7 +543,7 @@ function isAuthFailure(err) {
  * Build a concise, sanitized reason string from any thrown error.
  * Strips secrets, collapses to one line, caps at 120 chars.
  */
-function shortReason(err) {
+export function shortReason(err) {
     const raw = err instanceof Error ? err.message : String(err);
     return sanitizeServerMsg(raw).split("\n")[0]?.slice(0, 120) ?? "";
 }

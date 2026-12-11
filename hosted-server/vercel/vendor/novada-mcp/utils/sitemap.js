@@ -43,7 +43,10 @@ export function extractSitemapUrls(xml, out, max, baseHostname) {
  *
  * Shared by novada_map and novada_site_copy so both use identical discovery logic.
  */
-export async function discoverViaSitemap(origin, apiKey, maxUrls) {
+export async function discoverViaSitemap(origin, apiKey, maxUrls, 
+// Which fetcher reads robots.txt / sitemaps. Default = the existing static tier;
+// the direct-fetch reader (tools/plain_reader.ts) passes its own direct fetcher.
+fetchPage = fetchViaProxy) {
     const urls = [];
     // Base host for the same-site SSRF/relevance filter applied to every discovered URL.
     let baseHostname;
@@ -56,7 +59,7 @@ export async function discoverViaSitemap(origin, apiKey, maxUrls) {
     // Find sitemap URL — check robots.txt first, then common paths
     const sitemapCandidates = [];
     try {
-        const robotsResp = await fetchViaProxy(`${origin}/robots.txt`, apiKey, { timeout: TIMEOUTS.SITEMAP });
+        const robotsResp = await fetchPage(`${origin}/robots.txt`, apiKey, { timeout: TIMEOUTS.SITEMAP });
         if (typeof robotsResp.data === "string") {
             const sitemapMatches = robotsResp.data.match(/^Sitemap:\s*(.+)$/gim);
             if (sitemapMatches) {
@@ -78,7 +81,7 @@ export async function discoverViaSitemap(origin, apiKey, maxUrls) {
         if (urls.length >= maxUrls)
             break;
         try {
-            const resp = await fetchViaProxy(sitemapUrl, apiKey, { timeout: TIMEOUTS.CRAWL_STATIC });
+            const resp = await fetchPage(sitemapUrl, apiKey, { timeout: TIMEOUTS.CRAWL_STATIC });
             if (typeof resp.data !== "string")
                 continue;
             const xml = resp.data;
@@ -98,7 +101,7 @@ export async function discoverViaSitemap(origin, apiKey, maxUrls) {
                     if (urls.length >= maxUrls)
                         break;
                     try {
-                        const childResp = await fetchViaProxy(childUrl, apiKey, { timeout: TIMEOUTS.SITEMAP });
+                        const childResp = await fetchPage(childUrl, apiKey, { timeout: TIMEOUTS.SITEMAP });
                         if (typeof childResp.data === "string") {
                             extractSitemapUrls(childResp.data, urls, maxUrls, baseHostname);
                         }

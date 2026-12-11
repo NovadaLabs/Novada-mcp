@@ -16,5 +16,9 @@ export declare function extractSitemapUrls(xml: string, out: string[], max: numb
  *
  * Shared by novada_map and novada_site_copy so both use identical discovery logic.
  */
-export declare function discoverViaSitemap(origin: string, apiKey: string | undefined, maxUrls: number): Promise<string[]>;
+export declare function discoverViaSitemap(origin: string, apiKey: string | undefined, maxUrls: number, fetchPage?: (url: string, apiKey: string | undefined, opts: {
+    timeout: number;
+}) => Promise<{
+    data: unknown;
+}>): Promise<string[]>;
 //# sourceMappingURL=sitemap.d.ts.map

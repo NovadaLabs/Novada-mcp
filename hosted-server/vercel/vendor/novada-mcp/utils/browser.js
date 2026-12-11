@@ -2,6 +2,7 @@ import { TIMEOUTS } from "../config.js";
 import { redactSecrets } from "../_core/errors.js";
 import { resolveBrowserWs, getEffectiveApiKey } from "./credentials.js";
 import { assertUrlSafe, isUrlSafe } from "./ssrf.js";
+import { refuseUnderFetchPolicy } from "./fetch-policy.js";
 // F1 round 5 (independent A/B verifier): this module used to re-implement its
 // own `isHostedEnvironment()` check inline in BOTH isBrowserConfigured() and
 // fetchViaBrowser(), duplicating (and silently diverging from) runtime.ts's
@@ -122,6 +123,8 @@ function assertLandingSafe(page) {
  * @param sessionId - Optional session ID to reuse an existing browser page.
  */
 export async function fetchViaBrowser(url, options = {}) {
+    // Fetch policy: no browser (CDP) connection is ever made under a direct-fetch policy.
+    refuseUnderFetchPolicy("browser");
     // SSRF chokepoint: the CDP fetch path never passed through http.ts's assertUrlSafe,
     // and the enrich_top/render="browser" paths can feed it a non-Zod-validated URL
     // (scraped SERP result, or a forced browser mode). Validate before any page.goto.
