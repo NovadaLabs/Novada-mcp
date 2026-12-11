@@ -22,11 +22,28 @@ function isSameSite(candidate: string, baseHostname: string): boolean {
  * Only http(s) URLs on the same host as `baseHostname` are kept. Mutates `out` in place.
  */
 export function extractSitemapUrls(xml: string, out: string[], max: number, baseHostname: string, keep?: (url: string) => boolean): void {
-  const matches = [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/gs)];
-  for (const m of matches) {
+  for (const u of locValues(xml)) {
     if (out.length >= max) break;
-    const u = m[1].trim();
     if (u.startsWith("http") && isSameSite(u, baseHostname) && (!keep || keep(u))) out.push(u);
+  }
+}
+
+/**
+ * Round 8 (B3, DoS class): the trimmed text of every <loc>…</loc>, in order — exactly
+ * [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/gs)].map((m) => m[1].trim()), which restarted a scan to
+ * the end at every unclosed "<loc>" (O(n²): 8.9 s at 200 KB). Each opener is paired with the
+ * first "</loc>" after it; regex \s and String.prototype.trim strip the same characters. Pinned
+ * by tests/utils/linear-scans-equivalence.test.ts.
+ */
+export function* locValues(xml: string): Generator<string> {
+  let at = 0;
+  for (;;) {
+    const open = xml.indexOf("<loc>", at);
+    if (open === -1) return;
+    const close = xml.indexOf("</loc>", open + 5);
+    if (close === -1) return; // no closer after this opener, so none after any later opener either
+    yield xml.slice(open + 5, close).trim();
+    at = close + 6;
   }
 }
 
@@ -98,8 +115,7 @@ export async function discoverViaSitemap(
       if (xml.includes("<sitemapindex")) {
         // SSRF guard: a <sitemapindex> can list child <loc> sitemaps on ANY host —
         // only fetch same-site children, never an attacker-pointed internal URL.
-        const childSitemaps = [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/gs)]
-          .map(m => m[1].trim())
+        const childSitemaps = [...locValues(xml)]
           .filter(u => u.startsWith("http") && isSameSite(u, baseHostname));
         // Fetch ALL child sitemaps up to a safety cap of 50 (SSRF is already guarded
         // above by the isSameSite filter — only same-host children are fetched).

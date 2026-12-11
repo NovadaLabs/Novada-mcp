@@ -2,6 +2,13 @@ import * as cheerio from "cheerio";
 import type { CheerioAPI } from "cheerio";
 import { createRequire } from "node:module";
 import type TurndownServiceType from "turndown";
+// Round 8 (B1, DoS class): turndown is VENDORED with its O(n²) regexes replaced by exact linear
+// equivalents — see the header of ../vendor/turndown.ts for why a vendored copy (and not a
+// postinstall patch) is the one mechanism every install path runs.
+import VendoredTurndownService from "../vendor/turndown.js";
+// Round 8 (DoS class): the GFM plugin is vendored for the same reason — its table-cell rule is
+// O(cells²) per row (see the header of ../vendor/turndown-plugin-gfm.ts).
+import { gfm as vendoredGfm } from "../vendor/turndown-plugin-gfm.js";
 // detectJsHeavyContent is used by extract.ts for render-escalation decisions,
 // but no longer used in the quality scorer (removed unfair React SPA penalty).
 
@@ -16,9 +23,9 @@ import type TurndownServiceType from "turndown";
 let turndownInstance: TurndownServiceType | null = null;
 function getTurndown(): TurndownServiceType {
   if (turndownInstance) return turndownInstance;
-  const require = createRequire(import.meta.url);
-  const TurndownService = require("turndown") as typeof TurndownServiceType;
-  const { gfm } = require("turndown-plugin-gfm") as { gfm: TurndownServiceType.Plugin };
+  // The vendored modules' imports are cheap (the DOM parser loads on the first conversion).
+  const TurndownService = VendoredTurndownService as unknown as typeof TurndownServiceType;
+  const gfm = vendoredGfm as unknown as TurndownServiceType.Plugin;
   const instance = new TurndownService({
     headingStyle: "atx",
     codeBlockStyle: "fenced",
@@ -78,6 +85,107 @@ const CONTENT_SELECTORS = [
 ];
 
 /**
+ * Round 8 (DoS class): = cheerio's `$(nodes).remove()`, in one pass. cheerio removes each node
+ * from its parent's children array with lastIndexOf + splice — O(siblings) per node, so a page of
+ * many removable siblings (comments, scripts, navs) cost O(n²). Here the same per-node pointer
+ * updates run in the same order (domutils removeElement + cheerio's own nulling), and each
+ * parent's children array is compacted ONCE, in place (same array object). The resulting tree is
+ * identical — pinned by tests/utils/html-linear-dom-equivalence.test.ts against cheerio's remove().
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function removeNodes(nodes: readonly any[]): void {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const removed = new Set<any>();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const parents = new Set<any>();
+  for (const el of nodes) {
+    if (el.prev) el.prev.next = el.next;
+    if (el.next) el.next.prev = el.prev;
+    if (el.parent) {
+      parents.add(el.parent);
+      removed.add(el);
+    }
+    el.next = null;
+    el.prev = null;
+    el.parent = null;
+  }
+  for (const parent of parents) {
+    const kids = parent.children;
+    let kept = 0;
+    for (let i = 0; i < kids.length; i++) if (!removed.has(kids[i])) kids[kept++] = kids[i];
+    kids.length = kept;
+  }
+}
+
+/**
+ * Round 8 (DoS class): the comment nodes `$("*").contents().filter(type === "comment")` selected —
+ * children of every element, in document order — without cheerio's contents(), which builds its
+ * result with Array.concat per element (O(n²) on a page of many sibling elements).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function elementChildComments($: CheerioAPI): any[] {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const out: any[] = [];
+  for (const el of $("*").toArray()) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const child of ((el as any).children ?? []) as any[]) if (child.type === "comment") out.push(child);
+  }
+  return out;
+}
+
+/** cheerio-select (cheerio's own selector engine), required from cheerio's install location, on first use. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type CheerioSelect = (selector: string, root: unknown, options: object, limit?: number) => any[];
+let cheerioSelectFn: CheerioSelect | null = null;
+function cheerioSelect(): CheerioSelect {
+  if (!cheerioSelectFn) {
+    const fromCheerio = createRequire(createRequire(import.meta.url).resolve("cheerio"));
+    cheerioSelectFn = (fromCheerio("cheerio-select") as { select: CheerioSelect }).select;
+  }
+  return cheerioSelectFn;
+}
+
+/** = cheerio's reContextSelector (api/traversing): selectors cheerio runs against the selection itself. */
+const CHEERIO_CONTEXT_SELECTOR = /^\s*(?:[+~]|:scope\b)/;
+
+/**
+ * Round 8 (DoS class): = `$el.find(selector).toArray()` for a ONE-element selection, without
+ * cheerio's O(children²) context pass. cheerio hands the selector engine the element's child
+ * elements as an array, and css-select's prepareContext runs domutils removeSubsets over it
+ * (lastIndexOf + includes per node) — so `find` on an element holding many children (a <div> of
+ * 50,000 links, a <tr> of 50,000 cells) blocked for seconds per call. Siblings are never
+ * duplicates or ancestors of one another, so that pass removes nothing. Here cheerio-select gets
+ * the element itself: prepareContext then takes its children directly — the same nodes in the
+ * same order (non-element children match nothing and, unless they have children, are not
+ * descended) — with the same compiled query and the options cheerio passes. Cases where the two
+ * could differ take cheerio's own path: a selection of != 1 element, cheerio's context selectors
+ * (leading +, ~, :scope), and a non-element child with children of its own (a <template>'s
+ * content fragment, CDATA). Pinned by tests/utils/html-linear-dom-equivalence.test.ts.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function findIn($el: any, selector: string): any[] {
+  const el = $el.length === 1 ? $el[0] : null;
+  const kids = el?.children;
+  const fallback =
+    !el ||
+    !Array.isArray(kids) ||
+    CHEERIO_CONTEXT_SELECTOR.test(selector) ||
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    kids.some((c: any) => c.type !== "tag" && c.type !== "script" && c.type !== "style" && Object.prototype.hasOwnProperty.call(c, "children"));
+  if (fallback) return $el.find(selector).toArray();
+  const options = $el.options ?? {};
+  return cheerioSelect()(selector, el, {
+    context: [el],
+    root: $el._root?.[0],
+    xmlMode: options.xmlMode,
+    lowerCaseTags: options.lowerCaseTags,
+    lowerCaseAttributeNames: options.lowerCaseAttributeNames,
+    pseudos: options.pseudos,
+    quirksMode: options.quirksMode,
+  }, Number.POSITIVE_INFINITY);
+}
+
+/**
  * Score a candidate element for content density.
  * Higher score = more likely to be the main content area.
  * Based on a simplified version of Mozilla Readability's scoring algorithm.
@@ -89,17 +197,20 @@ function scoreCandidateElement($: any, el: any): number {
   const textLen = text.length;
   if (textLen < 25) return 0;
 
-  const links = $el.find("a");
+  // Round 8: findIn = $el.find(…).toArray() without cheerio's O(children²) context pass; the link
+  // text is summed over the array — cheerio's .map() grows its result with Array.concat per
+  // element (O(links²) for a candidate holding many links). Same terms, same order.
+  const links = findIn($el, "a");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const linkTextLen = links.map((_: number, a: any) => $(a).text().length).get().reduce((a: number, b: number) => a + b, 0);
+  const linkTextLen = links.reduce((sum: number, a: any) => sum + $(a).text().length, 0);
   const linkDensity = textLen > 0 ? linkTextLen / textLen : 1;
 
   // heading bonus: having headings means structured content
-  const headings = $el.find("h1,h2,h3,h4").length;
+  const headings = findIn($el, "h1,h2,h3,h4").length;
   const headingBonus = Math.min(headings * 5, 25);
 
   // paragraph bonus: real content has paragraphs
-  const paragraphs = $el.find("p").length;
+  const paragraphs = findIn($el, "p").length;
   const paragraphBonus = Math.min(paragraphs * 3, 30);
 
   return Math.round(textLen * (1 - linkDensity) + headingBonus + paragraphBonus);
@@ -114,9 +225,9 @@ export function extractMainContent(html: string, baseUrl?: string, maxChars = 25
 
   const $ = cheerio.load(html);
 
-  // Remove non-content elements
+  // Remove non-content elements (removeNodes = $(…).remove() in one pass — round 8, see its doc)
   for (const tag of REMOVE_TAGS) {
-    $(tag).remove();
+    removeNodes($(tag).toArray());
   }
 
   // Fix 5 + NOV-578: Conditional <header> removal. Remove site-banner / chrome headers —
@@ -124,10 +235,14 @@ export function extractMainContent(html: string, baseUrl?: string, maxChars = 25
   // heading of its own (e.g. `<header>Site Header</header>`). Keep an article byline header,
   // i.e. a <header> that wraps the content's own heading (h1-h6), so article markup survives.
   // This runs globally so the density/body-fallback paths get the same strip as the semantic one.
+  // Round 8: the headers to drop are collected, then removed in one pass (removeNodes). Each
+  // decision reads only the header's own subtree and parent, which no earlier removal changes.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const chromeHeaders: any[] = [];
   $('header').each((_, el) => {
     const $el = $(el);
-    const hasNavOrLogo = $el.find('nav').length > 0 || $el.find('[class*="logo"], [class*="brand"]').length > 0;
-    const hasHeading = $el.find('h1, h2, h3, h4, h5, h6').length > 0;
+    const hasNavOrLogo = findIn($el, 'nav').length > 0 || findIn($el, '[class*="logo"], [class*="brand"]').length > 0;
+    const hasHeading = findIn($el, 'h1, h2, h3, h4, h5, h6').length > 0;
     // Remove as chrome only if it carries nav/logo, OR it is an explicit/top-level banner, OR it
     // is a heading-less header with little text (e.g. `<header>Site Header</header>`). A heading-less
     // <header> that holds real content (CMS byline/intro) is KEPT — NOV-578 review: strip chrome,
@@ -135,23 +250,25 @@ export function extractMainContent(html: string, baseUrl?: string, maxChars = 25
     const isBanner = $el.attr('role') === 'banner' || $el.parent().is('body');
     const isShortChrome = !hasHeading && (isBanner || $el.text().trim().length < 200);
     if (hasNavOrLogo || isShortChrome) {
-      $el.remove();
+      chromeHeaders.push(el);
     }
   });
+  removeNodes(chromeHeaders);
 
   // Fix 2: Conditional <form> removal — only remove forms with high link density or very little text
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const chromeForms: any[] = [];
   $('form').each((_, el) => {
     const $el = $(el);
     const text = $el.text().trim();
-    const links = $el.find('a').length;
+    const links = findIn($el, 'a').length;
     const density = links / Math.max(text.length, 1);
-    if (density > 0.3 || text.length < 50) $el.remove();
+    if (density > 0.3 || text.length < 50) chromeForms.push(el);
   });
+  removeNodes(chromeForms);
 
   // Remove comments
-  $("*").contents().filter(function () {
-    return this.type === "comment";
-  }).remove();
+  removeNodes(elementChildComments($));
 
   // Try semantic content selectors
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -164,19 +281,19 @@ export function extractMainContent(html: string, baseUrl?: string, maxChars = 25
       // <article>). REMOVE_TAGS already drops top-level nav/footer/aside, but a
       // copy nested inside the matched container would otherwise survive — keep
       // footer/aside here too so the strip is bounded at the extraction point.
-      $el.find('nav, footer, aside, [class*="sidebar"], [class*="nav"], [role="navigation"], [class*="menu"]').remove();
+      removeNodes(findIn($el, 'nav, footer, aside, [class*="sidebar"], [class*="nav"], [role="navigation"], [class*="menu"]'));
       // NOV-578: drop nested <header> chrome (site/section/breadcrumb headers) that
       // leaked into main content. Preserve an article byline header — i.e. a <header>
       // that wraps the content's own heading (h1-h6) — so Fix-5 behaviour is unchanged;
       // remove only headers carrying nav/logo OR no heading at all (pure boilerplate).
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      $el.find('header').filter((_: number, el: any) => {
+      removeNodes($(findIn($el, 'header')).filter((_: number, el: any) => {
         const $h = $(el);
-        const navLogo = $h.find('nav, [class*="logo"]').length > 0;
-        const noHeading = $h.find('h1, h2, h3, h4, h5, h6').length === 0;
+        const navLogo = findIn($h, 'nav, [class*="logo"]').length > 0;
+        const noHeading = findIn($h, 'h1, h2, h3, h4, h5, h6').length === 0;
         // Same guard as the global pass: keep a heading-less header that holds real content.
         return navLogo || (noHeading && $h.text().trim().length < 200);
-      }).remove();
+      }).toArray());
       $content = $el;
       break;
     }
@@ -208,7 +325,7 @@ export function extractMainContent(html: string, baseUrl?: string, maxChars = 25
   // Fallback: use body with boilerplate removed
   if (!$content) {
     for (const selector of BOILERPLATE_SELECTORS) {
-      $(selector).remove();
+      removeNodes($(selector).toArray());
     }
     $content = $("body");
   }
@@ -240,13 +357,11 @@ export function extractFullPageContent(html: string, baseUrl?: string): string {
 
   const $ = cheerio.load(html);
 
-  // Remove only non-renderable tags
-  $('script, style, noscript, iframe, svg, canvas').remove();
+  // Remove only non-renderable tags (removeNodes = $(…).remove() in one pass — round 8)
+  removeNodes($('script, style, noscript, iframe, svg, canvas').toArray());
 
   // Remove HTML comments
-  $("*").contents().filter(function () {
-    return this.type === "comment";
-  }).remove();
+  removeNodes(elementChildComments($));
 
   const $body = $("body");
   if (!$body.length) return "";

@@ -4,6 +4,14 @@
  */
 export declare function extractSitemapUrls(xml: string, out: string[], max: number, baseHostname: string, keep?: (url: string) => boolean): void;
 /**
+ * Round 8 (B3, DoS class): the trimmed text of every <loc>…</loc>, in order — exactly
+ * [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/gs)].map((m) => m[1].trim()), which restarted a scan to
+ * the end at every unclosed "<loc>" (O(n²): 8.9 s at 200 KB). Each opener is paired with the
+ * first "</loc>" after it; regex \s and String.prototype.trim strip the same characters. Pinned
+ * by tests/utils/linear-scans-equivalence.test.ts.
+ */
+export declare function locValues(xml: string): Generator<string>;
+/**
  * Attempt to discover URLs via sitemap.xml. Returns an empty array if not available.
  * Strategy:
  *   1. Read robots.txt and prefer any `Sitemap:` declarations found there.

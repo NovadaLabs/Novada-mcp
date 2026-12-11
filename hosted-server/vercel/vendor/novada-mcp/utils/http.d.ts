@@ -90,6 +90,26 @@ export declare function detectBotChallenge(html: string): boolean;
  * plain reader can require these AND a challenge signal; detectBotChallenge sums the same points.
  */
 export declare function structuralChallengeSignals(html: string): number;
+/** = text.replace(/<open[\s\S]*?<\/close>/gi, ""): every opener to the first closer after it, removed. */
+declare function removeBlocks(text: string, open: RegExp, close: RegExp): string;
+/** = text.replace(/<[^>]+>/g, " "): "<", at least one non-">" char, then the first ">". */
+declare function tagsToSpace(text: string): string;
+/** = (text.match(/<title[^>]*>([\s\S]*?)<\/title>/i) ?? [])[1]: the first title element's raw text. */
+declare function firstTitleText(text: string): string | undefined;
+/** = (text.match(/<div[\s\S]*?>/gi) ?? []).length: openers, each ended by the first ">" after it. */
+declare function countOpeningTags(text: string, open: RegExp): number;
+/** Test seam (round 8): the linear scans, for the differential test against the old regexes. */
+export declare const __linearScans: {
+    removeBlocks: typeof removeBlocks;
+    tagsToSpace: typeof tagsToSpace;
+    firstTitleText: typeof firstTitleText;
+    countOpeningTags: typeof countOpeningTags;
+    SCRIPT_OPEN: RegExp;
+    SCRIPT_CLOSE: RegExp;
+    STYLE_OPEN: RegExp;
+    STYLE_CLOSE: RegExp;
+    DIV_OPEN: RegExp;
+};
 /**
  * Identify which anti-bot provider is active in a page's HTML.
  * Returns a human-readable provider name, or null if none detected.

@@ -1,5 +1,5 @@
 import * as cheerio from "cheerio";
-import { extractDescriptionFrom } from "./html.js";
+import { extractDescriptionFrom, findIn } from "./html.js";
 /** Confidence per source — single source of truth so callers don't re-derive. */
 const SOURCE_CONFIDENCE = {
     jsonld: 0.95,
@@ -408,8 +408,9 @@ function collectDomCandidates($) {
     const attrHits = new Map();
     // Infobox / vcard rows (Wikipedia-style): th = label, td = value.
     $("table.infobox tr, table.vcard tr").each((_, tr) => {
-        const th = $(tr).find("th").text().trim();
-        const td = $(tr).find("td").text().trim();
+        // Round 8: findIn = .find(…).toArray() without cheerio's O(children²) context pass (html.ts).
+        const th = $(findIn($(tr), "th")).text().trim();
+        const td = $(findIn($(tr), "td")).text().trim();
         if (!th || !td)
             return;
         infoboxRows.push({ label: th, value: td.slice(0, 200) });
@@ -417,9 +418,12 @@ function collectDomCandidates($) {
     // Per-table column headers + first tbody row (for header-column matching).
     $("table").each((_, table) => {
         const $table = $(table);
-        const headers = $table.find("th").map((__, th) => $(th).text().trim().toLowerCase()).get();
-        const firstRow = $table.find("tbody tr").first();
-        const firstRowCells = firstRow.find("td").map((__, td) => $(td).text().trim()).get();
+        // Round 8: array .map — cheerio's .map() grows its result with Array.concat per element
+        // (O(cells²) on a table of many cells); findIn = .find(…).toArray() without cheerio's
+        // O(children²) context pass (html.ts). Same values, same order.
+        const headers = findIn($table, "th").map((th) => $(th).text().trim().toLowerCase());
+        const firstRow = $(findIn($table, "tbody tr")).first();
+        const firstRowCells = findIn(firstRow, "td").map((td) => $(td).text().trim());
         tables.push({ headers, firstRowCells });
     });
     // Row-label pairs: table rows (cell0 = label, cell1 = value) + <dl> dt/dd pairs.
@@ -448,13 +452,13 @@ function collectDomCandidates($) {
         labelValueRows.push({ label, value: value.slice(0, 200) });
     };
     $("tr").each((_, tr) => {
-        const cells = $(tr).find("th, td");
+        const cells = findIn($(tr), "th, td");
         if (cells.length < 2)
             return;
         considerTableRow($(cells[0]).text(), $(cells[1]).text());
     });
     $("dl").each((_, dl) => {
-        $(dl).find("dt").each((__, dt) => {
+        $(findIn($(dl), "dt")).each((__, dt) => {
             const dd = $(dt).next("dd");
             if (dd.length)
                 considerDlRow($(dt).text(), dd.text());

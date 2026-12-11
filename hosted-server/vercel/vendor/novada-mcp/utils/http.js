@@ -335,10 +335,20 @@ export async function fetchWithRetry(url, options = {}, retries = MAX_RETRIES) {
                         },
                         maxRedirects: 5,
                         beforeRedirect,
+                        // Round 8 (B4, owner-approved): the same 10 MB body cap as the primary GET above —
+                        // this second request had none, so its body was bounded only by process memory.
+                        maxContentLength: 10 * 1024 * 1024,
+                        maxBodyLength: 10 * 1024 * 1024,
                         httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 10, rejectUnauthorized: false }),
                         ...axiosOptions,
                         responseType: "arraybuffer", // #4: same byte-exact fetch as the primary GET above.
                         lookup: SAFE_LOOKUP, // DNS-rebinding guard (see main GET) — non-bypassable.
+                    }).catch((retryError) => {
+                        if (retryError instanceof AxiosError && retryError.message?.toLowerCase().includes("maxcontentlength")) {
+                            throw new Error(`Response from ${url} exceeds the 10MB content limit. This is usually a binary file, a very large page, or a misconfigured server. ` +
+                                "Try a more specific subpage URL, or use novada_map to find the exact page you need.");
+                        }
+                        throw retryError;
                     });
                     normalizeResponseBody(resp, url);
                     if (!__noLog)
@@ -709,7 +719,7 @@ export function detectDefinitiveBotChallenge(html) {
     // co-presence of structural challenge markers to avoid false positives.
     // "just a moment" — only a challenge when it is the page <title> AND a CF challenge
     // element/script is co-present. Prose that mentions the phrase must not trigger.
-    const titleLower = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").trim().toLowerCase();
+    const titleLower = (firstTitleText(html) ?? "").trim().toLowerCase();
     const hasCfChallengeStructure = lower.includes("cf-browser-verification") ||
         lower.includes("__cf_chl_opt") ||
         lower.includes("cf_chl_") ||
@@ -789,26 +799,112 @@ export function detectBotChallenge(html) {
 export function structuralChallengeSignals(html) {
     let signals = 0;
     // Body text length < 1500 chars after stripping scripts/styles
-    const bodyTextLen = html
-        .replace(/<script[\s\S]*?<\/script>/gi, "")
-        .replace(/<style[\s\S]*?<\/style>/gi, "")
-        .replace(/<[^>]+>/g, " ")
+    const bodyTextLen = tagsToSpace(removeBlocks(removeBlocks(html, SCRIPT_OPEN, SCRIPT_CLOSE), STYLE_OPEN, STYLE_CLOSE))
         .replace(/\s+/g, " ")
         .trim().length;
     if (bodyTextLen < 1500)
         signals++;
     // Blank or missing title
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const titleText = titleMatch ? titleMatch[1].trim() : "";
+    const titleText = (firstTitleText(html) ?? "").trim();
     if (!titleText)
         signals++;
     // Body contains only a single small <div> with no real content
-    const divCount = (html.match(/<div[\s\S]*?>/gi) ?? []).length;
+    const divCount = countOpeningTags(html, DIV_OPEN);
     const pCount = (html.match(/<p[\b\s>]/gi) ?? []).length;
     if (divCount < 3 && pCount === 0)
         signals++;
     return signals;
 }
+// ─── Round 8 (DoS class): linear scans for the opener→closer regexes ─────────────────────────
+// /<script[\s\S]*?<\/script>/gi, /<style[\s\S]*?<\/style>/gi, /<[^>]+>/g, /<div[\s\S]*?>/gi and
+// /<title[^>]*>([\s\S]*?)<\/title>/i restart a forward scan at EVERY opener, so a body of
+// unclosed openers cost O(n²): ~6 s at 288 KB, hours at the 10 MB cap, all of it a blocked event
+// loop. These scans return exactly what those regexes returned (each opener is found once, each
+// closer search starts where the regex's would) — pinned by a differential test against the old
+// regexes (tests/utils/linear-scans-equivalence.test.ts). Openers and closers are found with the
+// SAME case-insensitive literal regexes, so case folding is unchanged.
+const SCRIPT_OPEN = /<script/gi;
+const SCRIPT_CLOSE = /<\/script>/gi;
+const STYLE_OPEN = /<style/gi;
+const STYLE_CLOSE = /<\/style>/gi;
+const TITLE_OPEN = /<title/gi;
+const TITLE_CLOSE = /<\/title>/gi;
+const DIV_OPEN = /<div/gi;
+/** Index and length of the first match of a global literal regex at or after `from`; null if none. */
+function findFrom(text, re, from) {
+    re.lastIndex = from;
+    const m = re.exec(text);
+    return m ? { index: m.index, length: m[0].length } : null;
+}
+/** = text.replace(/<open[\s\S]*?<\/close>/gi, ""): every opener to the first closer after it, removed. */
+function removeBlocks(text, open, close) {
+    let out = "";
+    let at = 0;
+    for (;;) {
+        const o = findFrom(text, open, at);
+        if (!o)
+            break;
+        const c = findFrom(text, close, o.index + o.length);
+        if (!c)
+            break; // no closer after this opener, so none after any later opener either
+        out += text.slice(at, o.index);
+        at = c.index + c.length;
+    }
+    return at === 0 ? text : out + text.slice(at);
+}
+/** = text.replace(/<[^>]+>/g, " "): "<", at least one non-">" char, then the first ">". */
+function tagsToSpace(text) {
+    let out = "";
+    let at = 0;
+    let from = 0;
+    for (;;) {
+        const lt = text.indexOf("<", from);
+        if (lt === -1)
+            break;
+        const gt = text.indexOf(">", lt + 1);
+        if (gt === -1)
+            break; // no ">" after this "<", so no tag after it either
+        if (gt === lt + 1) {
+            from = lt + 1;
+            continue;
+        } // "<>" is not a match; the regex moves on
+        out += `${text.slice(at, lt)} `;
+        at = gt + 1;
+        from = gt + 1;
+    }
+    return at === 0 ? text : out + text.slice(at);
+}
+/** = (text.match(/<title[^>]*>([\s\S]*?)<\/title>/i) ?? [])[1]: the first title element's raw text. */
+function firstTitleText(text) {
+    const o = findFrom(text, TITLE_OPEN, 0);
+    if (!o)
+        return undefined;
+    const gt = text.indexOf(">", o.index + o.length);
+    if (gt === -1)
+        return undefined; // later openers have no ">" either
+    const c = findFrom(text, TITLE_CLOSE, gt + 1);
+    if (!c)
+        return undefined; // later openers end at or after this ">", so no closer for them either
+    return text.slice(gt + 1, c.index);
+}
+/** = (text.match(/<div[\s\S]*?>/gi) ?? []).length: openers, each ended by the first ">" after it. */
+function countOpeningTags(text, open) {
+    let count = 0;
+    let at = 0;
+    for (;;) {
+        const o = findFrom(text, open, at);
+        if (!o)
+            break;
+        const gt = text.indexOf(">", o.index + o.length);
+        if (gt === -1)
+            break;
+        count++;
+        at = gt + 1;
+    }
+    return count;
+}
+/** Test seam (round 8): the linear scans, for the differential test against the old regexes. */
+export const __linearScans = { removeBlocks, tagsToSpace, firstTitleText, countOpeningTags, SCRIPT_OPEN, SCRIPT_CLOSE, STYLE_OPEN, STYLE_CLOSE, DIV_OPEN };
 /**
  * Identify which anti-bot provider is active in a page's HTML.
  * Returns a human-readable provider name, or null if none detected.

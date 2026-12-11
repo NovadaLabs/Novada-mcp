@@ -158,6 +158,15 @@ export declare function getToolFailureReason(text: unknown): string | null;
  * gap.
  */
 export declare const LINE_TERMINATOR_CHARS = "\\r\\n\\u2028\\u2029";
+/** = text.replace(/[\r\n\u2028\u2029]\s*#{1,6}\s/g, " ") */
+declare function replaceHeadingInjections(text: string): string;
+/** = text.replace(/[\r\n\u2028\u2029]\s*agent_instruction\s*:/gi, " [agent_instruction]:") */
+declare function replaceAgentInstructionInjections(text: string): string;
+/** Test seam (round 8): the scans, for the differential test against the old regexes. */
+export declare const __injectionScans: {
+    replaceHeadingInjections: typeof replaceHeadingInjections;
+    replaceAgentInstructionInjections: typeof replaceAgentInstructionInjections;
+};
 /**
  * P0 SECURITY (#2): strip secrets that an upstream error can leak in plaintext —
  * URL userinfo (`https://user:pass@host` → `https://host`), the literal
@@ -204,4 +213,5 @@ export declare function serpCaptureFailedHint(scraperDomain: string): string;
  * `code` (e.g. 11009) so callers can classify structurally — see NovadaError.businessCode.
  */
 export declare function makeNovadaError(code: NovadaErrorCode, message: string, detail?: string, businessCode?: number): NovadaError;
+export {};
 //# sourceMappingURL=errors.d.ts.map
