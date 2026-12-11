@@ -38,6 +38,14 @@ import type { AccountParams } from "./account.js";
 const MAX_CHARS_DEFAULT = 25_000;
 const HTML_MAX_CHARS_DEFAULT = 100_000;
 const MIN_READABLE_WORDS = 20;
+/**
+ * Round 7: the shared bot-check heuristics (http.ts structuralChallengeSignals,
+ * detectDefinitiveBotChallenge) use regexes that are quadratic on unclosed tags, and they run on the
+ * event loop. The claude reader hands them at most this many chars of a body (sliced here; the
+ * shared functions are unchanged). Challenge and block pages are 1–40 KB with their markers near
+ * the top (the fedex capture is 1,757 B); a body longer than this is not a short page.
+ */
+const CLASSIFY_HEAD_CHARS = 32 * 1024;
 const CRAWL_CONCURRENCY = 3;
 const CRAWL_PAGE_CHARS = 3_000;
 const CRAWL_TOTAL_CHARS = 25_000;
@@ -244,15 +252,16 @@ function bodyKindOf(resp: AxiosResponse, finalUrl: string): BodyKind {
  * Round 4 (R5 discriminator) — challenge signals, ONE table: vendor markers of a challenge page
  * (script src, cookie names, element ids/classes, the Akamai reference id) and challenge phrases.
  * Lower-case substrings, or a RegExp for a marker with a shape (the Akamai id).
- * A vendor row is matched in the raw HTML (after "&amp;" → "&"); a phrase row only in the visible
- * text (round 5, N3 — see challengeSuspect). Only CHALLENGE-specific markers are listed: the
+ * A vendor row is matched in the raw HTML (after "&amp;" → "&"), or in the visible text when its
+ * `in` column says "visible" (round 7, N9); a phrase row only in the visible text (round 5, N3 —
+ * see challengeSuspect). Only CHALLENGE-specific markers are listed: the
  * passive sensor tags every page of a protected site carries (PerimeterX _pxAppId /
  * client.perimeterx.net, DataDome js.datadome.co, Akamai /akam/ sensor) and the Cloudflare
  * Turnstile form widget (challenges.cloudflare.com/turnstile, class cf-turnstile — N1, it sits on
  * ordinary contact and login forms) are deliberately absent, so a short normal page is not
  * refused. Extending = a new row.
  */
-const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string | RegExp; kind: "vendor" | "phrase"; source: string }> = [
+const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string | RegExp; kind: "vendor" | "phrase"; in?: "visible"; source: string }> = [
   // PerimeterX / HUMAN
   { signal: "px-captcha", kind: "vendor", source: "PerimeterX element id/class" },
   { signal: "captcha.px-cdn.net", kind: "vendor", source: "PerimeterX challenge script src" },
@@ -272,7 +281,9 @@ const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string | RegExp; kind: "vendor"
   { signal: "errors.edgesuite.net", kind: "vendor", source: "Akamai block-page reference link" },
   // Round 6 (verify R2-F1): the reference id every Akamai edge / NetStorage error page carries —
   // "Reference #18.c96656b8.1796979673.e0f096dc" (Access Denied), "Incident Number: 18.…" (fedex.com).
-  { signal: /\b\d{1,3}\.[0-9a-f]{8}\.\d{10}\.[0-9a-f]{6,8}\b/, kind: "vendor", source: "Akamai error-page reference id" },
+  // Round 7 (N9): matched in the VISIBLE text only — on both Akamai templates the id is page text,
+  // while a build id / cache-buster of the same shape sits in a script URL or an inline script.
+  { signal: /\b\d{1,3}\.[0-9a-f]{8}\.\d{10}\.[0-9a-f]{6,8}\b/, kind: "vendor", in: "visible", source: "Akamai error-page reference id" },
   { signal: "ak_bmsc", kind: "vendor", source: "Akamai cookie name" },
   { signal: "bm_sv", kind: "vendor", source: "Akamai cookie name" },
   // Phrases
@@ -295,7 +306,8 @@ const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string | RegExp; kind: "vendor"
   { signal: "suspicious activity", kind: "phrase", source: "challenge phrase" },
 ];
 
-const VENDOR_SIGNALS = CHALLENGE_SIGNALS.filter((row) => row.kind === "vendor").map((row) => row.signal);
+const VENDOR_RAW_SIGNALS = CHALLENGE_SIGNALS.filter((row) => row.kind === "vendor" && row.in !== "visible").map((row) => row.signal);
+const VENDOR_VISIBLE_SIGNALS = CHALLENGE_SIGNALS.filter((row) => row.kind === "vendor" && row.in === "visible").map((row) => row.signal);
 const PHRASE_SIGNALS = CHALLENGE_SIGNALS.filter((row) => row.kind === "phrase").map((row) => row.signal)
   .filter((signal): signal is string => typeof signal === "string");
 const vendorHit = (raw: string) => (signal: string | RegExp): boolean => (typeof signal === "string" ? raw.includes(signal) : signal.test(raw));
@@ -350,24 +362,37 @@ function headlineText(lowerHtml: string): string {
  * R5 discriminator (round 4, refined in round 5 — N3): a page is suspect only when the STRUCTURAL
  * heuristics fire (short body, no title, no real layout — http.ts structuralChallengeSignals) AND
  * a challenge signal counts:
- *  - a vendor row, anywhere in the raw HTML, with ≥ 1 structural point;
+ *  - a vendor row, in the raw HTML (or, for a row marked "visible", in the visible text), with
+ *    ≥ 1 structural point;
  *  - a phrase row, in the VISIBLE text only (not scripts, styles or attributes), and only when the
  *    phrase is in the <title> or an <h1>, or the page has ≥ 2 structural points.
  * Structure alone (a short directory listing, a short untitled page) is content; a phrase in the
  * body text of a short titled page ("enable cookies" on a cart-help page) is content; a challenge
  * phrase in a full article is content. One decision for extract, crawl and map.
+ * Round 7: a body over CLASSIFY_HEAD_CHARS is not a short page — 0 structural points, so the
+ * shared (quadratic) structural regexes never read more than 32 KB.
  */
 function challengeSuspect(html: string): boolean {
+  if (html.length > CLASSIFY_HEAD_CHARS) return false;
   const structural = structuralChallengeSignals(html);
   if (structural === 0) return false;
   const lower = html.toLowerCase();
   const raw = lower.replace(/&amp;/g, "&");
-  if (VENDOR_SIGNALS.some(vendorHit(raw))) return true;
+  if (VENDOR_RAW_SIGNALS.some(vendorHit(raw))) return true;
+  const text = visibleText(lower);
+  if (VENDOR_VISIBLE_SIGNALS.some(vendorHit(text))) return true;
   const headline = headlineText(lower);
   if (PHRASE_SIGNALS.some((phrase) => headline.includes(phrase))) return true;
   if (structural < 2) return false;
-  const text = visibleText(lower);
   return PHRASE_SIGNALS.some((phrase) => text.includes(phrase));
+}
+
+/**
+ * Round 7: the definitive challenge check (shared; its <title> regex is quadratic on unclosed
+ * tags) reads only the first CLASSIFY_HEAD_CHARS of the body.
+ */
+function definitiveChallenge(html: string): boolean {
+  return detectDefinitiveBotChallenge(html.length > CLASSIFY_HEAD_CHARS ? html.slice(0, CLASSIFY_HEAD_CHARS) : html);
 }
 
 /**
@@ -378,7 +403,7 @@ function challengeSuspect(html: string): boolean {
  * except a tiny page with some text, which is content (round 6, 4a).
  */
 function htmlPageProblem(html: string, readableWords: number): FailureReason | null {
-  if (detectDefinitiveBotChallenge(html)) return "check_page";
+  if (definitiveChallenge(html)) return "check_page";
   const suspect = challengeSuspect(html);
   if (!suspect && readableWords >= MIN_READABLE_WORDS) return null;
   if (looksLikeJsShell(html)) return "needs_javascript";
@@ -710,7 +735,7 @@ export async function plainMap(params: MapParams): Promise<string> {
         if (found.size > 0) source = "sitemap";
       }
       if (found.size === 0) {
-        if (detectDefinitiveBotChallenge(rootRead.html)) {
+        if (definitiveChallenge(rootRead.html)) {
           rootFailure = new PlainReadFailure("check_page");
         } else {
           // R5: a suspect root (challengeSuspect) still gives its links; the neutral failure is
