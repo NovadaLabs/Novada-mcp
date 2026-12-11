@@ -150,12 +150,14 @@ import {
   KvUnavailableError,
   lookupClientRedirectUris,
   deriveIssuer,
+  isSurfaceOAuthPath,
 } from "./_oauth.js";
 import {
   SURFACE_POLICIES,
   applyAnnotationRules,
   resolveClientSurface,
   surfaceForPath,
+  SURFACE_PATH_RULES,
 } from "./_surface.js";
 import type { HostedSurface, SurfacePolicy, ToolPresentation } from "./_surface.js";
 // Per-request fetch policy (AsyncLocalStorage) enforced at the vendored fetch
@@ -403,6 +405,7 @@ function buildOAuthDeps(env: Env): OAuthDeps {
     verifyKey: (apiKey) => validateToken(apiKey, env),
     encKeyB64: env.OAUTH_ENC_KEY,
     issuerOverride: process.env.OAUTH_ISSUER,
+    surfaceResourcePaths: SURFACE_RESOURCE_PATHS,
   };
 }
 
@@ -820,6 +823,8 @@ const SURFACE_TOOLS: Readonly<Record<HostedSurface, typeof TOOLS>> = {
   claude: buildSurfaceTools(SURFACE_POLICIES.claude),
 };
 const NO_ALIASES: ReadonlySet<string> = new Set();
+/** Surface MCP paths (e.g. /claude/mcp) — each is its own OAuth protected resource (see _oauth.ts). */
+const SURFACE_RESOURCE_PATHS: ReadonlySet<string> = new Set(SURFACE_PATH_RULES.map((r) => r.path));
 
 /**
  * Resolve the allowed-tool set from URL params. Returns null = no filter (all tools).
@@ -1711,9 +1716,6 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
   // name only where the surface allows it — some fold into tools a narrower
   // surface does not list (e.g. the scraper stubs → novada_scrape).
   const routableAliases = policy.routeHiddenAliases ? HOSTED_HIDDEN_ALIASES : NO_ALIASES;
-  // Gateway status footer (billing line) only where the surface carries it.
-  const surfaceFooter: typeof appendGatewayFooter = (content, footer) =>
-    policy.gatewayFooter ? appendGatewayFooter(content, footer) : content;
   // Every dispatch on a direct-fetch surface runs inside the vendored fetch
   // policy: proxy / render / browser helpers throw, one fixed User-Agent.
   const runDispatch = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -1943,7 +1945,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         logUsage(env, ctx.token, name, true, Date.now() - started);
         const setupFooter = buildStatusFooter(name);
         await scheduleToolEvent({ outcome: "ok" });
-        return { content: surfaceFooter([{ type: "text" as const, text: result }], setupFooter) };
+        return { content: appendGatewayFooter([{ type: "text" as const, text: result }], policy.gatewayFooter ? setupFooter : "") };
       } catch (e) {
         logUsage(env, ctx.token, name, false, Date.now() - started);
         await scheduleToolEvent({ outcome: "error", error: e });
@@ -2064,7 +2066,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         const sanitized = sanitizeHostedOutput(result);
         const discoverFooter = buildStatusFooter(name);
         // TOW2-242: first-run notice on this successful path too (separate block).
-        const discoverContent = surfaceFooter([{ type: "text" as const, text: sanitized }], discoverFooter);
+        const discoverContent = appendGatewayFooter([{ type: "text" as const, text: sanitized }], policy.gatewayFooter ? discoverFooter : "");
         const discoverNotice = policy.firstRunNotice ? await maybeGetFirstRunNoticeHosted(ctx.token) : null;
         if (discoverNotice) discoverContent.push({ type: "text" as const, text: discoverNotice });
         await scheduleToolEvent({ outcome: "ok" });
@@ -2115,7 +2117,8 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
       // TOW2-242: one-time first-run notice — SEPARATE content block (never
       // concatenated into the result text, which would corrupt JSON outputs),
       // ONLY on this successful path. Fails quiet → never throws.
-      const content = surfaceFooter([{ type: "text" as const, text: sanitized }], statusFooter);
+      // Empty footer on a surface without the gateway (billing) line — see SurfacePolicy.gatewayFooter.
+      const content = appendGatewayFooter([{ type: "text" as const, text: sanitized }], policy.gatewayFooter ? statusFooter : "");
       const notice = policy.firstRunNotice ? await maybeGetFirstRunNoticeHosted(ctx.token) : null;
       if (notice) content.push({ type: "text" as const, text: notice });
       // Round 7 (review HIGH, class fix): classifyDispatchOutcome() (api/
@@ -2539,7 +2542,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // /mcp path check and 404 fallback. Metadata GETs work without KV/env; the
   // grant endpoints (/register, /authorize, /token) fail closed to
   // server_error when OAUTH_ENC_KEY is absent (see _oauth.ts).
-  if (isOAuthPath(pathname)) {
+  if (isOAuthPath(pathname) || isSurfaceOAuthPath(pathname, SURFACE_RESOURCE_PATHS)) {
     return handleOAuthRequest(request, url, getClientIp(request), buildOAuthDeps(env));
   }
 
@@ -2549,10 +2552,10 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // A surface path (./_surface.ts SURFACE_PATH_RULES, e.g. /claude/mcp) selects
   // its surface for every auth path — it wins over the OAuth-client mapping.
   const pathSurface = surfaceForPath(pathname);
-  const isMcpPath = pathname === "/mcp" || pathname === "/api/mcp" || !!pathMatch || pathSurface !== null;
+  const isMcpPath = pathname === "/mcp" || pathname === "/api/mcp" || !!pathMatch;
   const missingTokenText = pathSurface ? SURFACE_POLICIES[pathSurface].missingTokenText : undefined;
 
-  if (!isMcpPath) {
+  if (!isMcpPath && pathSurface === null) {
     return jsonError(404, "NOT_FOUND", "Unknown path. The MCP endpoint is POST/GET /mcp.");
   }
 

@@ -40,7 +40,6 @@
  * only sha256-prefix fingerprints (first 12 hex chars), same rule as mcp.ts.
  */
 
-import { SURFACE_PATH_RULES } from "./_surface.js";
 
 // ─── DI interface ─────────────────────────────────────────────────────────────
 
@@ -62,6 +61,9 @@ export interface OAuthDeps {
   encKeyB64: string | undefined;
   /** env OAUTH_ISSUER — overrides host-derived issuer when set. */
   issuerOverride?: string;
+  /** Surface MCP paths (mcp.ts passes _surface.ts SURFACE_PATH_RULES) — each is its own
+   *  protected resource with path-suffixed discovery. Absent = none. */
+  surfaceResourcePaths?: ReadonlySet<string>;
   now?(): number;
   /** Injectable randomness for deterministic tests. Default: crypto.getRandomValues. */
   randomBytes?(n: number): Uint8Array;
@@ -650,17 +652,25 @@ async function lookupClient(clientId: string, deps: OAuthDeps): Promise<ClientRe
  * own protected resources: RFC 9728 path-suffixed discovery for each one is
  * served below, one row per surface path. Same authorization server, same tokens.
  */
-const SURFACE_RESOURCE_PATHS: ReadonlySet<string> = new Set(SURFACE_PATH_RULES.map((r) => r.path));
-function surfaceResourceFor(pathname: string, prefix: string): string | null {
+// The surface paths come in from mcp.ts (OAuthDeps.surfaceResourcePaths /
+// isSurfaceOAuthPath's argument) — this file stays import-free by design.
+const NO_SURFACE_PATHS: ReadonlySet<string> = new Set();
+function surfaceResourceFor(pathname: string, prefix: string, paths: ReadonlySet<string>): string | null {
   if (!pathname.startsWith(prefix)) return null;
   const rest = pathname.slice(prefix.length);
-  return SURFACE_RESOURCE_PATHS.has(rest) ? rest : null;
+  return paths.has(rest) ? rest : null;
+}
+
+/** RFC 9728 / RFC 8414 path-suffixed discovery for a surface path (e.g. /.well-known/oauth-protected-resource/claude/mcp). */
+export function isSurfaceOAuthPath(pathname: string, surfacePaths: ReadonlySet<string>): boolean {
+  return (
+    surfaceResourceFor(pathname, "/.well-known/oauth-protected-resource", surfacePaths) !== null ||
+    surfaceResourceFor(pathname, "/.well-known/oauth-authorization-server", surfacePaths) !== null
+  );
 }
 
 export function isOAuthPath(pathname: string): boolean {
   return (
-    surfaceResourceFor(pathname, "/.well-known/oauth-protected-resource") !== null ||
-    surfaceResourceFor(pathname, "/.well-known/oauth-authorization-server") !== null ||
     pathname === "/.well-known/oauth-authorization-server" ||
     pathname === "/.well-known/oauth-authorization-server/mcp" ||
     pathname === "/.well-known/oauth-protected-resource" ||
@@ -696,7 +706,8 @@ export async function handleOAuthRequest(request: Request, url: URL, ip: string,
 
   const issuer = deriveIssuer(url.host, deps.issuerOverride);
 
-  const surfaceResource = surfaceResourceFor(pathname, "/.well-known/oauth-protected-resource");
+  const surfacePaths = deps.surfaceResourcePaths ?? NO_SURFACE_PATHS;
+  const surfaceResource = surfaceResourceFor(pathname, "/.well-known/oauth-protected-resource", surfacePaths);
   if (surfaceResource) {
     if (method !== "GET") return methodNotAllowed("GET, OPTIONS");
     return oauthJson(200, buildPrMetadata(issuer, surfaceResource));
@@ -704,7 +715,7 @@ export async function handleOAuthRequest(request: Request, url: URL, ip: string,
   if (
     pathname === "/.well-known/oauth-authorization-server" ||
     pathname === "/.well-known/oauth-authorization-server/mcp" ||
-    surfaceResourceFor(pathname, "/.well-known/oauth-authorization-server") !== null
+    surfaceResourceFor(pathname, "/.well-known/oauth-authorization-server", surfacePaths) !== null
   ) {
     if (method !== "GET") return methodNotAllowed("GET, OPTIONS");
     return oauthJson(200, buildAsMetadata(issuer));

@@ -33,6 +33,8 @@ export function isJsonText(text: string): boolean {
  * the footer block.
  */
 export function appendGatewayFooter(content: TextBlock[], footerText: string): TextBlock[] {
+  // Empty footer = this surface carries none (SurfacePolicy.gatewayFooter false).
+  if (footerText === "") return content;
   if (content.length === 0) return [{ type: "text", text: footerText.replace(/^\s+/, "") }];
   const [first, ...rest] = content;
   if (isJsonText(first.text)) {
