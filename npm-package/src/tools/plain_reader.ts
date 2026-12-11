@@ -29,8 +29,7 @@ import { compilePatterns, shouldCrawlUrl } from "./crawl.js";
 import { tokenizeSearch, matchesSearchTokens } from "./map.js";
 import { toolFailure, makeNovadaError, NovadaErrorCode } from "../_core/errors.js";
 import { novadaWalletBalance } from "./wallet_balance.js";
-import { novadaWalletUsageRecord } from "./wallet_usage_record.js";
-import { renderUsageCard, isAuthFailure, shortReason } from "./account.js";
+import { isAuthFailure, shortReason } from "./account.js";
 import { TIMEOUTS, JS_DETECTION_THRESHOLD } from "../config.js";
 import type { ExtractParams, CrawlParams, MapParams } from "./types.js";
 import type { AccountParams } from "./account.js";
@@ -778,13 +777,12 @@ export async function plainMap(params: MapParams): Promise<string> {
   ].join("\n");
 }
 
-// ─── Account (claude surface): wallet balance / wallet history only ──────────
+// ─── Account (claude surface): wallet balance only (owner 2026-12-11) ─────────
 // The DATA returned by the wallet endpoints is passed through unchanged; only
 // the hint lines around it are this surface's own (the catalog hints point at
 // sections and tools this surface does not list).
 
-const ACCOUNT_SECTIONS = ["balance", "usage"] as const;
-type AccountSection = typeof ACCOUNT_SECTIONS[number];
+const ACCOUNT_SECTIONS = ["balance"] as const;
 
 export async function plainAccount(params: AccountParams, apiKey?: string): Promise<string> {
   const section = (params.section ?? "balance") as string;
@@ -794,21 +792,14 @@ export async function plainAccount(params: AccountParams, apiKey?: string): Prom
   const format = params.format === "json" ? "json" : "card";
   let raw: string;
   try {
-    raw = section === "balance"
-      ? await novadaWalletBalance({} as never, apiKey)
-      : await novadaWalletUsageRecord({
-          start_time: params.start_time,
-          end_time: params.end_time,
-          page: params.page ?? 1,
-          page_size: params.page_size ?? 50,
-        } as never, apiKey);
+    raw = await novadaWalletBalance({} as never, apiKey);
   } catch (err) {
     if (isAuthFailure(err)) throw err;
     const reason = shortReason(err);
     return toolFailure([
       "## Account data unavailable",
       "",
-      `Your Novada account data could not be read right now${reason ? ` (${reason})` : ""}. Balance and history are also shown at https://dashboard.novada.com/wallet/.`,
+      `Your Novada account data could not be read right now${reason ? ` (${reason})` : ""}. The balance is also shown at https://dashboard.novada.com/wallet/.`,
       "",
       "agent_instruction: Tell the user the account data is temporarily unavailable; this is not a problem with their key.",
     ].join("\n"));
@@ -816,7 +807,6 @@ export async function plainAccount(params: AccountParams, apiKey?: string): Prom
   const parsed = JSON.parse(raw) as Record<string, unknown>;
   delete parsed.agent_instruction;
   if (format === "json") return JSON.stringify(parsed, null, 2);
-  if ((section as AccountSection) === "usage") return renderUsageCard(parsed);
   const data = parsed.data as Record<string, unknown> | undefined;
   const balance = typeof data?.balance === "number" ? data.balance : undefined;
   const currency = typeof data?.currency === "string" ? data.currency : "";

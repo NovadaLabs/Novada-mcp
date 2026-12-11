@@ -917,8 +917,15 @@ const DIRECT_POLICY_HANDLERS: Readonly<Record<string, (args: Record<string, unkn
   novada_extract: (args) => plainExtract(validateExtractParams(args)),
   novada_crawl: (args) => plainCrawl(validateCrawlParams(args)),
   novada_map: (args) => plainMap(validateMapParams(args)),
-  // Wallet sections only (the hosted surface narrows `section`); default = balance.
-  novada_account: (args, apiKey) => plainAccount(validateAccountParams({ section: "balance", ...args }), apiKey),
+  // Wallet balance only (owner 2026-12-11; the hosted surface narrows `section` too); default = balance.
+  // Any other section is refused BEFORE the catalog schema validates it — its enum error would name
+  // the catalog's other sections.
+  novada_account: (args, apiKey) => {
+    if (args.section !== undefined && args.section !== "balance") {
+      throw makeNovadaError(NovadaErrorCode.INVALID_PARAMS, "section must be balance.");
+    }
+    return plainAccount(validateAccountParams({ section: "balance", ...args }), apiKey);
+  },
 };
 
 export async function dispatch(

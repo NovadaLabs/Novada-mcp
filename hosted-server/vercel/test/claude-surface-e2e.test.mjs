@@ -100,14 +100,14 @@ test("S2/S4: schemas expose no render/browser/proxy option and only the listed p
     novada_extract: ["url", "format", "max_chars", "clean"],
     novada_crawl: ["url", "max_pages", "strategy", "select_paths", "exclude_paths", "format"],
     novada_map: ["url", "search", "limit", "include_subdomains", "max_depth"],
-    novada_account: ["section", "format", "start_time", "end_time", "page", "page_size"],
+    novada_account: ["section", "format"],
   };
   for (const t of r.json.result.tools) {
     assert.deepEqual(Object.keys(t.inputSchema.properties).sort(), [...allowed[t.name]].sort(), t.name);
     assert.doesNotMatch(JSON.stringify(t.inputSchema), /render|browser|proxy|stealth|unblock/i, t.name);
   }
   const acct = r.json.result.tools.find((t) => t.name === "novada_account");
-  assert.deepEqual(acct.inputSchema.properties.section.enum, ["balance", "usage"]);
+  assert.deepEqual(acct.inputSchema.properties.section.enum, ["balance"]);
 });
 
 // ── S3 ───────────────────────────────────────────────────────────────────────
@@ -134,6 +134,11 @@ test("S3: unlisted params / out-of-enum values are refused before dispatch (zero
     ["novada_map", { url: "https://static.example.com/", render: "render" }],
     ["novada_account", { section: "summary" }],
     ["novada_account", { section: "plans" }],
+    // Round 8 (owner 2026-12-11): balance only — history section and its params are refused too.
+    ["novada_account", { section: "usage" }],
+    ["novada_account", { section: "traffic" }],
+    ["novada_account", { page: 2 }],
+    ["novada_account", { start_time: "2026-01-01", end_time: "2026-01-31" }],
   ];
   for (const [name, args] of cases) {
     const r = await call(FAKE_API_KEY, name, args);
@@ -339,6 +344,22 @@ const SCAN_TABLE = [
   ["zod-private-url", async () => textOf(await call(FAKE_API_KEY, "novada_extract", { url: "http://10.0.0.1/" }))],
   ["zod-range", async () => textOf(await call(FAKE_API_KEY, "novada_crawl", { url: "https://static.example.com/", max_pages: 9999 }))],
   ["account-section-enum", async () => textOf(await call(FAKE_API_KEY, "novada_account", { section: "summary" }))],
+  // Round 8 (owner 2026-12-11): the account tool is balance only — its listing and its refusal of
+  // the history section name no history, usage, transaction or paging concept.
+  ["account-balance-only", async () => {
+    resetUpstream();
+    const list = await rpc(srv.base, CLAUDE, FAKE_API_KEY, "tools/list");
+    const acct = JSON.stringify(list.json.result.tools.find((t) => t.name === "novada_account"));
+    const refusal = textOf(await call(FAKE_API_KEY, "novada_account", { section: "usage" }));
+    assert.match(refusal, /^Error \[INVALID_PARAMS\]: parameter 'section' must be one of: balance\./);
+    const instructions = (await rpc(srv.base, CLAUDE, FAKE_API_KEY, "initialize", INIT_PARAMS)).json.result.instructions;
+    const accountLine = instructions.split("\n").filter((l) => l.includes("novada_account"));
+    assert.equal(accountLine.length, 1, instructions);
+    const text = [acct, refusal, accountLine[0]].join("\n");
+    assert.doesNotMatch(text, /usage|histor|transaction|start_time|end_time|page|plan|traffic|summary|dashboard card/i);
+    assert.deepEqual(upstream(), []);
+    return text;
+  }],
   ["invalid-token-oauth", async () => (await rpc(srv.base, CLAUDE, "nvo_at_" + "x".repeat(40), "tools/list")).text],
   ["invalid-token-format", async () => (await rpc(srv.base, CLAUDE, "short", "tools/list")).text],
   ["404-near-surface", async () => { const r = await rpc(srv.base, "/claude/mcp/", FAKE_API_KEY, "tools/list"); assert.equal(r.status, 404); assert.match(r.text, /POST to \/claude\/mcp/); return r.text; }],

@@ -189,7 +189,7 @@ const CLAUDE_INSTRUCTIONS = [
   "- Read a page whose URL you have: novada_extract.",
   "- Read several pages under one site or section: novada_crawl.",
   "- List the URLs on a site: novada_map.",
-  "- Your Novada wallet balance or wallet history: novada_account.",
+  "- Your Novada wallet balance: novada_account.",
 ].join("\n");
 
 const FETCH_NOTE = "Each page is fetched with one plain HTTP GET from Novada's server; JavaScript is not run.";
@@ -236,18 +236,17 @@ const CLAUDE_TOOL_PRESENTATION: Readonly<Record<string, ToolPresentation>> = {
   },
   novada_account: {
     title: "Account",
-    description: "Show your Novada account's wallet balance (section=\"balance\", the default) or its wallet transaction history (section=\"usage\"). Read-only.",
+    // Round 8 (owner 2026-12-11): balance only. Any other section, or a history param, is refused
+    // by presentationArgError before dispatch (and by plainAccount behind it).
+    description: "Show your Novada account's current wallet balance. Read-only.",
     params: {
       section: {
-        description: "Which wallet data to show. 'balance' (default): current wallet balance. 'usage': paginated wallet transaction history.",
-        enum: ["balance", "usage"],
+        description: "Which wallet data to show. 'balance' (the default and only value): current wallet balance.",
+        enum: ["balance"],
         default: "balance",
       },
-      format: null,
-      start_time: { description: "Inclusive start date YYYY-MM-DD (usage section only)." },
-      end_time: { description: "Inclusive end date YYYY-MM-DD (usage section only)." },
-      page: null,
-      page_size: null,
+      // The catalog's format text describes the multi-section dashboard card; this tool shows one balance.
+      format: { description: "Output format. 'card' (default): the balance as one markdown line. 'json': the wallet balance response as JSON." },
     },
   },
 };

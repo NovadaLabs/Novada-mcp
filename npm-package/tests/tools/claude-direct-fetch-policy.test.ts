@@ -184,8 +184,8 @@ describe("S4 claude-surface tools over static / JS-shell / bot-challenge / 403 /
   });
 });
 
-describe("S4/S6 novada_account under the policy — wallet data only, neutral hints", () => {
-  for (const [section, format] of [["balance", "card"], ["balance", "json"], ["usage", "card"], ["usage", "json"]] as const) {
+describe("S4/S6 novada_account under the policy — wallet balance only, neutral hints", () => {
+  for (const [section, format] of [["balance", "card"], ["balance", "json"]] as const) {
     it(`section=${section} format=${format}: only the account API host, no catalog hints`, async () => {
       const out = await run("novada_account", { section, format });
       expect(seen.length).toBeGreaterThan(0);
@@ -203,9 +203,12 @@ describe("S4/S6 novada_account under the policy — wallet data only, neutral hi
     expect(out).toContain("Wallet Balance");
     expect(seen.map((c) => new URL(String(c.url)).pathname)).toEqual(["/v1/wallet/balance"]);
   });
-  it("sections outside balance/usage are refused with zero requests", async () => {
-    for (const section of ["summary", "plans", "traffic", "proxy_accounts"]) {
-      await expect(run("novada_account", { section })).rejects.toThrow();
+  it("every section other than balance (incl. usage, owner 2026-12-11) → the neutral invalid-argument text, zero requests", async () => {
+    for (const section of ["usage", "summary", "plans", "traffic", "proxy_accounts"]) {
+      const err = await run("novada_account", { section }).then(() => null, (e: unknown) => e as Error);
+      expect(err, section).not.toBeNull();
+      expect(err!.message).toMatch(/The request is not valid on this endpoint\./);
+      expect(err!.message).not.toMatch(/usage|histor|summary|plans|traffic|balance/i);
     }
     expect(seen).toHaveLength(0);
   });
