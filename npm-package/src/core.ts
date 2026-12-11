@@ -54,7 +54,7 @@ import { WORKING_PLATFORM_NAMES, WORKING_PLATFORM_DOMAINS, WORKING_OP_COUNT, SCR
 import { renderDescriptionForSurface, renderInputSchemaForSurface, type ServingRuntime } from "./_core/description_surface.js";
 import { currentFetchPolicy } from "./utils/fetch-policy.js";
 import { makeNovadaError, NovadaErrorCode } from "./_core/errors.js";
-import { plainExtract, plainCrawl, plainMap } from "./tools/plain_reader.js";
+import { plainExtract, plainCrawl, plainMap, plainAccount } from "./tools/plain_reader.js";
 import type { ProgressReporter } from "./tools/crawl.js";
 import type { ElicitConfirmFn } from "./tools/static_ip_mgmt.js";
 import {
@@ -918,7 +918,7 @@ const DIRECT_POLICY_HANDLERS: Readonly<Record<string, (args: Record<string, unkn
   novada_crawl: (args) => plainCrawl(validateCrawlParams(args)),
   novada_map: (args) => plainMap(validateMapParams(args)),
   // Wallet sections only (the hosted surface narrows `section`); default = balance.
-  novada_account: (args, apiKey) => novadaAccount(validateAccountParams({ section: "balance", ...args }), apiKey),
+  novada_account: (args, apiKey) => plainAccount(validateAccountParams({ section: "balance", ...args }), apiKey),
 };
 
 export async function dispatch(

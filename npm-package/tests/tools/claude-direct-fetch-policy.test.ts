@@ -48,7 +48,12 @@ const seen: InternalAxiosRequestConfig[] = [];
 const recordingAdapter: AxiosAdapter = async (config) => {
   seen.push(config);
   const url = String(config.url);
-  const fx = FIXTURES[url] ?? { status: 404, body: "not found" };
+  const wallet = /\/v1\/wallet\/balance$/.test(url)
+    ? { status: 200, body: JSON.stringify({ code: 0, msg: "ok", data: { balance: 12.5, currency: "$" } }), contentType: "application/json" }
+    : /\/v1\/wallet\/usage_record$/.test(url)
+      ? { status: 200, body: JSON.stringify({ code: 0, msg: "ok", data: { count: 1, list: [{ created_at: 1765411200, remark: "Top-up", pay_money: 10 }] } }), contentType: "application/json" }
+      : undefined;
+  const fx = wallet ?? FIXTURES[url] ?? { status: 404, body: "not found" };
   const response = {
     data: fx.body,
     status: fx.status,
@@ -174,6 +179,33 @@ describe("S4 claude-surface tools over static / JS-shell / bot-challenge / 403 /
   it("a tool outside the 4 is refused under the policy with zero requests", async () => {
     for (const name of ["novada_scrape", "novada_search", "novada_proxy", "novada_unblock", "novada_browser", "novada_research"]) {
       await expect(run(name, { url: "https://static.example.com/", query: "x", platform: "x", operation: "x" })).rejects.toThrow(/not available on this endpoint/);
+    }
+    expect(seen).toHaveLength(0);
+  });
+});
+
+describe("S4/S6 novada_account under the policy — wallet data only, neutral hints", () => {
+  for (const [section, format] of [["balance", "card"], ["balance", "json"], ["usage", "card"], ["usage", "json"]] as const) {
+    it(`section=${section} format=${format}: only the account API host, no catalog hints`, async () => {
+      const out = await run("novada_account", { section, format });
+      expect(seen.length).toBeGreaterThan(0);
+      for (const c of seen) {
+        expect(new URL(String(c.url)).hostname).toBe("api-m.novada.com");
+        expect(c.proxy === undefined || c.proxy === false).toBe(true);
+      }
+      expect(out).not.toMatch(BANNED);
+      expect(out).not.toMatch(/agent_instruction/);
+      expect(out).not.toMatch(/section=(plans|traffic|summary)/);
+    });
+  }
+  it("default section is balance", async () => {
+    const out = await run("novada_account", {});
+    expect(out).toContain("Wallet Balance");
+    expect(seen.map((c) => new URL(String(c.url)).pathname)).toEqual(["/v1/wallet/balance"]);
+  });
+  it("sections outside balance/usage are refused with zero requests", async () => {
+    for (const section of ["summary", "plans", "traffic", "proxy_accounts"]) {
+      await expect(run("novada_account", { section })).rejects.toThrow();
     }
     expect(seen).toHaveLength(0);
   });
