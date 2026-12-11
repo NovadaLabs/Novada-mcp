@@ -50,13 +50,18 @@ function sampleNodes($: cheerio.CheerioAPI): any[] {
   return out;
 }
 
-/** findIn vs .find() on every sampled node × every selector; returns [differences, comparisons]. */
-function compareFind(docs: readonly string[], opts?: { xml: true }): [string[], number] {
+/**
+ * findIn vs .find() on every sampled node × every selector; returns [differences, comparisons].
+ * Async only to yield to the event loop after every sampled node: one synchronous minute-long
+ * loop starves the vitest worker's RPC ("Timeout calling onTaskUpdate") under coverage.
+ */
+async function compareFind(docs: readonly string[], opts?: { xml: true }): Promise<[string[], number]> {
   const diffs: string[] = [];
   let compared = 0;
   for (const html of docs) {
     const $ = opts ? cheerio.load(html, opts) : cheerio.load(html);
     for (const node of sampleNodes($)) {
+      await new Promise((resolve) => setImmediate(resolve));
       const $el = $(node);
       for (const sel of FIND_SELECTORS) {
         let a: unknown[] | string;
@@ -73,15 +78,15 @@ function compareFind(docs: readonly string[], opts?: { xml: true }): [string[], 
 }
 
 describe("round 8: one-pass DOM helpers == cheerio's contents()/map()/remove()/find()", () => {
-  it(`findIn($el, sel) == $el.find(sel).toArray() — same nodes, same order — ${FIND_SELECTORS.length} selectors x sampled elements of ${CASES.length + EXTRA_DOCS.length} documents`, () => {
-    const [diffs, compared] = compareFind([...EXTRA_DOCS, ...CASES]);
+  it(`findIn($el, sel) == $el.find(sel).toArray() — same nodes, same order — ${FIND_SELECTORS.length} selectors x sampled elements of ${CASES.length + EXTRA_DOCS.length} documents`, async () => {
+    const [diffs, compared] = await compareFind([...EXTRA_DOCS, ...CASES]);
     expect(diffs.slice(0, 5)).toEqual([]);
     expect(diffs.length).toBe(0);
     expect(compared).toBeGreaterThan(100_000);
   }, 300_000);
 
-  it("findIn == .find() in xml mode too (htmlparser2 tree: CDATA, case-kept tags) — extra docs + first 1,000 cases", () => {
-    const [diffs, compared] = compareFind([...EXTRA_DOCS, ...CASES.slice(0, 1000)], { xml: true });
+  it("findIn == .find() in xml mode too (htmlparser2 tree: CDATA, case-kept tags) — extra docs + first 1,000 cases", async () => {
+    const [diffs, compared] = await compareFind([...EXTRA_DOCS, ...CASES.slice(0, 1000)], { xml: true });
     expect(diffs.slice(0, 5)).toEqual([]);
     expect(diffs.length).toBe(0);
     expect(compared).toBeGreaterThan(10_000);
