@@ -70,6 +70,41 @@ export class FetchPolicyViolation extends NovadaError {
   }
 }
 
+/**
+ * F1 (review 2026-12-11): every NovadaError that escapes a policy-surface
+ * handler is re-thrown with the SAME code and retryable flag but a message and
+ * agent_instruction from this ONE table — catalog INSTRUCTIONS and raw upstream
+ * texts (which name other products, tools, sections and the local server) never
+ * reach a policy surface. A new code gets the DEFAULT row until it has its own.
+ */
+const POLICY_ERROR_TEXT: Partial<Record<NovadaErrorCode, { message: string; instruction: string }>> = {
+  [NovadaErrorCode.INVALID_API_KEY]: {
+    message: "The Novada API key was rejected.",
+    instruction: "Ask the user to check or replace the key in their Novada dashboard (https://dashboard.novada.com/api-key/), then reconnect.",
+  },
+  [NovadaErrorCode.INVALID_PARAMS]: {
+    message: "The request is not valid on this endpoint.",
+    instruction: "Use only the tools returned by tools/list, with the parameters in each tool's inputSchema.",
+  },
+  [NovadaErrorCode.RATE_LIMITED]: {
+    message: "The Novada account API asked for fewer requests.",
+    instruction: "Wait a minute, then try again.",
+  },
+};
+const POLICY_ERROR_DEFAULT = {
+  message: "The request could not be completed.",
+  instruction: "Tell the user the request could not be completed; trying again later may work.",
+};
+
+/** Neutral re-throw of an error from a policy handler (see POLICY_ERROR_TEXT). Non-Novada errors become UNKNOWN; schema (Zod) errors pass through — their texts are field-level and neutral. */
+export function neutralizePolicyError(err: unknown): unknown {
+  if (err instanceof Error && err.name === "ZodError") return err;
+  const code = err instanceof NovadaError ? err.code : NovadaErrorCode.UNKNOWN;
+  const retryable = err instanceof NovadaError ? err.retryable : true;
+  const row = POLICY_ERROR_TEXT[code] ?? POLICY_ERROR_DEFAULT;
+  return new NovadaError({ code, message: row.message, agent_instruction: row.instruction, retryable });
+}
+
 /** First statement of every proxy / render / browser helper. Throws under any policy. */
 export function refuseUnderFetchPolicy(mode: ForbiddenFetchMode): void {
   if (store.getStore()) throw new FetchPolicyViolation(mode);

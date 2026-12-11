@@ -178,7 +178,7 @@ describe("S4 claude-surface tools over static / JS-shell / bot-challenge / 403 /
 
   it("a tool outside the 4 is refused under the policy with zero requests", async () => {
     for (const name of ["novada_scrape", "novada_search", "novada_proxy", "novada_unblock", "novada_browser", "novada_research"]) {
-      await expect(run(name, { url: "https://static.example.com/", query: "x", platform: "x", operation: "x" })).rejects.toThrow(/not available on this endpoint/);
+      await expect(run(name, { url: "https://static.example.com/", query: "x", platform: "x", operation: "x" })).rejects.toThrow(/not valid on this endpoint/);
     }
     expect(seen).toHaveLength(0);
   });

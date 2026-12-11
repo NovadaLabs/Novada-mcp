@@ -67,7 +67,7 @@ function beforeRedirect(options: { protocol?: string; hostname?: string; href?: 
   assertUrlSafe(target, "redirect target");
 }
 
-const SSL_ERROR_CODES = new Set([
+export const SSL_ERROR_CODES: ReadonlySet<string> = new Set([
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
   "CERT_HAS_EXPIRED",
   "DEPTH_ZERO_SELF_SIGNED_CERT",
@@ -251,6 +251,13 @@ function normalizeResponseBody<T>(resp: AxiosResponse<T>, url: string): AxiosRes
  * caller that asks for a proxy or an agent is refused. No policy = options
  * returned untouched (byte-identical behaviour for every other surface).
  */
+const POLICY_MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+/** True for a TLS certificate-verification failure (the SSL_ERROR_CODES class). */
+export function isTlsCertificateError(error: unknown): boolean {
+  return error instanceof AxiosError && SSL_ERROR_CODES.has((error.cause as NodeJS.ErrnoException)?.code ?? error.code ?? "");
+}
+
 function applyFetchPolicy<T extends Partial<AxiosRequestConfig>>(opts: T, tool: string | undefined): T {
   const policy = currentFetchPolicy();
   if (!policy) return opts;
@@ -267,6 +274,9 @@ function applyFetchPolicy<T extends Partial<AxiosRequestConfig>>(opts: T, tool: 
       "User-Agent": policy.userAgent,
     },
     proxy: false,
+    // F2: bounded on EVERY policy request (after the caller's options — a caller cannot lift it).
+    maxContentLength: POLICY_MAX_BODY_BYTES,
+    maxBodyLength: POLICY_MAX_BODY_BYTES,
   };
 }
 
@@ -324,6 +334,9 @@ export async function fetchWithRetry(
         }
         // SSL error: retry once ignoring certificate validation — common for small Chinese sites with expired/self-signed certs
         if (error instanceof AxiosError && SSL_ERROR_CODES.has((error.cause as NodeJS.ErrnoException)?.code ?? error.code ?? "")) {
+          // F2: under a fetch policy there is no second, unverified request —
+          // the caller reports the certificate failure honestly.
+          if (currentFetchPolicy()) throw error;
           const resp = await axios.get(url, {
             headers: {
               "User-Agent": getRandomUA(),
@@ -687,11 +700,15 @@ export function detectJsHeavyContent(html: string): boolean {
  * This is different from JS-heavy: challenge pages may look like "complete" HTML
  * but contain only a verification loop, not actual content.
  */
-export function detectBotChallenge(html: string): boolean {
+/**
+ * The DEFINITIVE part of detectBotChallenge: known challenge tokens and
+ * structural Cloudflare / DataDome / block-page markers only — no size/shape
+ * heuristics (a bare JS-only shell never matches). detectBotChallenge() calls
+ * this first, so its own result is unchanged.
+ */
+export function detectDefinitiveBotChallenge(html: string): boolean {
   if (!html) return false;
-
   const lower = html.toLowerCase();
-  let signals = 0;
 
   // --- Known challenge strings (each counts as 1 definitive signal) ---
   // ONLY strings that unambiguously indicate a bot challenge page.
@@ -801,6 +818,16 @@ export function detectBotChallenge(html: string): boolean {
   // Ambiguous patterns that could appear on legitimate pages — only count as signals, not definitive.
 
   // Kasada scripts (ips.js, cd.js can match tooltips.js etc. as substrings)
+  return false;
+}
+
+export function detectBotChallenge(html: string): boolean {
+  if (!html) return false;
+  if (detectDefinitiveBotChallenge(html)) return true;
+
+  const lower = html.toLowerCase();
+  let signals = 0;
+
   if (/["'/]ips\.js(\?|"|'|$)/i.test(html) || /["'/]cd\.js(\?|"|'|$)/i.test(html)) signals++;
   // PerimeterX (_px2, _px3 etc. — not bare "_px" which matches _pxref, analytics)
   if (/_px[2-9]\b/.test(lower)) signals++;

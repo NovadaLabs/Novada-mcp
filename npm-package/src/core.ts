@@ -52,7 +52,7 @@ import {
 import { PLATFORM_SCRAPER_DEFS, PLATFORM_SCRAPER_HANDLERS, PLATFORM_SCRAPER_TOOLS } from "./tools/platform_scrapers.js";
 import { WORKING_PLATFORM_NAMES, WORKING_PLATFORM_DOMAINS, WORKING_OP_COUNT, SCRAPER_CATALOG } from "./data/scraper_catalog.js";
 import { renderDescriptionForSurface, renderInputSchemaForSurface, type ServingRuntime } from "./_core/description_surface.js";
-import { currentFetchPolicy } from "./utils/fetch-policy.js";
+import { currentFetchPolicy, withFetchPolicy, DIRECT_FETCH_POLICY, neutralizePolicyError } from "./utils/fetch-policy.js";
 import { makeNovadaError, NovadaErrorCode } from "./_core/errors.js";
 import { plainExtract, plainCrawl, plainMap, plainAccount } from "./tools/plain_reader.js";
 import type { ProgressReporter } from "./tools/crawl.js";
@@ -929,6 +929,13 @@ export async function dispatch(
     onProgress?: ProgressReporter;
     visibleTools?: ReadonlySet<string>;
     /**
+     * F3: the caller's EXPLICIT direct-fetch decision (hosted mcp.ts passes the
+     * surface policy's flag). Routing serves the policy handlers when EITHER this
+     * flag or the async fetch-policy context says so (fail closed), and the
+     * handler then always runs inside the policy context.
+     */
+    directFetch?: boolean;
+    /**
      * Confirms "novada_static_ip_mgmt" action="reveal_credentials" via MCP
      * elicitation instead of the approval_token flow. `undefined` on every
      * runtime/client without elicitation support (always undefined on
@@ -952,12 +959,19 @@ export async function dispatch(
   // page readers go to the plain-fetch reader (tools/plain_reader.ts). Every
   // other name is refused here as well as at the hosted surface (defense in
   // depth), without naming the tool. No policy = the switch below, unchanged.
-  if (currentFetchPolicy()) {
+  if (ctx?.directFetch === true || currentFetchPolicy()) {
     const policyHandler = DIRECT_POLICY_HANDLERS[name];
-    if (!policyHandler) {
-      throw makeNovadaError(NovadaErrorCode.INVALID_PARAMS, "That tool is not available on this endpoint.");
+    const run = async (): Promise<string> => {
+      if (!policyHandler) {
+        throw makeNovadaError(NovadaErrorCode.INVALID_PARAMS, "That tool is not available on this endpoint.");
+      }
+      return policyHandler(args, apiKey);
+    };
+    try {
+      return await (currentFetchPolicy() ? run() : withFetchPolicy(DIRECT_FETCH_POLICY, run));
+    } catch (err) {
+      throw neutralizePolicyError(err);
     }
-    return policyHandler(args, apiKey);
   }
 
   // Platform-scraper family (novada_scrape_amazon and, as they're added, its 15
