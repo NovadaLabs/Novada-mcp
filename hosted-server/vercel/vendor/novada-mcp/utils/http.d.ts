@@ -64,6 +64,13 @@ export declare function fetchWithRender(url: string, scraperApiKey: string | und
 /** Detect if fetched HTML is a JS-required page (empty shell, Cloudflare, etc.) */
 export declare function detectJsHeavyContent(html: string): boolean;
 /**
+ * The MARKER half of detectJsHeavyContent (extracted unchanged, 2026-12-11 claude surface
+ * round 6): "enable JavaScript" texts, challenge-loop texts and empty app-root mount points.
+ * detectJsHeavyContent = tiny/empty document OR one of these; the plain reader uses the
+ * markers alone so a tiny page with no script is not called a JavaScript page.
+ */
+export declare function hasJsShellMarker(html: string): boolean;
+/**
  * Detect if a rendered response is a bot challenge page (not real content).
  * This is different from JS-heavy: challenge pages may look like "complete" HTML
  * but contain only a verification loop, not actual content.

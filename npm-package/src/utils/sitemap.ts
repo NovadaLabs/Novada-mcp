@@ -21,12 +21,12 @@ function isSameSite(candidate: string, baseHostname: string): boolean {
  * Extract <loc> URLs from a sitemap XML string into `out`, capped at `max`.
  * Only http(s) URLs on the same host as `baseHostname` are kept. Mutates `out` in place.
  */
-export function extractSitemapUrls(xml: string, out: string[], max: number, baseHostname: string): void {
+export function extractSitemapUrls(xml: string, out: string[], max: number, baseHostname: string, keep?: (url: string) => boolean): void {
   const matches = [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/gs)];
   for (const m of matches) {
     if (out.length >= max) break;
     const u = m[1].trim();
-    if (u.startsWith("http") && isSameSite(u, baseHostname)) out.push(u);
+    if (u.startsWith("http") && isSameSite(u, baseHostname) && (!keep || keep(u))) out.push(u);
   }
 }
 
@@ -50,6 +50,9 @@ export async function discoverViaSitemap(
   // Which fetcher reads robots.txt / sitemaps. Default = the existing static tier;
   // the direct-fetch reader (tools/plain_reader.ts) passes its own direct fetcher.
   fetchPage: (url: string, apiKey: string | undefined, opts: { timeout: number }) => Promise<{ data: unknown }> = fetchViaProxy,
+  // Optional caller filter (claude surface round 6): a URL it rejects is not collected, so
+  // `maxUrls` counts only URLs the caller will use and discovery stops once it has them.
+  keep?: (url: string) => boolean,
 ): Promise<string[]> {
   const urls: string[] = [];
 
@@ -106,12 +109,12 @@ export async function discoverViaSitemap(
           try {
             const childResp = await fetchPage(childUrl, apiKey, { timeout: TIMEOUTS.SITEMAP });
             if (typeof childResp.data === "string") {
-              extractSitemapUrls(childResp.data, urls, maxUrls, baseHostname);
+              extractSitemapUrls(childResp.data, urls, maxUrls, baseHostname, keep);
             }
           } catch { /* skip */ }
         }
       } else {
-        extractSitemapUrls(xml, urls, maxUrls, baseHostname);
+        extractSitemapUrls(xml, urls, maxUrls, baseHostname, keep);
       }
 
       if (urls.length > 0) break; // found sitemap, no need to try more

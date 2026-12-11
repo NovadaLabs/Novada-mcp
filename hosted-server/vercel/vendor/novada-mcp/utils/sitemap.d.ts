@@ -2,7 +2,7 @@
  * Extract <loc> URLs from a sitemap XML string into `out`, capped at `max`.
  * Only http(s) URLs on the same host as `baseHostname` are kept. Mutates `out` in place.
  */
-export declare function extractSitemapUrls(xml: string, out: string[], max: number, baseHostname: string): void;
+export declare function extractSitemapUrls(xml: string, out: string[], max: number, baseHostname: string, keep?: (url: string) => boolean): void;
 /**
  * Attempt to discover URLs via sitemap.xml. Returns an empty array if not available.
  * Strategy:
@@ -20,5 +20,5 @@ export declare function discoverViaSitemap(origin: string, apiKey: string | unde
     timeout: number;
 }) => Promise<{
     data: unknown;
-}>): Promise<string[]>;
+}>, keep?: (url: string) => boolean): Promise<string[]>;
 //# sourceMappingURL=sitemap.d.ts.map

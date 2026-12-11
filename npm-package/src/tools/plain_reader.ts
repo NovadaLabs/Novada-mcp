@@ -18,7 +18,7 @@
  * core.ts dispatch routes here only while a fetch policy is active.
  */
 import { AxiosError, type AxiosResponse } from "axios";
-import { fetchWithRetry, detectDefinitiveBotChallenge, structuralChallengeSignals, detectJsHeavyContent, isTlsCertificateError } from "../utils/http.js";
+import { fetchWithRetry, detectDefinitiveBotChallenge, structuralChallengeSignals, hasJsShellMarker, isTlsCertificateError } from "../utils/http.js";
 import { extractMainContent, extractFullPageContent, extractTitle, extractLinks } from "../utils/html.js";
 import { normalizeUrl, isContentLink } from "../utils/url.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
@@ -31,7 +31,7 @@ import { toolFailure, makeNovadaError, NovadaErrorCode } from "../_core/errors.j
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaWalletUsageRecord } from "./wallet_usage_record.js";
 import { renderUsageCard, isAuthFailure, shortReason } from "./account.js";
-import { TIMEOUTS } from "../config.js";
+import { TIMEOUTS, JS_DETECTION_THRESHOLD } from "../config.js";
 import type { ExtractParams, CrawlParams, MapParams } from "./types.js";
 import type { AccountParams } from "./account.js";
 
@@ -66,6 +66,8 @@ const FAILURE_REASONS = {
   too_large: { text: "the response is larger than the 10 MB limit", retryLater: false },
   unreadable: { text: "the response is a file this service cannot read as text (not a web page, text, JSON or PDF)", retryLater: false },
   network: { text: "the connection to the site failed", retryLater: true },
+  // Round 6 (resource bound): crawl / map stop when the call has read CALL_BYTE_BUDGET; never a page failure.
+  read_budget: { text: "the call reached its read budget of 30 MB", retryLater: false },
   // N4 (round 5): a redirect loop, or a chain longer than the redirect limit — retrying the same URL cannot help.
   too_many_redirects: { text: "the address redirects in a loop or through too many steps", retryLater: false },
   tls: { text: "the site's TLS certificate could not be verified", retryLater: false },
@@ -84,13 +86,61 @@ class PlainReadFailure extends Error {
   }
 }
 
+/** The fetch policy's per-response cap (http.ts POLICY_MAX_BODY_BYTES). */
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+/** Round 6 (resource bound): the most ONE crawl or map call reads, over every page and sitemap. */
+const CALL_BYTE_BUDGET = 30 * 1024 * 1024;
+
+function bodyBytes(data: unknown): number {
+  if (Buffer.isBuffer(data)) return data.length;
+  return typeof data === "string" ? Buffer.byteLength(data, "utf8") : 0;
+}
+
+/**
+ * Per-call read budget (round 6). Each request reserves what it may read — at most the
+ * per-response cap and at most what is still unreserved — and axios cuts it there
+ * (maxContentLength), so even concurrent requests cannot read more than the budget in total.
+ * The reservation is settled with the bytes actually read. A request that gets no reservation,
+ * or is cut by a cap the budget lowered, ends the call with a partial result.
+ */
+class ByteBudget {
+  private used = 0;
+  private reserved = 0;
+  spent = false;
+  constructor(readonly total: number) {}
+  reserve(): number {
+    const r = Math.min(MAX_RESPONSE_BYTES, this.total - this.used - this.reserved);
+    if (r <= 0) { this.spent = true; return 0; }
+    this.reserved += r;
+    return r;
+  }
+  settle(reservation: number, bytesRead: number): void {
+    this.reserved -= reservation;
+    this.used += Math.min(bytesRead, reservation);
+  }
+}
+
 /** The ONE way this reader touches the network: a single direct GET under the direct fetch policy. */
-async function directGet(url: string, tool: string, timeout: number): Promise<AxiosResponse> {
-  const run = () => fetchWithRetry(url, { tool, timeout, maxRedirects: 5 }, 0);
+async function directGet(url: string, tool: string, timeout: number, budget?: ByteBudget): Promise<AxiosResponse> {
+  const cap = budget ? budget.reserve() : MAX_RESPONSE_BYTES;
+  if (cap === 0) throw new PlainReadFailure("read_budget");
+  const run = () => fetchWithRetry(url, { tool, timeout, maxRedirects: 5, ...(budget ? { maxContentLength: cap } : {}) }, 0);
   try {
-    return await (currentFetchPolicy() ? run() : withFetchPolicy(DIRECT_FETCH_POLICY, run));
+    const resp = await (currentFetchPolicy() ? run() : withFetchPolicy(DIRECT_FETCH_POLICY, run));
+    budget?.settle(cap, bodyBytes(resp.data));
+    return resp;
   } catch (err) {
-    throw classifyFetchError(err);
+    const failure = classifyFetchError(err);
+    if (budget) {
+      if (failure.reason === "too_large" && cap < MAX_RESPONSE_BYTES) {
+        // Cut by the budget's lowered cap, not by the page's own size limit: the call is over.
+        budget.settle(cap, cap);
+        budget.spent = true;
+        throw new PlainReadFailure("read_budget");
+      }
+      budget.settle(cap, failure.reason === "too_large" ? cap : err instanceof AxiosError ? bodyBytes(err.response?.data) : 0);
+    }
+    throw failure;
   }
 }
 
@@ -192,7 +242,8 @@ function bodyKindOf(resp: AxiosResponse, finalUrl: string): BodyKind {
 
 /**
  * Round 4 (R5 discriminator) — challenge signals, ONE table: vendor markers of a challenge page
- * (script src, cookie names, element ids/classes) and challenge phrases. Lower-case substrings.
+ * (script src, cookie names, element ids/classes, the Akamai reference id) and challenge phrases.
+ * Lower-case substrings, or a RegExp for a marker with a shape (the Akamai id).
  * A vendor row is matched in the raw HTML (after "&amp;" → "&"); a phrase row only in the visible
  * text (round 5, N3 — see challengeSuspect). Only CHALLENGE-specific markers are listed: the
  * passive sensor tags every page of a protected site carries (PerimeterX _pxAppId /
@@ -201,7 +252,7 @@ function bodyKindOf(resp: AxiosResponse, finalUrl: string): BodyKind {
  * ordinary contact and login forms) are deliberately absent, so a short normal page is not
  * refused. Extending = a new row.
  */
-const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string; kind: "vendor" | "phrase"; source: string }> = [
+const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string | RegExp; kind: "vendor" | "phrase"; source: string }> = [
   // PerimeterX / HUMAN
   { signal: "px-captcha", kind: "vendor", source: "PerimeterX element id/class" },
   { signal: "captcha.px-cdn.net", kind: "vendor", source: "PerimeterX challenge script src" },
@@ -219,6 +270,9 @@ const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string; kind: "vendor" | "phras
   // Akamai
   { signal: "sec-if-cpt", kind: "vendor", source: "Akamai challenge element id" },
   { signal: "errors.edgesuite.net", kind: "vendor", source: "Akamai block-page reference link" },
+  // Round 6 (verify R2-F1): the reference id every Akamai edge / NetStorage error page carries —
+  // "Reference #18.c96656b8.1796979673.e0f096dc" (Access Denied), "Incident Number: 18.…" (fedex.com).
+  { signal: /\b\d{1,3}\.[0-9a-f]{8}\.\d{10}\.[0-9a-f]{6,8}\b/, kind: "vendor", source: "Akamai error-page reference id" },
   { signal: "ak_bmsc", kind: "vendor", source: "Akamai cookie name" },
   { signal: "bm_sv", kind: "vendor", source: "Akamai cookie name" },
   // Phrases
@@ -242,7 +296,9 @@ const CHALLENGE_SIGNALS: ReadonlyArray<{ signal: string; kind: "vendor" | "phras
 ];
 
 const VENDOR_SIGNALS = CHALLENGE_SIGNALS.filter((row) => row.kind === "vendor").map((row) => row.signal);
-const PHRASE_SIGNALS = CHALLENGE_SIGNALS.filter((row) => row.kind === "phrase").map((row) => row.signal);
+const PHRASE_SIGNALS = CHALLENGE_SIGNALS.filter((row) => row.kind === "phrase").map((row) => row.signal)
+  .filter((signal): signal is string => typeof signal === "string");
+const vendorHit = (raw: string) => (signal: string | RegExp): boolean => (typeof signal === "string" ? raw.includes(signal) : signal.test(raw));
 
 /** Tags removed, "&amp;" / "&nbsp;" decoded, whitespace collapsed. Linear: the tag class excludes "<", so nothing rescans. */
 function tagFreeText(lowerHtml: string): string {
@@ -306,7 +362,7 @@ function challengeSuspect(html: string): boolean {
   if (structural === 0) return false;
   const lower = html.toLowerCase();
   const raw = lower.replace(/&amp;/g, "&");
-  if (VENDOR_SIGNALS.some((signal) => raw.includes(signal))) return true;
+  if (VENDOR_SIGNALS.some(vendorHit(raw))) return true;
   const headline = headlineText(lower);
   if (PHRASE_SIGNALS.some((phrase) => headline.includes(phrase))) return true;
   if (structural < 2) return false;
@@ -318,14 +374,27 @@ function challengeSuspect(html: string): boolean {
  * R5 — whether an HTML page is something other than the content, decided once for extract and
  * crawl. Definitive challenge markers → check_page. Otherwise, a suspect page (challengeSuspect),
  * or one with too few words, is never returned as content: a JS shell → needs_javascript; a
- * suspect page → ambiguous_page (claims neither cause); too few words and not suspect → empty.
+ * suspect page → ambiguous_page (claims neither cause); too few words and not suspect → empty,
+ * except a tiny page with some text, which is content (round 6, 4a).
  */
 function htmlPageProblem(html: string, readableWords: number): FailureReason | null {
   if (detectDefinitiveBotChallenge(html)) return "check_page";
   const suspect = challengeSuspect(html);
   if (!suspect && readableWords >= MIN_READABLE_WORDS) return null;
-  if (detectJsHeavyContent(html)) return "needs_javascript";
-  return suspect ? "ambiguous_page" : "empty";
+  if (looksLikeJsShell(html)) return "needs_javascript";
+  if (suspect) return "ambiguous_page";
+  // Round 6 (4a): a tiny page (under JS_DETECTION_THRESHOLD chars, no script, no JS marker) that
+  // has text is simply a tiny page — content, not a JavaScript page.
+  return html.length < JS_DETECTION_THRESHOLD && readableWords > 0 ? null : "empty";
+}
+
+/**
+ * Round 6 (4a): the JavaScript-page call needs evidence — a JS-shell marker (http.ts
+ * hasJsShellMarker: "enable JavaScript" texts, empty app-root mount points, challenge loops),
+ * or a tiny document that loads a script. A tiny page with neither is not called a JS page.
+ */
+function looksLikeJsShell(html: string): boolean {
+  return hasJsShellMarker(html) || (html.length < JS_DETECTION_THRESHOLD && /<script\b/i.test(html));
 }
 
 interface PageRead {
@@ -452,8 +521,9 @@ export async function plainCrawl(params: CrawlParams): Promise<string> {
   const landed = new Set<string>();
   const pages: { url: string; title: string; text: string; depth: number; words: number }[] = [];
   const failures: PlainReadFailure[] = [];
+  const budget = new ByteBudget(CALL_BYTE_BUDGET);
 
-  while (queue.length > 0 && pages.length < maxPages) {
+  while (queue.length > 0 && pages.length < maxPages && !budget.spent) {
     const batch: { url: string; depth: number }[] = [];
     while (batch.length < CRAWL_CONCURRENCY && queue.length > 0 && pages.length + batch.length < maxPages) {
       const item = strategy === "dfs" ? queue.pop()! : queue.shift()!;
@@ -466,7 +536,7 @@ export async function plainCrawl(params: CrawlParams): Promise<string> {
     if (batch.length === 0) break;
     const reads = await Promise.all(batch.map(async (item) => {
       try {
-        const resp = await directGet(item.url, "crawl", TIMEOUTS.CRAWL_STATIC);
+        const resp = await directGet(item.url, "crawl", TIMEOUTS.CRAWL_STATIC, budget);
         const finalUrl = finalUrlOf(resp, item.url);
         if (item.depth === 0) {
           // The root is always alone in the first batch. Every redirect hop was SSRF-checked
@@ -480,7 +550,8 @@ export async function plainCrawl(params: CrawlParams): Promise<string> {
         if (kind !== "html") throw new PlainReadFailure(kind === "binary" ? "unreadable" : "not_html");
         return { item, html: resp.data as string, finalUrl };
       } catch (err) {
-        failures.push(classifyFetchError(err));
+        const f = classifyFetchError(err);
+        if (f.reason !== "read_budget") failures.push(f); // the budget ends the call; it is not a page failure
         return null;
       }
     }));
@@ -507,7 +578,7 @@ export async function plainCrawl(params: CrawlParams): Promise<string> {
   }
 
   if (pages.length === 0) {
-    const first = failures[0] ?? new PlainReadFailure("empty");
+    const first = failures[0] ?? new PlainReadFailure(budget.spent ? "read_budget" : "empty");
     const { reasonLine, instruction } = failureLines(params.url, first);
     if (params.format === "json") {
       return toolFailure(JSON.stringify({ status: "failed", root_url: params.url, ...(rootFinal ? { root_final_url: rootFinal } : {}), reason_code: first.reason, reason: reasonLine, agent_instruction: instruction }, null, 2));
@@ -518,6 +589,11 @@ export async function plainCrawl(params: CrawlParams): Promise<string> {
   const perPage = Math.max(200, Math.floor(CRAWL_TOTAL_CHARS / pages.length));
   const shown = pages.map((p) => ({ ...p, ...truncate(p.text, perPage) }));
   const totalWords = pages.reduce((s, p) => s + p.words, 0);
+  // Round 6: a call ended by the read budget is a PARTIAL result, with its reason — not a failure.
+  const stopped = budget.spent ? `${FAILURE_REASONS.read_budget.text}; the pages below were read before it` : null;
+  const instruction = stopped
+    ? `Crawl stopped early: ${pages.length} page(s) read with plain HTTP requests before ${FAILURE_REASONS.read_budget.text}. Tell the user the crawl is partial; for more, crawl a narrower section (select_paths) or read single pages with novada_extract.`
+    : `Crawl complete: ${pages.length} page(s) read with plain HTTP requests. Use novada_extract on one URL for its full text.`;
   if (params.format === "json") {
     return JSON.stringify({
       status: "ok",
@@ -527,8 +603,9 @@ export async function plainCrawl(params: CrawlParams): Promise<string> {
       strategy,
       total_words: totalWords,
       failed: failures.length,
+      ...(stopped ? { stopped_early: true, stop_reason: stopped } : {}),
       pages: shown.map((p) => ({ url: p.url, title: p.title, depth: p.depth, word_count: p.words, text: p.text, text_truncated: p.truncated })),
-      agent_instruction: `Crawl complete: ${pages.length} page(s) read with plain HTTP requests. Use novada_extract on one URL for its full text.`,
+      agent_instruction: instruction,
     }, null, 2);
   }
   const lines = [
@@ -536,7 +613,8 @@ export async function plainCrawl(params: CrawlParams): Promise<string> {
     `root: ${params.url}`,
     ...(rootFinal ? [`root_final_url: ${rootFinal}`] : []),
     `pages:${pages.length} | strategy:${strategy} | total_words:${totalWords} | failed:${failures.length}`,
-    `agent_instruction: Crawl complete: ${pages.length} page(s) read with plain HTTP requests. Use novada_extract on one URL for its full text.`,
+    ...(stopped ? [`stopped: ${stopped}`] : []),
+    `agent_instruction: ${instruction}`,
     ``,
     `---`,
     ``,
@@ -569,10 +647,19 @@ export async function plainMap(params: MapParams): Promise<string> {
   };
 
   // 1) sitemap (robots.txt → sitemap.xml), read with the same direct GET
-  const sitemapFetch = (u: string, _k: string | undefined, o: { timeout: number }) => directGet(u, "map", o.timeout);
+  const budget = new ByteBudget(CALL_BYTE_BUDGET);
+  const sitemapFetch = (u: string, _k: string | undefined, o: { timeout: number }) => directGet(u, "map", o.timeout, budget);
+  // Round 6 (resource bound): only URLs this call will list are collected, and discovery stops
+  // reading sitemaps once `limit` of them are in hand (discoverViaSitemap's maxUrls + keep).
   const readSitemap = async (origin: string): Promise<void> => {
+    const kept = new Set<string>();
+    const keep = (u: string): boolean => {
+      if (kept.has(u) || found.has(u) || !hostOk(u) || !matchesSearchTokens(u, tokens)) return false;
+      kept.add(u);
+      return true;
+    };
     try {
-      for (const u of await discoverViaSitemap(origin, undefined, limit * 10, sitemapFetch)) add(u);
+      for (const u of await discoverViaSitemap(origin, undefined, limit - found.size, sitemapFetch, keep)) add(u);
     } catch { /* no sitemap */ }
   };
   let source = "sitemap";
@@ -586,7 +673,7 @@ export async function plainMap(params: MapParams): Promise<string> {
     const seen = new Set<string>([normalizeUrl(params.url)]);
     const readHtml = async (u: string): Promise<{ u: string; html: string; finalUrl: string } | null> => {
       try {
-        const resp = await directGet(u, "map", TIMEOUTS.CRAWL_STATIC);
+        const resp = await directGet(u, "map", TIMEOUTS.CRAWL_STATIC, budget);
         const finalUrl = finalUrlOf(resp, u);
         const kind = bodyKindOf(resp, finalUrl);
         if (kind !== "html") {
@@ -595,7 +682,8 @@ export async function plainMap(params: MapParams): Promise<string> {
         }
         return { u, html: resp.data as string, finalUrl };
       } catch (err) {
-        if (u === params.url) rootFailure = classifyFetchError(err);
+        const f = classifyFetchError(err);
+        if (u === params.url && f.reason !== "read_budget") rootFailure = f; // the budget is reported as a partial result
         return null;
       }
     };
@@ -627,14 +715,14 @@ export async function plainMap(params: MapParams): Promise<string> {
         } else {
           // R5: a suspect root (challengeSuspect) still gives its links; the neutral failure is
           // served only if no same-site link is found at all.
-          if (challengeSuspect(rootRead.html)) rootFailure = new PlainReadFailure(detectJsHeavyContent(rootRead.html) ? "needs_javascript" : "ambiguous_page");
+          if (challengeSuspect(rootRead.html)) rootFailure = new PlainReadFailure(looksLikeJsShell(rootRead.html) ? "needs_javascript" : "ambiguous_page");
           collectLinks(rootRead, frontier);
         }
       }
     }
-    for (let depth = 1; depth <= maxDepth && frontier.length > 0 && found.size < limit && Date.now() < deadline; depth++) {
+    for (let depth = 1; depth <= maxDepth && frontier.length > 0 && found.size < limit && Date.now() < deadline && !budget.spent; depth++) {
       const next: string[] = [];
-      for (let i = 0; i < frontier.length && found.size < limit && Date.now() < deadline; i += CRAWL_CONCURRENCY) {
+      for (let i = 0; i < frontier.length && found.size < limit && Date.now() < deadline && !budget.spent; i += CRAWL_CONCURRENCY) {
         const reads = await Promise.all(frontier.slice(i, i + CRAWL_CONCURRENCY).map(readHtml));
         for (const r of reads) if (r) collectLinks(r, next);
       }
@@ -647,14 +735,19 @@ export async function plainMap(params: MapParams): Promise<string> {
     const { reasonLine, instruction } = failureLines(params.url, rootFailure);
     return toolFailure([`## Site could not be mapped`, `root: ${params.url}`, ...(rootFinal ? [`root_final_url: ${rootFinal}`] : []), `reason: ${reasonLine}`, ``, `agent_instruction: ${instruction}`].join("\n"));
   }
+  // Round 6: a call ended by the read budget is a PARTIAL result, with its reason — not a failure.
+  const instruction = budget.spent
+    ? `agent_instruction: The map stopped early (${FAILURE_REASONS.read_budget.text}), so this list is partial${urls.length === 0 ? " and empty: the site's sitemaps used the budget before any URL of this site was found" : ""}. Tell the user; for a smaller read, map a section URL or crawl the start page with novada_crawl.`
+    : urls.length === 0
+      ? `agent_instruction: No same-site links were found with plain HTTP requests. The site may build its links with JavaScript, which a plain request does not run.`
+      : `agent_instruction: Pick the URLs you need and read them with novada_extract (one page) or novada_crawl (a section).`;
   return [
     `## Site Map`,
     `root: ${params.url}`,
     ...(rootFinal ? [`root_final_url: ${rootFinal}`] : []),
     `urls:${urls.length} | source:${source}${params.search ? ` | search:"${params.search}"` : ""}`,
-    urls.length === 0
-      ? `agent_instruction: No same-site links were found with plain HTTP requests. The site may build its links with JavaScript, which a plain request does not run.`
-      : `agent_instruction: Pick the URLs you need and read them with novada_extract (one page) or novada_crawl (a section).`,
+    ...(budget.spent ? [`stopped: ${FAILURE_REASONS.read_budget.text}; the list below is partial`] : []),
+    instruction,
     ``,
     ...urls.map((u) => `- ${u}`),
   ].join("\n");

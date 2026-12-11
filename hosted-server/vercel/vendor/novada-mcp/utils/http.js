@@ -219,11 +219,14 @@ function normalizeResponseBody(resp, url) {
         return resp;
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
     const contentType = String(resp.headers?.["content-type"] ?? "");
-    // N5 (claude surface round 5): under a fetch policy (the direct-fetch reader) a body with the
-    // %PDF- signature is kept as bytes too, whatever the requested URL and content type say — a PDF
-    // can sit behind a redirect or a generic octet-stream type. Without a policy (default /mcp)
-    // the decision is unchanged.
-    const keepBytes = isPdfResponse(url, contentType) || (currentFetchPolicy() !== undefined && hasPdfSignature(buf));
+    // Under a fetch policy (the direct-fetch reader, claude surface) the bytes decide, not the
+    // address: a body with the %PDF- signature or a PDF content type is kept as bytes (round 5,
+    // N5: a PDF behind a redirect or a generic octet-stream type), and a ".pdf" address that
+    // answers with an HTML page is decoded as that page (round 6, 4b). Without a policy
+    // (default /mcp) the decision is unchanged.
+    const keepBytes = currentFetchPolicy() !== undefined
+        ? hasPdfSignature(buf) || contentType.toLowerCase().includes("application/pdf")
+        : isPdfResponse(url, contentType);
     resp.data = keepBytes ? buf : decodeHtmlBuffer(buf, contentType);
     return resp;
 }
@@ -239,6 +242,9 @@ const POLICY_MAX_BODY_BYTES = 10 * 1024 * 1024;
 /** True for a TLS certificate-verification failure (the SSL_ERROR_CODES class). */
 export function isTlsCertificateError(error) {
     return error instanceof AxiosError && SSL_ERROR_CODES.has(error.cause?.code ?? error.code ?? "");
+}
+function positiveOr(value, fallback) {
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 function applyFetchPolicy(opts, tool) {
     const policy = currentFetchPolicy();
@@ -259,7 +265,8 @@ function applyFetchPolicy(opts, tool) {
         },
         proxy: false,
         // F2: bounded on EVERY policy request (after the caller's options — a caller cannot lift it).
-        maxContentLength: POLICY_MAX_BODY_BYTES,
+        // Round 6: a caller may lower it (the plain reader's per-call byte budget), never raise it.
+        maxContentLength: Math.min(POLICY_MAX_BODY_BYTES, positiveOr(opts.maxContentLength, POLICY_MAX_BODY_BYTES)),
         maxBodyLength: POLICY_MAX_BODY_BYTES,
     };
 }
@@ -605,6 +612,15 @@ export async function fetchWithRender(url, scraperApiKey, options = {}) {
 export function detectJsHeavyContent(html) {
     if (!html || html.length < JS_DETECTION_THRESHOLD)
         return true;
+    return hasJsShellMarker(html);
+}
+/**
+ * The MARKER half of detectJsHeavyContent (extracted unchanged, 2026-12-11 claude surface
+ * round 6): "enable JavaScript" texts, challenge-loop texts and empty app-root mount points.
+ * detectJsHeavyContent = tiny/empty document OR one of these; the plain reader uses the
+ * markers alone so a tiny page with no script is not called a JavaScript page.
+ */
+export function hasJsShellMarker(html) {
     const lower = html.toLowerCase();
     const jsSignals = [
         "enable javascript",

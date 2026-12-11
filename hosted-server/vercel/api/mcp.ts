@@ -1403,6 +1403,9 @@ async function emitGuardRejection(params: {
   rejectionStage: RejectionStage;
   authMethod: AuthMethod | null;
   userAgent: string | null;
+  /** Telemetry tag of the surface PATH the request came in on (e.g. /claude/mcp → "claude").
+   *  Absent on every other path, so their rejection rows are byte-unchanged (verify R2-F6). */
+  surface?: string;
 }): Promise<void> {
   try {
     const tokenHash = params.token ? await tokenKvHash(params.token) : null;
@@ -1431,6 +1434,7 @@ async function emitGuardRejection(params: {
       hq_identity: hq.hq_identity,
       key_version: hq.key_version,
     });
+    if (params.surface) row.surface = params.surface;
     await captureEvent(row);
   } catch (err) {
     // Fail-open, matching the original code's whole-chain `.catch(() => {})`
@@ -2578,6 +2582,9 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   const pathSurface = surfaceForPath(pathname);
   const isMcpPath = pathname === "/mcp" || pathname === "/api/mcp" || !!pathMatch;
   const missingTokenText = pathSurface ? SURFACE_POLICIES[pathSurface].missingTokenText : undefined;
+  // Verify R2-F6: the path decides the surface before auth, so a REJECTED request on a surface
+  // path (401 / 429 rows below) carries the same telemetry tag as its tool calls.
+  const rejectionSurface = pathSurface ? SURFACE_POLICIES[pathSurface].telemetryTag : undefined;
 
   if (!isMcpPath && pathSurface === null) {
     // F6: a near-miss of a surface path (e.g. /claude/mcp/) points at THAT surface's endpoint.
@@ -2700,7 +2707,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   if (!token) {
     // pre_auth guard-site emit: no token at all → no tokenHash/hq_identity possible
     // (nothing to hash or encrypt) — emitGuardRejection handles that null case.
-    await emitGuardRejection({ requestId, token: null, outcome: "MISSING_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent });
+    await emitGuardRejection({ requestId, token: null, outcome: "MISSING_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface });
     // The RFC 9728 challenge header below is written INLINE at each 401 site on
     // purpose: oauth.test.mjs T28 counts the literal per site. Consolidating these
     // 401 responses into a shared helper breaks that contract test — update the
@@ -2723,7 +2730,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     const oauthDeps = buildOAuthDeps(env);
     const record = oauthRecord;
     if (!record) {
-      await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent });
+      await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface });
       return jsonError(401, "INVALID_TOKEN",
         "This OAuth access token is expired, revoked, or unknown.",
         "Refresh via grant_type=refresh_token, or restart the OAuth flow at /.well-known/oauth-authorization-server.",
@@ -2745,7 +2752,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
       : "Invalid API key format. Use your own Novada API key (16+ chars, from your Novada account) as the Bearer token.";
     // pre_auth guard-site emit: token is present (even though rejected) — hash/
     // encrypt it so HQ can still resolve which account attempted the call.
-    await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent });
+    await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface });
     return jsonError(401, "INVALID_TOKEN", message,
       "Check your key at https://dashboard.novada.com/api-key/ — make sure it belongs to YOUR account, not a different one. Get a Novada API key at https://novada.com if you don't have one.",
       { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl(url)}"` });
@@ -2778,7 +2785,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     // charge the pre-auth `pra:` counter — that locked the IP out of key
     // re-verification (see PER_IP_MINUTE_CAPS).
     if (!(await perIpMinuteCapExceeded("rate_limited_telemetry", ip, env))) {
-      await emitGuardRejection({ requestId, token, outcome: "GATEWAY_RATE_LIMITED", rejectionStage: "rate_limited", authMethod, userAgent });
+      await emitGuardRejection({ requestId, token, outcome: "GATEWAY_RATE_LIMITED", rejectionStage: "rate_limited", authMethod, userAgent, surface: rejectionSurface });
     }
     // G-3: Retry-After so standard HTTP clients/SDK backoff logic can act on
     // it, not just the human-readable retry guidance in the message text.

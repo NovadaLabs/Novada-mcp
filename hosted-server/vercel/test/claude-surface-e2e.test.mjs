@@ -369,3 +369,46 @@ test("S6 evidence dump (all scanned texts incl. table rows)", () => {
     writeFileSync(join(process.env.CLAUDE_SURFACE_EVIDENCE_DIR, "served-texts-r3.json"), JSON.stringify(scanned, null, 2));
   }
 });
+
+// ── Round 6 (verify R2-F6): rejected requests are tagged with the PATH's surface ──────────
+test("R2-F6: 401 and 429 rows from /claude/mcp carry surface=claude; /mcp rejection rows carry no surface field", async () => {
+  telemetry.length = 0;
+  const as = (ua, ip) => ({ "user-agent": ua, "x-real-ip": ip });
+  // 401 MISSING_TOKEN, 401 INVALID_TOKEN (bad format), 401 INVALID_TOKEN (unknown OAuth token)
+  for (const [path, tag, n] of [[CLAUDE, "claude", 1], ["/mcp", "default", 2]]) {
+    assert.equal((await rpc(srv.base, path, null, "tools/list", {}, as(`r2f6-missing-${tag}`, `198.51.100.${n}`))).status, 401);
+    assert.equal((await rpc(srv.base, path, "short", "tools/list", {}, as(`r2f6-format-${tag}`, `198.51.100.${n + 10}`))).status, 401);
+    assert.equal((await rpc(srv.base, path, `nvo_at_${"z".repeat(40)}`, "tools/list", {}, as(`r2f6-oauth-${tag}`, `198.51.100.${n + 20}`))).status, 401);
+  }
+  // 429, tool-call budget (RATE_LIMIT_PER_MIN=5): calls 6 and 7 are rejected
+  for (const [path, tag, n, tool] of [[CLAUDE, "claude", 31, "novada_scrape"], ["/mcp", "default", 32, "novada_definitely_unknown"]]) {
+    let last;
+    for (let i = 0; i < 7; i++) last = await rpc(srv.base, path, FAKE_API_KEY, "tools/call", { name: tool, arguments: {} }, as(`r2f6-tool429-${tag}`, `198.51.100.${n}`));
+    assert.equal(last.status, 429, last.text);
+  }
+  // 429, protocol budget (5 × 4 = 20 non-tool messages): messages 21 and 22 are rejected
+  let lastProto;
+  for (let i = 0; i < 22; i++) lastProto = await rpc(srv.base, CLAUDE, FAKE_API_KEY, "tools/list", {}, as("r2f6-proto429-claude", "198.51.100.41"));
+  assert.equal(lastProto.status, 429, lastProto.text);
+  // 429, pre-auth budget: by design it writes NO row on any path (the gate exists to stop unmetered
+  // telemetry emits, G-5 / V2-N4); its 5 preceding 401s are rows and are tagged like any other 401.
+  let lastPre;
+  for (let i = 0; i < 7; i++) lastPre = await rpc(srv.base, CLAUDE, null, "tools/list", {}, as("r2f6-preauth-claude", "198.51.100.51"));
+  assert.equal(lastPre.status, 429, lastPre.text);
+
+  const want = { "r2f6-missing-claude": 1, "r2f6-format-claude": 1, "r2f6-oauth-claude": 1, "r2f6-tool429-claude": 2, "r2f6-proto429-claude": 2, "r2f6-preauth-claude": 5,
+    "r2f6-missing-default": 1, "r2f6-format-default": 1, "r2f6-oauth-default": 1, "r2f6-tool429-default": 2 };
+  const GUARD = new Set(["MISSING_TOKEN", "INVALID_TOKEN", "GATEWAY_RATE_LIMITED"]); // the gateway's rejection rows (not tool rows)
+  const rowsOf = (ua) => telemetry.filter((t) => t.user_agent === ua && GUARD.has(t.outcome));
+  for (let i = 0; i < 50 && Object.entries(want).some(([ua, n]) => rowsOf(ua).length < n); i++) await new Promise((r) => setTimeout(r, 100));
+  for (const [ua, n] of Object.entries(want)) {
+    const rows = rowsOf(ua);
+    assert.equal(rows.length, n, `${ua}: ${JSON.stringify(rows.map((r) => r.outcome))}`);
+    for (const row of rows) {
+      if (ua.endsWith("-claude")) assert.equal(row.surface, "claude", `${ua} ${row.outcome}`);
+      else assert.equal("surface" in row, false, `${ua} ${row.outcome}: default rejection rows are unchanged`);
+    }
+  }
+  assert.deepEqual([...new Set(rowsOf("r2f6-tool429-claude").concat(rowsOf("r2f6-proto429-claude")).map((r) => r.outcome))], ["GATEWAY_RATE_LIMITED"]);
+  assert.deepEqual([...new Set(rowsOf("r2f6-preauth-claude").map((r) => r.outcome))], ["MISSING_TOKEN"]);
+});
