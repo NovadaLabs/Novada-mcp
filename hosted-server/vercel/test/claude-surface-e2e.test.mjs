@@ -17,8 +17,9 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
 import {
-  startHostedServer, oauthToken, rpc, INIT_PARAMS, FAKE_API_KEY,
+  startHostedServer, oauthToken, rpc, kvCommand, INIT_PARAMS, FAKE_API_KEY, RFC_CHALLENGE,
   CHATGPT_REDIRECT, CLAUDE_AI_REDIRECT, CLAUDE_CODE_REDIRECT,
 } from "./support/surface-harness.mjs";
 
@@ -35,6 +36,7 @@ const REFUSED = [
 /** SUCCESS_WHEN 6 word list (+ billing claims, coordinator item 2). */
 const BANNED = /proxy|residential|unblock|captcha|stealth|anti-bot|bypass|rotat|render="(render|browser)"|npx|local (mcp )?server|free credit|novada_(?!extract\b|crawl\b|map\b|account\b)[a-z_]+/i;
 const BILLING = /\bbill|charg/i;
+const REJECTED_KEY = "surfaceRejectedKey0123456789"; // gateway-valid (cached verdict), wallet API answers 401
 
 let srv, upstreamLog, telemetry = [], sink, scanned = {};
 const upstream = () => (existsSync(upstreamLog) ? readFileSync(upstreamLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -63,6 +65,8 @@ before(async () => {
     TELEMETRY_SUPABASE_URL: `http://127.0.0.1:${sink.address().port}`,
     TELEMETRY_SUPABASE_KEY: "test-sink-key",
   });
+  const h = createHash("sha256").update(REJECTED_KEY).digest("hex");
+  await kvCommand(srv.kvBase, ["set", `tokver:${h}`, JSON.stringify({ valid: true, verified: true }), "ex", 3600]);
 });
 after(() => { srv?.stop(); sink?.close(); });
 
@@ -228,6 +232,7 @@ test("S7: telemetry rows from /claude/mcp carry surface=claude; /mcp rows carry 
   const defaultRow = telemetry.find((t) => t.tool !== "novada_scrape" && t.event_type === "tool_call");
   assert.ok(claudeRow, JSON.stringify(telemetry));
   assert.equal(claudeRow.surface, "claude");
+  assert.equal(claudeRow.product, null, "F10: no catalog product label on claude rows");
   assert.ok(defaultRow, JSON.stringify(telemetry));
   assert.equal("surface" in defaultRow, false);
 });
@@ -242,5 +247,82 @@ test("S6: word scan of every served model-visible text on /claude/mcp", () => {
   }
   if (process.env.CLAUDE_SURFACE_EVIDENCE_DIR) {
     writeFileSync(join(process.env.CLAUDE_SURFACE_EVIDENCE_DIR, "served-texts.json"), JSON.stringify(scanned, null, 2));
+  }
+});
+
+// ── Round 2 (review F1 F3 F4 F5 F6 F9 F10) ──────────────────────────────────
+test("F3/F4: crawl and map through /claude/mcp — every upstream request direct, fixed UA, size-capped", async () => {
+  resetUpstream();
+  await call(FAKE_API_KEY, "novada_crawl", { url: "https://static.example.com/", max_pages: 2 });
+  await call(FAKE_API_KEY, "novada_map", { url: "https://static.example.com/", limit: 5 });
+  const reqs = upstream();
+  assert.ok(reqs.length >= 3, JSON.stringify(reqs));
+  for (const q of reqs) {
+    assert.equal(q.ua, FIXED_UA, q.url);
+    assert.equal(q.proxy, false, q.url);
+    assert.ok(q.httpsAgent === null || q.httpsAgent === "Agent", q.url);
+    assert.doesNotMatch(q.url, /novada\.com/);
+  }
+});
+
+test("F10: telemetry for a claude extract carries product null (no Unblocker/Scraper label)", async () => {
+  telemetry.length = 0;
+  await call(FAKE_API_KEY, "novada_extract", { url: "https://static.example.com/" });
+  await call(FAKE_API_KEY, "novada_crawl", { url: "https://static.example.com/", max_pages: 1 });
+  for (let i = 0; i < 40 && telemetry.filter((t) => t.event_type === "tool_call").length < 2; i++) await new Promise((r) => setTimeout(r, 100));
+  for (const tool of ["novada_extract", "novada_crawl"]) {
+    const row = telemetry.find((t) => t.tool === tool);
+    assert.ok(row, tool);
+    assert.equal(row.surface, "claude");
+    assert.equal(row.product, null, tool);
+  }
+});
+
+/** SUCCESS_WHEN 6 as a table: every served kind of text on /claude/mcp. Adding a row extends coverage. */
+async function authorizeHtml(resource) {
+  const reg = await fetch(`${srv.base}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "scan", redirect_uris: [CLAUDE_AI_REDIRECT] }) });
+  const clientId = (await reg.json()).client_id;
+  const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: CLAUDE_AI_REDIRECT, code_challenge: RFC_CHALLENGE, code_challenge_method: "S256", state: "s", resource });
+  return (await fetch(`${srv.base}/authorize?${q}`)).text();
+}
+const SCAN_TABLE = [
+  ["account-auth-error", async () => { const r = await call(REJECTED_KEY, "novada_account", {}); assert.equal(r.json.result.isError, true); assert.match(textOf(r), /INVALID_API_KEY/); return textOf(r); }],
+  ["crawl-ok", async () => textOf(await call(FAKE_API_KEY, "novada_crawl", { url: "https://static.example.com/", max_pages: 2 }))],
+  ["crawl-error", async () => { const t = textOf(await call(FAKE_API_KEY, "novada_crawl", { url: "https://denied.example.com/" })); assert.match(t, /could not be crawled/); return t; }],
+  ["map-ok", async () => textOf(await call(FAKE_API_KEY, "novada_map", { url: "https://static.example.com/" }))],
+  ["map-error", async () => textOf(await call(FAKE_API_KEY, "novada_map", { url: "https://denied.example.com/" }))],
+  ["batch-extract", async () => textOf(await call(FAKE_API_KEY, "novada_extract", { url: ["https://static.example.com/", "https://denied.example.com/"] }))],
+  ["text-format", async () => textOf(await call(FAKE_API_KEY, "novada_extract", { url: "https://static.example.com/", format: "text" }))],
+  ["zod-bad-url", async () => { const t = textOf(await call(FAKE_API_KEY, "novada_extract", { url: "not a url" })); assert.match(t, /Validation failed|INVALID_PARAMS/); return t; }],
+  ["zod-private-url", async () => textOf(await call(FAKE_API_KEY, "novada_extract", { url: "http://10.0.0.1/" }))],
+  ["zod-range", async () => textOf(await call(FAKE_API_KEY, "novada_crawl", { url: "https://static.example.com/", max_pages: 9999 }))],
+  ["account-section-enum", async () => textOf(await call(FAKE_API_KEY, "novada_account", { section: "summary" }))],
+  ["invalid-token-oauth", async () => (await rpc(srv.base, CLAUDE, "nvo_at_" + "x".repeat(40), "tools/list")).text],
+  ["invalid-token-format", async () => (await rpc(srv.base, CLAUDE, "short", "tools/list")).text],
+  ["404-near-surface", async () => { const r = await rpc(srv.base, "/claude/mcp/", FAKE_API_KEY, "tools/list"); assert.equal(r.status, 404); assert.match(r.text, /POST to \/claude\/mcp/); return r.text; }],
+  ["405-get", async () => { const r = await fetch(`${srv.base}${CLAUDE}`, { headers: { authorization: `Bearer ${FAKE_API_KEY}`, accept: "application/json, text/event-stream" } }); const t = await r.text(); assert.equal(r.status, 405); assert.match(t, /this URL/); return t; }],
+  ["tools-filter", async () => { const t = textOf(await rpc(srv.base, `${CLAUDE}?tools=novada_extract`, FAKE_API_KEY, "tools/call", { name: "novada_unblock", arguments: {} })); assert.match(t, /TOOL_NOT_ENABLED/); assert.ok(!t.includes("novada_unblock")); return t; }],
+  ["consent-claude", async () => { const t = await authorizeHtml(`${srv.base}${CLAUDE}`); assert.match(t, /wants to access/); assert.doesNotMatch(t, BILLING); return t.replace(/<[^>]+>/g, " "); }],
+];
+for (const [kind, produce] of SCAN_TABLE) {
+  test(`S6 table: ${kind} — no banned words`, async () => {
+    const text = await produce();
+    assert.ok(text && text.length > 0, kind);
+    assert.doesNotMatch(text, BANNED, kind);
+    scanned[`table:${kind}`] = text;
+  });
+}
+
+test("F6/F9: default-path texts unchanged — /mcp 404, 405 and consent", async () => {
+  const r404 = await rpc(srv.base, "/nope", FAKE_API_KEY, "tools/list");
+  assert.match(r404.text, /The MCP endpoint is POST\/GET \/mcp\./);
+  const r405 = await fetch(`${srv.base}/mcp`, { headers: { authorization: `Bearer ${FAKE_API_KEY}`, accept: "application/json, text/event-stream" } });
+  assert.match(await r405.text(), /Send JSON-RPC requests with POST \/mcp\./);
+  assert.match(await authorizeHtml(`${srv.base}/mcp`), /Calls will be billed to YOUR Novada account balance\./);
+});
+
+test("S6 evidence dump (all scanned texts incl. table rows)", () => {
+  if (process.env.CLAUDE_SURFACE_EVIDENCE_DIR) {
+    writeFileSync(join(process.env.CLAUDE_SURFACE_EVIDENCE_DIR, "served-texts-r2.json"), JSON.stringify(scanned, null, 2));
   }
 });

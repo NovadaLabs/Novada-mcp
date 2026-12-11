@@ -18,7 +18,7 @@
  * core.ts dispatch routes here only while a fetch policy is active.
  */
 import { AxiosError } from "axios";
-import { fetchWithRetry, detectBotChallenge, detectJsHeavyContent } from "../utils/http.js";
+import { fetchWithRetry, detectDefinitiveBotChallenge, detectJsHeavyContent, isTlsCertificateError } from "../utils/http.js";
 import { extractMainContent, extractFullPageContent, extractTitle, extractLinks } from "../utils/html.js";
 import { normalizeUrl, isContentLink } from "../utils/url.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
@@ -55,6 +55,8 @@ const FAILURE_REASONS = {
     too_large: { text: "the response is larger than the 10 MB limit", retryLater: false },
     unreadable: { text: "the response could not be read as a page or a PDF", retryLater: false },
     network: { text: "the connection to the site failed", retryLater: true },
+    tls: { text: "the site's TLS certificate could not be verified", retryLater: false },
+    off_site: { text: "the address redirected to a different site", retryLater: false },
 };
 class PlainReadFailure extends Error {
     reason;
@@ -83,6 +85,8 @@ function classifyFetchError(err) {
         return new PlainReadFailure("not_allowed");
     if (/exceeds the 10MB content limit|maxContentLength/i.test(msg))
         return new PlainReadFailure("too_large");
+    if (isTlsCertificateError(err))
+        return new PlainReadFailure("tls");
     if (err instanceof AxiosError) {
         const status = err.response?.status;
         if (status === 401 || status === 403 || status === 451)
@@ -101,6 +105,22 @@ function classifyFetchError(err) {
     }
     return new PlainReadFailure("network");
 }
+/** F12: the URL the response actually came from (after redirects) — follow-redirects' responseUrl, else the requested URL. */
+function finalUrlOf(resp, requested) {
+    const u = resp.request?.res?.responseUrl;
+    return typeof u === "string" && /^https?:\/\//i.test(u) ? u : requested;
+}
+/** Markdown → plain text (format "text"): headings, emphasis and link syntax removed. */
+function markdownToText(md) {
+    return md
+        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/__([^_]+)__/g, "$1")
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)")
+        .replace(/^\s*[-*+]\s+/gm, "  * ")
+        .replace(/`{1,3}/g, "");
+}
 function wordCount(text) {
     return text.split(/\s+/).filter(Boolean).length;
 }
@@ -116,8 +136,8 @@ function failureLines(url, f) {
 async function readPage(url, opts) {
     const resp = await directGet(url, opts.tool, opts.timeout);
     const contentType = String(resp.headers?.["content-type"] ?? "");
-    const finalUrl = url;
-    if (isPdfResponse(url, contentType) && Buffer.isBuffer(resp.data)) {
+    const finalUrl = finalUrlOf(resp, url);
+    if (isPdfResponse(finalUrl, contentType) && Buffer.isBuffer(resp.data)) {
         try {
             const pdf = await extractPdf(resp.data);
             if (wordCount(pdf.text) === 0)
@@ -131,7 +151,7 @@ async function readPage(url, opts) {
     if (typeof resp.data !== "string")
         throw new PlainReadFailure("unreadable");
     const html = resp.data;
-    if (detectBotChallenge(html))
+    if (detectDefinitiveBotChallenge(html))
         throw new PlainReadFailure("check_page");
     const readable = extractMainContent(html, finalUrl, Number.MAX_SAFE_INTEGER);
     if (wordCount(readable) < MIN_READABLE_WORDS) {
@@ -150,7 +170,7 @@ async function extractOne(url, params) {
     const max = params.max_chars ?? (format === "html" ? HTML_MAX_CHARS_DEFAULT : MAX_CHARS_DEFAULT);
     try {
         const page = await readPage(url, { tool: "extract", timeout: TIMEOUTS.STATIC_FETCH, mode });
-        const { text, truncated } = truncate(page.content, max);
+        const { text, truncated } = truncate(format === "text" && !page.isPdf ? markdownToText(page.content) : page.content, max);
         const json = {
             status: "ok",
             url,
@@ -233,9 +253,12 @@ export async function plainCrawl(params) {
         const reads = await Promise.all(batch.map(async (item) => {
             try {
                 const resp = await directGet(item.url, "crawl", TIMEOUTS.CRAWL_STATIC);
+                const finalUrl = finalUrlOf(resp, item.url);
+                if (new URL(finalUrl).hostname.replace(/^www\./, "") !== baseHost)
+                    throw new PlainReadFailure("off_site");
                 if (typeof resp.data !== "string")
                     throw new PlainReadFailure("unreadable");
-                return { item, html: resp.data };
+                return { item, html: resp.data, finalUrl };
             }
             catch (err) {
                 const f = classifyFetchError(err);
@@ -246,18 +269,18 @@ export async function plainCrawl(params) {
         for (const r of reads) {
             if (!r)
                 continue;
-            if (detectBotChallenge(r.html)) {
+            if (detectDefinitiveBotChallenge(r.html)) {
                 failures.push({ url: r.item.url, reason: "check_page" });
                 continue;
             }
-            const text = extractMainContent(r.html, r.item.url, CRAWL_PAGE_CHARS);
+            const text = extractMainContent(r.html, r.finalUrl, CRAWL_PAGE_CHARS);
             const words = wordCount(text);
             if (words < MIN_READABLE_WORDS) {
                 failures.push({ url: r.item.url, reason: detectJsHeavyContent(r.html) ? "needs_javascript" : "empty" });
                 continue;
             }
             pages.push({ url: r.item.url, title: extractTitle(r.html), text, depth: r.item.depth, words });
-            for (const link of extractLinks(r.html, r.item.url)) {
+            for (const link of extractLinks(r.html, r.finalUrl)) {
                 try {
                     const host = new URL(link).hostname.replace(/^www\./, "");
                     if (host === baseHost && !visited.has(normalizeUrl(link)) && isContentLink(link)
@@ -349,7 +372,7 @@ export async function plainMap(params) {
                 const reads = await Promise.all(slice.map(async (u) => {
                     try {
                         const resp = await directGet(u, "map", TIMEOUTS.CRAWL_STATIC);
-                        return typeof resp.data === "string" ? { u, html: resp.data } : null;
+                        return typeof resp.data === "string" ? { u, html: resp.data, finalUrl: finalUrlOf(resp, u) } : null;
                     }
                     catch (err) {
                         if (u === params.url)
@@ -360,11 +383,15 @@ export async function plainMap(params) {
                 for (const r of reads) {
                     if (!r)
                         continue;
-                    if (r.u === params.url && detectBotChallenge(r.html)) {
+                    if (r.u === params.url && detectDefinitiveBotChallenge(r.html)) {
                         rootFailure = new PlainReadFailure("check_page");
                         continue;
                     }
-                    for (const link of extractLinks(r.html, r.u)) {
+                    if (r.u === params.url && !hostOk(r.finalUrl)) {
+                        rootFailure = new PlainReadFailure("off_site");
+                        continue;
+                    }
+                    for (const link of extractLinks(r.html, r.finalUrl)) {
                         const key = normalizeUrl(link);
                         if (seen.has(key) || !hostOk(link) || !isContentLink(link))
                             continue;

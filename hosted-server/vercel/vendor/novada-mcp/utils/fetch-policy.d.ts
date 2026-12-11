@@ -22,6 +22,8 @@ export declare class FetchPolicyViolation extends NovadaError {
     readonly mode: ForbiddenFetchMode;
     constructor(mode: ForbiddenFetchMode);
 }
+/** Neutral re-throw of an error from a policy handler (see POLICY_ERROR_TEXT). Non-Novada errors become UNKNOWN; schema (Zod) errors pass through — their texts are field-level and neutral. */
+export declare function neutralizePolicyError(err: unknown): unknown;
 /** First statement of every proxy / render / browser helper. Throws under any policy. */
 export declare function refuseUnderFetchPolicy(mode: ForbiddenFetchMode): void;
 //# sourceMappingURL=fetch-policy.d.ts.map

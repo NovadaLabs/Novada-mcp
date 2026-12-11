@@ -14,6 +14,7 @@ type FetchExtras = {
     tool?: string;
     __noLog?: boolean;
 };
+export declare const SSL_ERROR_CODES: ReadonlySet<string>;
 /** @deprecated Use getRandomUA() for content fetches. Kept for interface compatibility. */
 export declare const USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 /**
@@ -44,6 +45,8 @@ export declare function decodeWindows1252(buf: Buffer): string;
  * the fetch; falls back to the prior, always-safe utf-8 decode instead.
  */
 export declare function decodeHtmlBuffer(buf: Buffer, contentType: string): string;
+/** True for a TLS certificate-verification failure (the SSL_ERROR_CODES class). */
+export declare function isTlsCertificateError(error: unknown): boolean;
 /** HTTP GET with exponential backoff retry on 429/503/network errors */
 export declare function fetchWithRetry(url: string, options?: Partial<AxiosRequestConfig> & FetchExtras, retries?: number): Promise<AxiosResponse>;
 export declare function fetchViaProxy(url: string, apiKey: string | undefined, options?: Partial<AxiosRequestConfig> & {
@@ -65,6 +68,13 @@ export declare function detectJsHeavyContent(html: string): boolean;
  * This is different from JS-heavy: challenge pages may look like "complete" HTML
  * but contain only a verification loop, not actual content.
  */
+/**
+ * The DEFINITIVE part of detectBotChallenge: known challenge tokens and
+ * structural Cloudflare / DataDome / block-page markers only — no size/shape
+ * heuristics (a bare JS-only shell never matches). detectBotChallenge() calls
+ * this first, so its own result is unchanged.
+ */
+export declare function detectDefinitiveBotChallenge(html: string): boolean;
 export declare function detectBotChallenge(html: string): boolean;
 /**
  * Identify which anti-bot provider is active in a page's HTML.

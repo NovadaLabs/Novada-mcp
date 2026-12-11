@@ -122,6 +122,8 @@ export interface ParamPresentation {
 }
 export interface ToolPresentation {
   description: string;
+  /** Replaces the catalog title (undefined = keep it). */
+  title?: string;
   /** The ONLY params listed and accepted on this surface (null = keep the tool's own presentation). Any other param is rejected before dispatch. */
   params: Readonly<Record<string, ParamPresentation | null>>;
 }
@@ -226,6 +228,7 @@ const CLAUDE_TOOL_PRESENTATION: Readonly<Record<string, ToolPresentation>> = {
     },
   },
   novada_account: {
+    title: "Account",
     description: "Show your Novada account's wallet balance (section=\"balance\", the default) or its wallet transaction history (section=\"usage\"). Read-only.",
     params: {
       section: {

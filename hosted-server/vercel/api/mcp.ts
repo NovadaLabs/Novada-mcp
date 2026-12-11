@@ -766,7 +766,7 @@ function buildSurfaceTools(policy: SurfacePolicy): typeof TOOLS {
       const presentation = policy.toolPresentation?.[t.name];
       return {
         name: t.name,
-        title: TOOL_TITLES[t.name] ?? deriveTitle(t.name),
+        title: presentation?.title ?? TOOL_TITLES[t.name] ?? deriveTitle(t.name),
         description: presentation ? presentation.description : t.description,
         inputSchema: presentation ? presentSchema(t.name, t.inputSchema, presentation) : t.inputSchema,
         annotations: applyAnnotationRules(t.name, t.annotations, policy.annotationRules),
@@ -1861,7 +1861,9 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
           hq_identity: hq.hq_identity,
           key_version: hq.key_version,
         });
-        if (policy.telemetryTag) row.surface = policy.telemetryTag;
+        // F10: a surface row is not usage of a catalog product (no Unblocker/Scraper
+        // call is made) — product is null there, in mcp_events and in the HQ payload ("").
+        if (policy.telemetryTag) { row.surface = policy.telemetryTag; row.product = null; }
         // CAPTURE — durable, awaited (see captureEvent doc comment).
         await captureEvent(row);
         // DELIVERY — best-effort, unchanged timing. `started` = the tool call's
@@ -1893,6 +1895,10 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         rejectionStage: "tool_filtered",
         isHostedLimitation: false,
       });
+      // A surface with its own not-on-surface text (never echoes the name) uses it here too.
+      if (policy.notOnSurfaceMessage) {
+        return { content: [{ type: "text" as const, text: policy.notOnSurfaceMessage(name) }], isError: true };
+      }
       return {
         content: [{
           type: "text" as const,
@@ -2102,7 +2108,9 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         // and reports/static-ip-reveal-credentials-2026-11-01.md for the full
         // writeup. elicitConfirm stays omitted here regardless — it was never read on
         // this path even before the refusal, and no other tool consumes it.
-        runDispatch(() => dispatch(name, argsObj, apiKey, { onProgress: undefined, visibleTools: visibleToolNames, elicitConfirm: undefined })),
+        // F3: the surface's direct-fetch decision is passed EXPLICITLY as well as via
+        // the async context (runDispatch) — core routes to the plain reader if either says so.
+        runDispatch(() => dispatch(name, argsObj, apiKey, { onProgress: undefined, visibleTools: visibleToolNames, elicitConfirm: undefined, directFetch: policy.directFetch })),
         policy,
       );
 
@@ -2556,6 +2564,9 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   const missingTokenText = pathSurface ? SURFACE_POLICIES[pathSurface].missingTokenText : undefined;
 
   if (!isMcpPath && pathSurface === null) {
+    // F6: a near-miss of a surface path (e.g. /claude/mcp/) points at THAT surface's endpoint.
+    const nearSurface = SURFACE_PATH_RULES.find((r) => pathname.toLowerCase().startsWith(`/${r.path.split("/")[1]}/`));
+    if (nearSurface) return jsonError(404, "NOT_FOUND", `Unknown path. Send JSON-RPC requests with POST to ${nearSurface.path}.`);
     return jsonError(404, "NOT_FOUND", "Unknown path. The MCP endpoint is POST/GET /mcp.");
   }
 
@@ -2779,6 +2790,12 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // "no stream offered" and carry on with POST. Checked after auth (an
   // unauthenticated GET still gets the 401 that starts OAuth discovery) and
   // after the limiter (it was charged 1 protocol unit).
+  if (request.method === "GET" && pathSurface !== null) {
+    return jsonError(405, "METHOD_NOT_ALLOWED",
+      "This endpoint does not offer a server-initiated SSE stream (GET). Send JSON-RPC requests with POST to this URL.",
+      "Use POST to this URL for every request; do not retry the GET.",
+      { allow: "POST, OPTIONS" });
+  }
   if (request.method === "GET") {
     return jsonError(405, "METHOD_NOT_ALLOWED",
       "This endpoint does not offer a server-initiated SSE stream (GET). Send JSON-RPC requests with POST /mcp.",

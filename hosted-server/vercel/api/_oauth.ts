@@ -327,6 +327,8 @@ export function renderConsentPage(p: {
   clientName: string; redirectUri: string; clientId: string; codeChallenge: string;
   codeChallengeMethod: string; state?: string; resource?: string; scope?: string;
   errorMessage?: string;
+  /** F9: the resource being authorized is a surface path (e.g. /claude/mcp) — its consent text makes no billing claim. */
+  surfaceResource?: boolean;
 }): string {
   const name = escapeHtml(p.clientName);
   let redirectHost: string;
@@ -375,7 +377,7 @@ export function renderConsentPage(p: {
 <body>
   <main>
     <h1>Authorize access</h1>
-    ${errorBlock}<p><strong>${name}</strong> wants to access Novada MCP on your behalf. Calls will be billed to YOUR Novada account balance. You will be redirected to <strong>${redirectHost}</strong>.</p>
+    ${errorBlock}<p><strong>${name}</strong> wants to access Novada MCP on your behalf.${p.surfaceResource ? "" : " Calls will be billed to YOUR Novada account balance."} You will be redirected to <strong>${redirectHost}</strong>.</p>
     <form method="POST" action="/authorize">
       <label for="api_key">Your Novada API key</label>
       <input type="password" id="api_key" name="api_key" autocomplete="off" required>
@@ -659,6 +661,12 @@ function surfaceResourceFor(pathname: string, prefix: string, paths: ReadonlySet
   if (!pathname.startsWith(prefix)) return null;
   const rest = pathname.slice(prefix.length);
   return paths.has(rest) ? rest : null;
+}
+
+/** True when an RFC 8707 `resource` URL names one of the surface paths (consent wording, F9). */
+function isSurfaceResource(resource: string | undefined | null, surfacePaths: ReadonlySet<string>): boolean {
+  if (!resource) return false;
+  try { return surfacePaths.has(new URL(resource).pathname); } catch { return false; }
 }
 
 /** RFC 9728 / RFC 8414 path-suffixed discovery for a surface path (e.g. /.well-known/oauth-protected-resource/claude/mcp). */
@@ -955,6 +963,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
     codeChallengeMethod: "S256",
     state,
     resource: q.get("resource") || undefined,
+    surfaceResource: isSurfaceResource(q.get("resource"), deps.surfaceResourcePaths ?? NO_SURFACE_PATHS),
     scope: q.get("scope") || undefined,
   }), buildAuthorizeCsp(redirectUri));
 }
@@ -1025,6 +1034,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
       codeChallengeMethod,
       state,
       resource,
+      surfaceResource: isSurfaceResource(resource, deps.surfaceResourcePaths ?? NO_SURFACE_PATHS),
       scope,
       errorMessage,
       // Same CSP widening as the GET consent page: redirectUri is exact-match
