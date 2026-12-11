@@ -334,7 +334,11 @@ function withWallClock<T>(toolName: string, p: Promise<T>, policy: SurfacePolicy
             ? ` For operations that reliably exceed the hosted cap, use the local MCP server ` +
               `(\`npx novada-mcp\`) which has no per-call wall-clock limit.`
             : "")
-        : `The hosted endpoint wall-clock budget (${TOOL_WALL_CLOCK_MS / 1000}s) was reached. ` +
+        : policy.directFetch
+          // Direct-fetch surfaces list no render param: name only the params they list.
+          ? `The hosted endpoint wall-clock budget (${TOOL_WALL_CLOCK_MS / 1000}s) was reached. ` +
+            `Retry with a narrower request (fewer URLs, or a smaller max_pages / limit / max_depth).`
+          : `The hosted endpoint wall-clock budget (${TOOL_WALL_CLOCK_MS / 1000}s) was reached. ` +
           `Retry with a narrower request (fewer URLs, render="static", a smaller depth/limit)` +
           (policy.mentionLocalServer
             ? `, or run the local MCP server (\`npx novada-mcp\`) which has no per-call wall-clock cap.`
