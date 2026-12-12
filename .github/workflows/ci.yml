@@ -91,9 +91,10 @@ jobs:
       # "<" / "[" runs, long attributes, nesting, ...). 1 MB rows here, one at a time, at 4 s per
       # MB (the runner is slower than the dev VM; the release gate runs 1 MB + 10 MB at 2 s/MB).
       # Known third-party tree-builder rows (deep nesting: parse5 / domino / css-select — owner
-      # tickets) are skipped: they only burn the kill timer. A row over the line is re-run at a
-      # quarter of the size: linear growth (<= 8x per 4x input) is reported as SLOW and, with
-      # --slow-ok, does not fail this job; super-linear growth (the DoS class) always does.
+      # tickets) are skipped: they only burn the kill timer. Every row of >= 250 ms (and every row
+      # over the line) is re-run at a quarter of the size: super-linear growth (> 8x per 4x input,
+      # the DoS class) fails this job even under the line (round 9, R5-2); linear growth over the
+      # line is reported as SLOW and, with --slow-ok, does not fail it.
       - name: Adversarial timing table (built package, 1 MB rows)
         run: node scripts/adversarial-timing.mjs --root build --sizes 1 --skip-open --slow-ok --jobs 1 --limit-ms-per-mb 4000
 

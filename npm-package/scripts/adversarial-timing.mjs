@@ -5,7 +5,7 @@
  * One table, class not instance: a new function or a new hostile shape is a new row.
  *
  *   node scripts/adversarial-timing.mjs --root <dir> [--sizes 1,10] [--only a,b] [--shapes x,y] [--jobs 3]
- *        [--skip-open] [--slow-ok] [--limit-ms-per-mb 2000] [--json out.json]
+ *        [--skip-open] [--slow-ok] [--limit-ms-per-mb 2000] [--growth-min-ms 250] [--json out.json]
  *
  * <dir> is a BUILT tree laid out like npm-package/build (utils/html.js, utils/http.js, ...):
  *   npm-package/build                                (the built package)
@@ -25,11 +25,14 @@
  * rows are still run and reported ("OPEN"); --skip-open leaves them out (CI: they only burn the
  * kill timer).
  *
- * Growth check (machine-independent): a row over its limit is re-run at a quarter of its size.
- * Linear code needs ~4x the time for 4x the input, a quadratic ~16x. Ratio <= 8 → "SLOW" (linear,
- * over the line: a performance item, not the DoS class); otherwise — or when even 4x the limit
- * does not let the full-size run finish — "FAIL". SLOW rows fail the exit code too, unless
- * --slow-ok (CI, which guards the quadratic class on slower shared runners).
+ * Growth check (machine-independent): EVERY row that takes >= 250 ms (--growth-min-ms) or is over
+ * its limit is re-run at a quarter of its size and at full size, each in a fresh child warmed on a
+ * 16 KB input of the same shape. Linear code needs ~4x the time for 4x the input, a quadratic ~16x.
+ * Ratio > 8 — or a quarter-size run past the full limit, or a full-size run past 6x the limit — is
+ * "FAIL", under the line too (round 9, R5-2: a quadratic that still fits under 4 s at 1 MB is
+ * caught). A ratio over 8 is sampled twice and the lower counts, so one noisy sample cannot fail.
+ * A row over its limit with ratio <= 8 is "SLOW" (linear: a performance item, not the DoS class);
+ * SLOW rows fail the exit code too, unless --slow-ok (CI, on slower shared runners).
  */
 import { spawn } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
@@ -167,6 +170,9 @@ async function child() {
   }
   process.stdout.write("READY\n");
   for (const shape of args.shapes.split("|")) {
+    // Growth runs (--warm): the same shape once at 16 KB first, untimed — lazy module loads and JIT
+    // warm-up then sit outside BOTH sides of the ratio, so a fixed first-call cost cannot hide growth.
+    if (args.warm) { try { await call(SHAPES[shape](WARM_CHARS)); } catch { /* the timed run reports it */ } }
     const input = SHAPES[shape](size * MB);
     const t = performance.now();
     let error = null;
@@ -176,11 +182,11 @@ async function child() {
 }
 
 // ── parent: one child per (function, size); kill on a stuck shape and continue ──────────────
-function runChild(label, size, shapes, killAfterMs = LIMIT_MS_PER_MB * size + KILL_GRACE_MS) {
+function runChild(label, size, shapes, killAfterMs = LIMIT_MS_PER_MB * size + KILL_GRACE_MS, warm = false) {
   return new Promise((done) => {
     const results = [];
     const remaining = [...shapes];
-    const proc = spawn(process.execPath, ["--max-old-space-size=6144", fileURLToPath(import.meta.url), "--child", "1", "--root", root, "--fn", label, "--size", String(size), "--shapes", remaining.join("|")], { stdio: ["ignore", "pipe", "pipe"] });
+    const proc = spawn(process.execPath, ["--max-old-space-size=6144", fileURLToPath(import.meta.url), "--child", "1", "--root", root, "--fn", label, "--size", String(size), "--shapes", remaining.join("|"), ...(warm ? ["--warm", "1"] : [])], { stdio: ["ignore", "pipe", "pipe"] });
     let buf = "";
     let timer = null;
     let stderr = "";
@@ -207,16 +213,38 @@ function runChild(label, size, shapes, killAfterMs = LIMIT_MS_PER_MB * size + KI
   });
 }
 
-// ── growth check: is an over-the-line row linear (SLOW) or super-linear (FAIL)? ─────────────
+// ── growth check: is a row linear, or super-linear (FAIL, the DoS class)? ────────────────────
 const GROWTH_SLOW_MAX = 8; // per 4x input: linear ~4, quadratic ~16 — 8 is the midpoint in log scale
-async function growth(label, size, shape, fullMs) {
+// Round 9 (R5-2): EVERY row that takes at least this long (or is over the limit) is growth-checked,
+// not only rows over the line. Below it the quarter-size run is too short to time reliably.
+const GROWTH_MIN_MS = Number(args["growth-min-ms"] ?? 250);
+// The full-size growth run may take this many times the row's limit: a linear row over the line on
+// a loaded runner still finishes; a quadratic is killed (ratio null → FAIL) either way.
+const GROWTH_FULL_KILL_X = 6;
+const WARM_CHARS = 16 * 1024;
+
+/** One growth sample: the shape at size/4, then at size, each in a fresh child warmed on WARM_CHARS. */
+async function growthSample(label, size, shape) {
   const limit = LIMIT_MS_PER_MB * size;
-  const small = (await runChild(label, size / 4, [shape], limit + KILL_GRACE_MS)).results[0];
-  if (!small || small.ms === null) return { ratio: null, small_ms: null, full_ms: fullMs };
-  let full = fullMs;
-  if (full === null) full = (await runChild(label, size, [shape], 4 * limit + KILL_GRACE_MS)).results[0]?.ms ?? null;
+  const small = (await runChild(label, size / 4, [shape], limit + KILL_GRACE_MS, true)).results[0];
+  if (!small || small.ms === null) return { ratio: null, small_ms: null, full_ms: null };
+  const full = (await runChild(label, size, [shape], GROWTH_FULL_KILL_X * limit + KILL_GRACE_MS, true)).results[0]?.ms ?? null;
   if (full === null) return { ratio: null, small_ms: small.ms, full_ms: null };
   return { ratio: Math.round((full / Math.max(1, small.ms)) * 10) / 10, small_ms: small.ms, full_ms: full };
+}
+
+/**
+ * Growth of one row. Ratio <= GROWTH_SLOW_MAX is linear. A ratio over it (or a full-size run that
+ * did not finish) is sampled once more and the lower ratio counts — one noisy sample on a shared
+ * runner cannot fail the job; a quadratic is ~16x both times. A quarter-size run past the FULL
+ * limit is decisive (ratio null, no second sample).
+ */
+async function growth(label, size, shape) {
+  const first = await growthSample(label, size, shape);
+  if (first.small_ms === null || (first.ratio !== null && first.ratio <= GROWTH_SLOW_MAX)) return first;
+  const second = await growthSample(label, size, shape);
+  const pick = second.ratio !== null && (first.ratio === null || second.ratio < first.ratio) ? second : first;
+  return { ...pick, samples: [first.ratio, second.ratio] };
 }
 
 async function parent() {
@@ -236,12 +264,17 @@ async function parent() {
       for (const r of results) {
         const limit = LIMIT_MS_PER_MB * size;
         const over = r.ms === null || r.ms > limit;
-        const open = over && isKnownOpen(label, r.shape);
-        const g = over && !open ? await growth(label, size, r.shape, r.ms) : null;
-        const slow = g !== null && g.ratio !== null && g.ratio <= GROWTH_SLOW_MAX;
-        const fail = over && !open && !slow;
+        const knownOpen = isKnownOpen(label, r.shape);
+        const open = over && knownOpen;
+        // Round 9 (R5-2): every measurable row is growth-checked, under the line too; known-open
+        // rows (third-party tree builders, owner tickets) are reported, never measured.
+        const measured = !knownOpen && (over || r.ms >= GROWTH_MIN_MS);
+        const g = measured ? await growth(label, size, r.shape) : null;
+        const linear = g !== null && g.ratio !== null && g.ratio <= GROWTH_SLOW_MAX;
+        const slow = over && measured && linear;
+        const fail = measured && !linear;
         rows.push({ fn: label, size_mb: size, shape: r.shape, ms: r.ms, limit_ms: limit, error: r.error, fail, open, slow, growth: g });
-        const gTxt = g ? `  [growth: ${g.full_ms ?? `>${4 * limit}`} ms vs ${g.small_ms ?? "—"} ms at ${size / 4} MB = ${g.ratio === null ? "n/a" : `x${g.ratio}`}]` : "";
+        const gTxt = g ? `  [growth: ${g.full_ms ?? `>${GROWTH_FULL_KILL_X * limit}`} ms vs ${g.small_ms ?? `>${limit}`} ms at ${size / 4} MB = ${g.ratio === null ? "n/a" : `x${g.ratio}`}${g.samples ? ` (samples ${g.samples.map((x) => (x === null ? "n/a" : `x${x}`)).join(", ")})` : ""}]` : "";
         process.stdout.write(`${fail ? "FAIL" : open ? "OPEN" : slow ? "SLOW" : "ok  "} ${label.padEnd(48)} ${String(size).padStart(2)} MB  ${r.shape.padEnd(26)} ${r.ms === null ? "      —" : String(r.ms).padStart(7)} ms${r.error ? `  (${r.error})` : ""}${gTxt}\n`);
       }
       todo = remaining;
@@ -256,11 +289,12 @@ async function parent() {
   const failed = rows.filter((r) => r.fail);
   const opened = rows.filter((r) => r.open);
   const slowed = rows.filter((r) => r.slow);
-  process.stdout.write(`\nroot ${root}\nrows ${rows.length}, over the limit and super-linear or crashed: ${failed.length}; over the limit but linear (SLOW): ${slowed.length}${slowOk ? " (--slow-ok)" : ""}; known-open (third-party tree builders, owner tickets): ${opened.length}${skipOpen ? " (known-open rows skipped)" : ""}\n`);
+  const checked = rows.filter((r) => r.growth !== null).length;
+  process.stdout.write(`\nroot ${root}\nrows ${rows.length}, growth-checked (every row >= ${GROWTH_MIN_MS} ms or over the limit): ${checked}; super-linear (> x${GROWTH_SLOW_MAX} per 4x input) or crashed: ${failed.length}; over the limit but linear (SLOW): ${slowed.length}${slowOk ? " (--slow-ok)" : ""}; known-open (third-party tree builders, owner tickets): ${opened.length}${skipOpen ? " (known-open rows skipped)" : ""}\n`);
   for (const r of failed) process.stdout.write(`  FAIL ${r.fn} | ${r.size_mb} MB | ${r.shape} | ${r.ms ?? "—"} ms${r.error ? ` | ${r.error}` : ""}${r.growth ? ` | growth ${r.growth.ratio === null ? "n/a" : `x${r.growth.ratio}`}` : ""}\n`);
   for (const r of slowed) process.stdout.write(`  SLOW ${r.fn} | ${r.size_mb} MB | ${r.shape} | ${r.growth.full_ms} ms | x${r.growth.ratio} vs ${r.size_mb / 4} MB (${r.growth.small_ms} ms)\n`);
   for (const r of opened) process.stdout.write(`  OPEN ${r.fn} | ${r.size_mb} MB | ${r.shape} | ${r.ms ?? "—"} ms${r.error ? ` | ${r.error}` : ""}\n`);
-  if (args.json) writeFileSync(args.json, JSON.stringify({ root, limit_ms_per_mb: LIMIT_MS_PER_MB, skip_open: skipOpen, slow_ok: slowOk, growth_slow_max: GROWTH_SLOW_MAX, rows }, null, 2));
+  if (args.json) writeFileSync(args.json, JSON.stringify({ root, limit_ms_per_mb: LIMIT_MS_PER_MB, skip_open: skipOpen, slow_ok: slowOk, growth_slow_max: GROWTH_SLOW_MAX, growth_min_ms: GROWTH_MIN_MS, growth_full_kill_x: GROWTH_FULL_KILL_X, rows }, null, 2));
   process.exitCode = failed.length > 0 || (!slowOk && slowed.length > 0) ? 1 : 0;
 }
 
