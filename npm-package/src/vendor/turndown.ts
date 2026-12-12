@@ -14,7 +14,8 @@
  * the version this package used before — pinned by tests/utils/turndown-vendored-equivalence.test.ts):
  *   1. ESM: `export default`, and @mixmark-io/domino is required — on the first parse, not at
  *      import — from the INSTALLED turndown's own location (turndown stays a dependency; domino
- *      stays turndown's dependency).
+ *      stays turndown's dependency, and is also a direct, exact-pinned dependency of this package
+ *      so a turndown release that drops it cannot remove it — round 9, R5-1).
  *   2. postProcess: trailing-whitespace regex -> trimEnd() (same character set).
  *   3. edgeWhitespace: regex -> linear scans (same six groups).
  *   4. inline-code extraSpace: regex -> one linear pass (same boolean).

@@ -72,6 +72,9 @@ const FAILURE_REASONS = {
     off_site: { text: "the address redirected to a different site", retryLater: false, next: "If that address is what the user wants, read it directly." },
     // Verifier F6: crawl / map need an HTML page with links; text, JSON, PDF and other files have none.
     not_html: { text: "the address returned a file or data, not a web page with links to follow", retryLater: false, next: "Read it with novada_extract, which returns text and JSON data as they are." },
+    // Round 9 (R5-1): an error that did not come from the network (a module that failed to resolve, a TypeError, …)
+    // is a fault in this service — never "the connection failed", never "try again later". The real cause is logged.
+    internal: { text: "the service hit an internal error while processing the page (not a problem with the site)", retryLater: false, next: "Tell the user the page could not be read because of an internal error in the Novada service, not because of the site; do not retry the same URL." },
 };
 class PlainReadFailure extends Error {
     reason;
@@ -177,8 +180,35 @@ function classifyFetchError(err) {
             return new PlainReadFailure("timeout");
         if (code === "ENOTFOUND" || code === "EAI_AGAIN" || /ENOTFOUND/.test(msg))
             return new PlainReadFailure("dns");
+        return new PlainReadFailure("network");
     }
-    return new PlainReadFailure("network");
+    // Round 9 (R5-1): only the network layer is "network" — axios wraps every transport error (above), and a
+    // bare socket error carries one of these codes. Anything else is a fault in this service.
+    if (isNetworkErrorCode(errCode) || isNetworkErrorCode(err?.cause?.code))
+        return new PlainReadFailure("network");
+    return internalFailure(err);
+}
+/** Socket / DNS error codes of Node (net, dns, tls) and undici — the transport failing, not this service. */
+const NETWORK_ERROR_CODES = new Set([
+    "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH", "EHOSTDOWN", "ENETUNREACH",
+    "ENETDOWN", "ENETRESET", "EAI_AGAIN", "ENOTFOUND", "EPROTO", "ERR_SOCKET_CONNECTION_TIMEOUT", "ERR_STREAM_PREMATURE_CLOSE",
+    "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_CLOSED",
+]);
+function isNetworkErrorCode(code) {
+    return typeof code === "string" && NETWORK_ERROR_CODES.has(code);
+}
+/** Module-resolution codes: a dependency of this service is missing or unloadable — an internal fault on any path. */
+const RESOLUTION_ERROR_CODES = new Set(["MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED"]);
+function isResolutionError(err) {
+    const code = err?.code;
+    return typeof code === "string" && RESOLUTION_ERROR_CODES.has(code);
+}
+/** Round 9 (R5-1): the caller gets the neutral "internal" reason; the real cause goes to the server log (stderr). */
+function internalFailure(err) {
+    const code = err?.code;
+    const cause = err instanceof Error ? (err.stack ?? `${err.name}: ${err.message}`) : String(err);
+    console.error(`[novada-mcp] plain reader: internal error (reported as reason "internal", not as a network failure)${typeof code === "string" ? ` [${code}]` : ""}: ${cause}`);
+    return new PlainReadFailure("internal");
 }
 /** F12: the URL the response actually came from (after redirects) — follow-redirects' responseUrl, else the requested URL. */
 function finalUrlOf(resp, requested) {
@@ -446,7 +476,8 @@ async function readPage(url, opts) {
             return { finalUrl, title: pdf.title ?? "", content: pdf.text, status: resp.status, kind };
         }
         catch (err) {
-            throw err instanceof PlainReadFailure ? err : new PlainReadFailure("unreadable");
+            // Round 9 (R5-1): the PDF parser failing to LOAD is this service's fault, not the file's.
+            throw err instanceof PlainReadFailure ? err : isResolutionError(err) ? internalFailure(err) : new PlainReadFailure("unreadable");
         }
     }
     if (kind === "binary")

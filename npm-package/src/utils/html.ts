@@ -133,7 +133,10 @@ export function elementChildComments($: CheerioAPI): any[] {
   return out;
 }
 
-/** cheerio-select (cheerio's own selector engine), required from cheerio's install location, on first use. */
+/**
+ * cheerio-select (cheerio's own selector engine), required from cheerio's install location, on first use.
+ * Also a direct, exact-pinned dependency of this package, so a cheerio release that drops it cannot remove it (round 9, R5-1).
+ */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type CheerioSelect = (selector: string, root: unknown, options: object, limit?: number) => any[];
 let cheerioSelectFn: CheerioSelect | null = null;
