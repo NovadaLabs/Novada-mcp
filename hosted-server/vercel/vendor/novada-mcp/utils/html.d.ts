@@ -1,5 +1,35 @@
 import type { CheerioAPI } from "cheerio";
 /**
+ * Round 8 (DoS class): = cheerio's `$(nodes).remove()`, in one pass. cheerio removes each node
+ * from its parent's children array with lastIndexOf + splice — O(siblings) per node, so a page of
+ * many removable siblings (comments, scripts, navs) cost O(n²). Here the same per-node pointer
+ * updates run in the same order (domutils removeElement + cheerio's own nulling), and each
+ * parent's children array is compacted ONCE, in place (same array object). The resulting tree is
+ * identical — pinned by tests/utils/html-linear-dom-equivalence.test.ts against cheerio's remove().
+ */
+export declare function removeNodes(nodes: readonly any[]): void;
+/**
+ * Round 8 (DoS class): the comment nodes `$("*").contents().filter(type === "comment")` selected —
+ * children of every element, in document order — without cheerio's contents(), which builds its
+ * result with Array.concat per element (O(n²) on a page of many sibling elements).
+ */
+export declare function elementChildComments($: CheerioAPI): any[];
+/**
+ * Round 8 (DoS class): = `$el.find(selector).toArray()` for a ONE-element selection, without
+ * cheerio's O(children²) context pass. cheerio hands the selector engine the element's child
+ * elements as an array, and css-select's prepareContext runs domutils removeSubsets over it
+ * (lastIndexOf + includes per node) — so `find` on an element holding many children (a <div> of
+ * 50,000 links, a <tr> of 50,000 cells) blocked for seconds per call. Siblings are never
+ * duplicates or ancestors of one another, so that pass removes nothing. Here cheerio-select gets
+ * the element itself: prepareContext then takes its children directly — the same nodes in the
+ * same order (non-element children match nothing and, unless they have children, are not
+ * descended) — with the same compiled query and the options cheerio passes. Cases where the two
+ * could differ take cheerio's own path: a selection of != 1 element, cheerio's context selectors
+ * (leading +, ~, :scope), and a non-element child with children of its own (a <template>'s
+ * content fragment, CDATA). Pinned by tests/utils/html-linear-dom-equivalence.test.ts.
+ */
+export declare function findIn($el: any, selector: string): any[];
+/**
  * Extract main content from HTML using cheerio.
  * Tries semantic selectors first, then density scoring, then falls back to boilerplate removal.
  */

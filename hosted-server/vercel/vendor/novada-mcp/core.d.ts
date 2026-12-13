@@ -123,6 +123,13 @@ export declare function dispatch(name: string, args: Record<string, unknown>, ap
     onProgress?: ProgressReporter;
     visibleTools?: ReadonlySet<string>;
     /**
+     * F3: the caller's EXPLICIT direct-fetch decision (hosted mcp.ts passes the
+     * surface policy's flag). Routing serves the policy handlers when EITHER this
+     * flag or the async fetch-policy context says so (fail closed), and the
+     * handler then always runs inside the policy context.
+     */
+    directFetch?: boolean;
+    /**
      * Confirms "novada_static_ip_mgmt" action="reveal_credentials" via MCP
      * elicitation instead of the approval_token flow. `undefined` on every
      * runtime/client without elicitation support (always undefined on

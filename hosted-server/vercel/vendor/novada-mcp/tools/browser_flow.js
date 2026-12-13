@@ -2,6 +2,7 @@ import axios, { AxiosError } from "axios";
 import { z } from "zod";
 import { classifyBusinessCode, classifyError, makeNovadaError, NovadaError, NovadaErrorCode, redactSecrets, sanitizeServerMsg, toolFailure, } from "../_core/errors.js";
 import { isBlockedHost } from "../utils/ssrf.js";
+import { refuseUnderFetchPolicy } from "../utils/fetch-policy.js";
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 const BrowserFlowActionSchema = z.object({
     type: z
@@ -71,6 +72,8 @@ const BROWSER_FLOW_ENDPOINT = "https://api-m.novada.com/v1/browser_flow/browser_
  * On failure: returns agent_instruction with novada_browser as fallback.
  */
 export async function novadaBrowserFlow(params, apiKey) {
+    // Fetch policy: no browser session under a direct-fetch policy (utils/fetch-policy.ts).
+    refuseUnderFetchPolicy("browser");
     const { url, actions, country, session_id } = params;
     let apiResponse;
     try {

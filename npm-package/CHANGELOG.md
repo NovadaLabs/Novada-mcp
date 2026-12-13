@@ -8,6 +8,22 @@ All notable changes are recorded here in reverse chronological order.
 
 ---
 
+## [0.9.56] — 2026-12-13
+
+A separate four-tool reader endpoint at `mcp.novada.com/claude/mcp`, and several text-processing steps that slowed down sharply on unusual markup now run in linear time.
+
+### Added
+- **Hosted server: new endpoint `https://mcp.novada.com/claude/mcp` with four tools — `novada_extract`, `novada_crawl`, `novada_map` and `novada_account`.** Pages are fetched with one plain request from the server under a fixed user agent; redirects and DNS answers are checked on every hop, and private or metadata addresses are refused. When a page cannot be read this way — for example the site answers with a check page instead of the content, the page needs JavaScript, a TLS error, or a response larger than 10 MB — the tool returns that reason instead of content. `novada_account` shows the wallet balance only. Sign-in uses the same OAuth flow as `/mcp`. The default `/mcp` endpoint and its tools are unchanged.
+
+### Fixed
+- **Several text-processing steps no longer slow down sharply on unusual or very large markup.** HTML-to-markdown conversion, tag and block stripping, sitemap `<loc>` parsing and element lookup took time that grew with the square of the input on some pages, so a single page could keep the hosted server busy for tens of seconds. They now run in linear time (worst measured input for these steps: 45 s → 0.37 s). Output is unchanged: the new code was compared with the old on recorded real pages and generated inputs with zero differences. A timing table of adversarial inputs now runs in CI.
+- **The retry after a TLS certificate error now honours the 10 MB response cap** instead of downloading the whole body.
+
+### Changed
+- `@mixmark-io/domino` and `cheerio-select` are now direct dependencies, pinned to the versions that were already installed.
+
+---
+
 ## [0.9.55] — 2026-12-07
 
 Rate-limited IPs no longer lock out valid keys, `novada_map` finds links on deep-path sites and with `search`, and `novada_search` accounts for every upstream result.

@@ -544,10 +544,79 @@ with that task_id instead of re-submitting — this skips a new billable task an
 export const LINE_TERMINATOR_CHARS = "\\r\\n\\u2028\\u2029";
 /** Matches ANY run of Unicode line-terminator characters (see comment above). */
 const ANY_LINE_TERMINATORS_RE = new RegExp(`[${LINE_TERMINATOR_CHARS}]+`, "g");
-/** Matches a single Unicode line terminator immediately before a markdown heading marker (`#`..`######`). */
-const HEADING_INJECTION_RE = new RegExp(`[${LINE_TERMINATOR_CHARS}]\\s*#{1,6}\\s`, "g");
-/** Matches a single Unicode line terminator immediately before the literal `agent_instruction:` token — the exact injection this sanitizer exists to defeat. */
-const AGENT_INSTRUCTION_INJECTION_RE = new RegExp(`[${LINE_TERMINATOR_CHARS}]\\s*agent_instruction\\s*:`, "gi");
+/**
+ * Round 8 (DoS class): the two injection patterns below were regexes —
+ *   /[\r\n\u2028\u2029]\s*#{1,6}\s/g               (a line terminator before a markdown heading marker)
+ *   /[\r\n\u2028\u2029]\s*agent_instruction\s*:/gi  (… before the literal `agent_instruction:` token)
+ * — and both re-ran \s* over the rest of a whitespace run from EVERY line terminator in it, O(n²)
+ * on a long newline run (1 MB of "\n" ran past 5 s). The scans below replace exactly the same
+ * spans with the same text (pinned by tests/_core/injection-scan-equivalence.test.ts against the
+ * old regexes): from a line terminator, \s* can only end at the first non-space, so a terminator
+ * that fails fails for every terminator before that point too, and the scan resumes there.
+ */
+const WHITESPACE_CHAR_RE = /\s/;
+const isLineTerminator = (c) => c === "\r" || c === "\n" || c === "\u2028" || c === "\u2029";
+const AGENT_INSTRUCTION_TOKEN = "agent_instruction";
+/** Replace every match of the injection pattern whose tail (after `[LT]\s*`) `tailEnd` recognises. */
+function replaceAfterLineTerminator(text, replacement, tailEnd) {
+    let out = "";
+    let last = 0;
+    let i = 0;
+    const n = text.length;
+    while (i < n) {
+        if (!isLineTerminator(text[i])) {
+            i++;
+            continue;
+        }
+        let e = i + 1;
+        while (e < n && WHITESPACE_CHAR_RE.test(text[e]))
+            e++;
+        const end = tailEnd(text, e);
+        if (end > 0) {
+            out += text.slice(last, i) + replacement;
+            last = end;
+            i = end;
+        }
+        else {
+            i = e; // every line terminator before e reaches the same e and fails the same way
+        }
+    }
+    return last === 0 ? text : out + text.slice(last);
+}
+/** `#{1,6}\s` at `at`: the end of the match, or -1. */
+function headingMarkerEnd(text, at) {
+    let m = 0;
+    while (text[at + m] === "#")
+        m++;
+    if (m < 1 || m > 6)
+        return -1;
+    return at + m < text.length && WHITESPACE_CHAR_RE.test(text[at + m]) ? at + m + 1 : -1;
+}
+/** `agent_instruction\s*:` (ASCII case-insensitive, as /i without the u flag) at `at`: the end of the match, or -1. */
+function agentInstructionEnd(text, at) {
+    if (at + AGENT_INSTRUCTION_TOKEN.length > text.length)
+        return -1;
+    for (let k = 0; k < AGENT_INSTRUCTION_TOKEN.length; k++) {
+        const c = text.charCodeAt(at + k);
+        const want = AGENT_INSTRUCTION_TOKEN.charCodeAt(k);
+        if (c !== want && !(want >= 0x61 && want <= 0x7a && c === want - 0x20))
+            return -1;
+    }
+    let f = at + AGENT_INSTRUCTION_TOKEN.length;
+    while (f < text.length && WHITESPACE_CHAR_RE.test(text[f]))
+        f++;
+    return text[f] === ":" ? f + 1 : -1;
+}
+/** = text.replace(/[\r\n\u2028\u2029]\s*#{1,6}\s/g, " ") */
+function replaceHeadingInjections(text) {
+    return replaceAfterLineTerminator(text, " ", headingMarkerEnd);
+}
+/** = text.replace(/[\r\n\u2028\u2029]\s*agent_instruction\s*:/gi, " [agent_instruction]:") */
+function replaceAgentInstructionInjections(text) {
+    return replaceAfterLineTerminator(text, " [agent_instruction]:", agentInstructionEnd);
+}
+/** Test seam (round 8): the scans, for the differential test against the old regexes. */
+export const __injectionScans = { replaceHeadingInjections, replaceAgentInstructionInjections };
 /**
  * Public Novada hosts that are safe to surface in error text. Any other
  * `*.novada.com` subdomain is treated as an internal endpoint (e.g. the
@@ -597,7 +666,7 @@ export function redactSecrets(msg) {
 }
 /** Strip API keys, sensitive URL params, and injection patterns from any string before surfacing. */
 export function sanitizeServerMsg(msg) {
-    const cleaned = msg
+    const redacted = msg
         // URL query-param patterns
         .replace(/api_key=[^&\s"')]+/gi, "api_key=***")
         .replace(/apikey=[^&\s"')]+/gi, "apikey=***")
@@ -616,11 +685,11 @@ export function sanitizeServerMsg(msg) {
         // a future duplicate-account error) must not leak it either.
         .replace(/"account"\s*:\s*"[^"]*"/gi, '"account":"<PROXY_USER>"')
         .replace(/"username"\s*:\s*"[^"]*"/gi, '"username":"<PROXY_USER>"')
-        .replace(/"user_name"\s*:\s*"[^"]*"/gi, '"user_name":"<PROXY_USER>"')
-        // Strip markdown headings and agent_instruction patterns that could inject trusted-looking
-        // content — Unicode-aware (U+2028/U+2029 count too; see ANY_LINE_TERMINATORS_RE's comment).
-        .replace(HEADING_INJECTION_RE, " ")
-        .replace(AGENT_INSTRUCTION_INJECTION_RE, " [agent_instruction]:")
+        .replace(/"user_name"\s*:\s*"[^"]*"/gi, '"user_name":"<PROXY_USER>"');
+    // Strip markdown headings and agent_instruction patterns that could inject trusted-looking
+    // content — Unicode-aware (U+2028/U+2029 count too; see ANY_LINE_TERMINATORS_RE's comment).
+    // Linear scans, same result as the old regexes (round 8 — see replaceAfterLineTerminator).
+    const cleaned = replaceAgentInstructionInjections(replaceHeadingInjections(redacted))
         .replace(ANY_LINE_TERMINATORS_RE, " ")
         .trim();
     // P0 SECURITY (#2): final credential/host redaction pass — strips URL userinfo,

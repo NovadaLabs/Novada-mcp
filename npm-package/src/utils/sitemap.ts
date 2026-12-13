@@ -21,12 +21,29 @@ function isSameSite(candidate: string, baseHostname: string): boolean {
  * Extract <loc> URLs from a sitemap XML string into `out`, capped at `max`.
  * Only http(s) URLs on the same host as `baseHostname` are kept. Mutates `out` in place.
  */
-export function extractSitemapUrls(xml: string, out: string[], max: number, baseHostname: string): void {
-  const matches = [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/gs)];
-  for (const m of matches) {
+export function extractSitemapUrls(xml: string, out: string[], max: number, baseHostname: string, keep?: (url: string) => boolean): void {
+  for (const u of locValues(xml)) {
     if (out.length >= max) break;
-    const u = m[1].trim();
-    if (u.startsWith("http") && isSameSite(u, baseHostname)) out.push(u);
+    if (u.startsWith("http") && isSameSite(u, baseHostname) && (!keep || keep(u))) out.push(u);
+  }
+}
+
+/**
+ * Round 8 (B3, DoS class): the trimmed text of every <loc>…</loc>, in order — exactly
+ * [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/gs)].map((m) => m[1].trim()), which restarted a scan to
+ * the end at every unclosed "<loc>" (O(n²): 8.9 s at 200 KB). Each opener is paired with the
+ * first "</loc>" after it; regex \s and String.prototype.trim strip the same characters. Pinned
+ * by tests/utils/linear-scans-equivalence.test.ts.
+ */
+export function* locValues(xml: string): Generator<string> {
+  let at = 0;
+  for (;;) {
+    const open = xml.indexOf("<loc>", at);
+    if (open === -1) return;
+    const close = xml.indexOf("</loc>", open + 5);
+    if (close === -1) return; // no closer after this opener, so none after any later opener either
+    yield xml.slice(open + 5, close).trim();
+    at = close + 6;
   }
 }
 
@@ -46,7 +63,13 @@ export function extractSitemapUrls(xml: string, out: string[], max: number, base
 export async function discoverViaSitemap(
   origin: string,
   apiKey: string | undefined,
-  maxUrls: number
+  maxUrls: number,
+  // Which fetcher reads robots.txt / sitemaps. Default = the existing static tier;
+  // the direct-fetch reader (tools/plain_reader.ts) passes its own direct fetcher.
+  fetchPage: (url: string, apiKey: string | undefined, opts: { timeout: number }) => Promise<{ data: unknown }> = fetchViaProxy,
+  // Optional caller filter (claude surface round 6): a URL it rejects is not collected, so
+  // `maxUrls` counts only URLs the caller will use and discovery stops once it has them.
+  keep?: (url: string) => boolean,
 ): Promise<string[]> {
   const urls: string[] = [];
 
@@ -62,7 +85,7 @@ export async function discoverViaSitemap(
   const sitemapCandidates: string[] = [];
 
   try {
-    const robotsResp = await fetchViaProxy(`${origin}/robots.txt`, apiKey, { timeout: TIMEOUTS.SITEMAP });
+    const robotsResp = await fetchPage(`${origin}/robots.txt`, apiKey, { timeout: TIMEOUTS.SITEMAP });
     if (typeof robotsResp.data === "string") {
       const sitemapMatches = robotsResp.data.match(/^Sitemap:\s*(.+)$/gim);
       if (sitemapMatches) {
@@ -83,7 +106,7 @@ export async function discoverViaSitemap(
   for (const sitemapUrl of sitemapCandidates.slice(0, 3)) {
     if (urls.length >= maxUrls) break;
     try {
-      const resp = await fetchViaProxy(sitemapUrl, apiKey, { timeout: TIMEOUTS.CRAWL_STATIC });
+      const resp = await fetchPage(sitemapUrl, apiKey, { timeout: TIMEOUTS.CRAWL_STATIC });
       if (typeof resp.data !== "string") continue;
       const xml = resp.data;
       if (!xml.includes("<urlset") && !xml.includes("<sitemapindex")) continue;
@@ -92,8 +115,7 @@ export async function discoverViaSitemap(
       if (xml.includes("<sitemapindex")) {
         // SSRF guard: a <sitemapindex> can list child <loc> sitemaps on ANY host —
         // only fetch same-site children, never an attacker-pointed internal URL.
-        const childSitemaps = [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/gs)]
-          .map(m => m[1].trim())
+        const childSitemaps = [...locValues(xml)]
           .filter(u => u.startsWith("http") && isSameSite(u, baseHostname));
         // Fetch ALL child sitemaps up to a safety cap of 50 (SSRF is already guarded
         // above by the isSameSite filter — only same-host children are fetched).
@@ -101,14 +123,14 @@ export async function discoverViaSitemap(
         for (const childUrl of childSitemaps.slice(0, 50)) {
           if (urls.length >= maxUrls) break;
           try {
-            const childResp = await fetchViaProxy(childUrl, apiKey, { timeout: TIMEOUTS.SITEMAP });
+            const childResp = await fetchPage(childUrl, apiKey, { timeout: TIMEOUTS.SITEMAP });
             if (typeof childResp.data === "string") {
-              extractSitemapUrls(childResp.data, urls, maxUrls, baseHostname);
+              extractSitemapUrls(childResp.data, urls, maxUrls, baseHostname, keep);
             }
           } catch { /* skip */ }
         }
       } else {
-        extractSitemapUrls(xml, urls, maxUrls, baseHostname);
+        extractSitemapUrls(xml, urls, maxUrls, baseHostname, keep);
       }
 
       if (urls.length > 0) break; // found sitemap, no need to try more

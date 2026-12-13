@@ -8,8 +8,8 @@ export declare const IpWhitelistParamsSchema: z.ZodObject<{
     }>;
     product: z.ZodEnum<{
         1: "1";
-        5: "5";
         4: "4";
+        5: "5";
     }>;
     ip: z.ZodOptional<z.ZodString>;
     remark: z.ZodOptional<z.ZodString>;

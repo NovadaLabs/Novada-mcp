@@ -4,8 +4,9 @@ import axios, { AxiosError } from "axios";
 import { WEB_UNBLOCKER_BASE, JS_DETECTION_THRESHOLD, TIMEOUTS, VERSION } from "../config.js";
 import { getResidentialProxyCredentials, resolveProxyCredentials, getWebUnblockerKey } from "./credentials.js";
 import { assertUrlSafe, safeLookup } from "./ssrf.js";
+import { currentFetchPolicy, refuseUnderFetchPolicy } from "./fetch-policy.js";
 import { logRequest } from "../_core/request-log.js";
-import { isPdfResponse } from "./pdf.js";
+import { isPdfResponse, hasPdfSignature } from "./pdf.js";
 const _sharedHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 10 });
 /**
  * NOV-321: per-request telemetry headers (`x-mcp-*`) attached to every outbound
@@ -52,7 +53,7 @@ function beforeRedirect(options) {
     const target = options.href ?? `${options.protocol ?? "https:"}//${options.hostname ?? ""}`;
     assertUrlSafe(target, "redirect target");
 }
-const SSL_ERROR_CODES = new Set([
+export const SSL_ERROR_CODES = new Set([
     "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
     "CERT_HAS_EXPIRED",
     "DEPTH_ZERO_SELF_SIGNED_CERT",
@@ -218,8 +219,56 @@ function normalizeResponseBody(resp, url) {
         return resp;
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
     const contentType = String(resp.headers?.["content-type"] ?? "");
-    resp.data = isPdfResponse(url, contentType) ? buf : decodeHtmlBuffer(buf, contentType);
+    // Under a fetch policy (the direct-fetch reader, claude surface) the bytes decide, not the
+    // address: a body with the %PDF- signature or a PDF content type is kept as bytes (round 5,
+    // N5: a PDF behind a redirect or a generic octet-stream type), and a ".pdf" address that
+    // answers with an HTML page is decoded as that page (round 6, 4b). Without a policy
+    // (default /mcp) the decision is unchanged.
+    const keepBytes = currentFetchPolicy() !== undefined
+        ? hasPdfSignature(buf) || contentType.toLowerCase().includes("application/pdf")
+        : isPdfResponse(url, contentType);
+    resp.data = keepBytes ? buf : decodeHtmlBuffer(buf, contentType);
     return resp;
+}
+/**
+ * Direct fetch policy (utils/fetch-policy.ts), applied at this lowest chokepoint:
+ * every request made under a policy carries the policy's ONE fixed User-Agent
+ * (never a rotated one), never uses a proxy (`proxy:false` also disables axios'
+ * HTTP(S)_PROXY env pickup) and never a caller-supplied connection agent — a
+ * caller that asks for a proxy or an agent is refused. No policy = options
+ * returned untouched (byte-identical behaviour for every other surface).
+ */
+const POLICY_MAX_BODY_BYTES = 10 * 1024 * 1024;
+/** True for a TLS certificate-verification failure (the SSL_ERROR_CODES class). */
+export function isTlsCertificateError(error) {
+    return error instanceof AxiosError && SSL_ERROR_CODES.has(error.cause?.code ?? error.code ?? "");
+}
+function positiveOr(value, fallback) {
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+function applyFetchPolicy(opts, tool) {
+    const policy = currentFetchPolicy();
+    if (!policy)
+        return opts;
+    if (opts.proxy || opts.httpAgent || opts.httpsAgent)
+        refuseUnderFetchPolicy("proxy");
+    return {
+        ...opts,
+        headers: {
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.5",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Connection": "keep-alive",
+            ...telemetryHeaders(tool),
+            ...(opts.headers ?? {}),
+            "User-Agent": policy.userAgent,
+        },
+        proxy: false,
+        // F2: bounded on EVERY policy request (after the caller's options — a caller cannot lift it).
+        // Round 6: a caller may lower it (the plain reader's per-call byte budget), never raise it.
+        maxContentLength: Math.min(POLICY_MAX_BODY_BYTES, positiveOr(opts.maxContentLength, POLICY_MAX_BODY_BYTES)),
+        maxBodyLength: POLICY_MAX_BODY_BYTES,
+    };
 }
 /** HTTP GET with exponential backoff retry on 429/503/network errors */
 export async function fetchWithRetry(url, options = {}, retries = MAX_RETRIES) {
@@ -227,7 +276,9 @@ export async function fetchWithRetry(url, options = {}, retries = MAX_RETRIES) {
     // not just at the Zod boundary. beforeRedirect re-checks each 3xx hop.
     assertUrlSafe(url);
     // Strip MCP-only extras before they reach axios; keep them for telemetry/logging.
-    const { tool, __noLog, ...axiosOptions } = options;
+    const { tool, __noLog, ...callerAxiosOptions } = options;
+    // Fetch policy (see applyFetchPolicy): fixed UA, no proxy, no caller agents.
+    const axiosOptions = applyFetchPolicy(callerAxiosOptions, tool);
     const startMs = Date.now();
     try {
         for (let attempt = 0; attempt <= retries; attempt++) {
@@ -269,6 +320,10 @@ export async function fetchWithRetry(url, options = {}, retries = MAX_RETRIES) {
                 }
                 // SSL error: retry once ignoring certificate validation — common for small Chinese sites with expired/self-signed certs
                 if (error instanceof AxiosError && SSL_ERROR_CODES.has(error.cause?.code ?? error.code ?? "")) {
+                    // F2: under a fetch policy there is no second, unverified request —
+                    // the caller reports the certificate failure honestly.
+                    if (currentFetchPolicy())
+                        throw error;
                     const resp = await axios.get(url, {
                         headers: {
                             "User-Agent": getRandomUA(),
@@ -280,10 +335,20 @@ export async function fetchWithRetry(url, options = {}, retries = MAX_RETRIES) {
                         },
                         maxRedirects: 5,
                         beforeRedirect,
+                        // Round 8 (B4, owner-approved): the same 10 MB body cap as the primary GET above —
+                        // this second request had none, so its body was bounded only by process memory.
+                        maxContentLength: 10 * 1024 * 1024,
+                        maxBodyLength: 10 * 1024 * 1024,
                         httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 10, rejectUnauthorized: false }),
                         ...axiosOptions,
                         responseType: "arraybuffer", // #4: same byte-exact fetch as the primary GET above.
                         lookup: SAFE_LOOKUP, // DNS-rebinding guard (see main GET) — non-bypassable.
+                    }).catch((retryError) => {
+                        if (retryError instanceof AxiosError && retryError.message?.toLowerCase().includes("maxcontentlength")) {
+                            throw new Error(`Response from ${url} exceeds the 10MB content limit. This is usually a binary file, a very large page, or a misconfigured server. ` +
+                                "Try a more specific subpage URL, or use novada_map to find the exact page you need.");
+                        }
+                        throw retryError;
                     });
                     normalizeResponseBody(resp, url);
                     if (!__noLog)
@@ -325,6 +390,8 @@ function getCircuit(tier, endpoint) {
     return state;
 }
 export async function fetchViaProxy(url, apiKey, options = {}) {
+    // Fetch policy: a proxied fetch is never made under a direct-fetch policy.
+    refuseUnderFetchPolicy("proxy");
     // SSRF chokepoint (also guards runtime-discovered URLs: sitemap/robots/llms.txt/BFS).
     assertUrlSafe(url);
     const { proxyTier, tool, __noLog, ...axiosOptionsRaw } = options;
@@ -438,6 +505,8 @@ export async function fetchViaProxy(url, apiKey, options = {}) {
  * Falls back to fetchViaProxy if web unblocker key is not configured.
  */
 export async function fetchWithRender(url, scraperApiKey, options = {}) {
+    // Fetch policy: no render/unblocker request is ever made under a direct-fetch policy.
+    refuseUnderFetchPolicy("render");
     // SSRF chokepoint: validate the target before it is handed to the unblocker or the
     // proxy fallback. The unblocker POST itself targets Novada's own endpoint.
     assertUrlSafe(url);
@@ -553,6 +622,15 @@ export async function fetchWithRender(url, scraperApiKey, options = {}) {
 export function detectJsHeavyContent(html) {
     if (!html || html.length < JS_DETECTION_THRESHOLD)
         return true;
+    return hasJsShellMarker(html);
+}
+/**
+ * The MARKER half of detectJsHeavyContent (extracted unchanged, 2026-12-11 claude surface
+ * round 6): "enable JavaScript" texts, challenge-loop texts and empty app-root mount points.
+ * detectJsHeavyContent = tiny/empty document OR one of these; the plain reader uses the
+ * markers alone so a tiny page with no script is not called a JavaScript page.
+ */
+export function hasJsShellMarker(html) {
     const lower = html.toLowerCase();
     const jsSignals = [
         "enable javascript",
@@ -582,11 +660,16 @@ export function detectJsHeavyContent(html) {
  * This is different from JS-heavy: challenge pages may look like "complete" HTML
  * but contain only a verification loop, not actual content.
  */
-export function detectBotChallenge(html) {
+/**
+ * The DEFINITIVE part of detectBotChallenge: known challenge tokens and
+ * structural Cloudflare / DataDome / block-page markers only — no size/shape
+ * heuristics (a bare JS-only shell never matches). detectBotChallenge() calls
+ * this first, so its own result is unchanged.
+ */
+export function detectDefinitiveBotChallenge(html) {
     if (!html)
         return false;
     const lower = html.toLowerCase();
-    let signals = 0;
     // --- Known challenge strings (each counts as 1 definitive signal) ---
     // ONLY strings that unambiguously indicate a bot challenge page.
     // Short/ambiguous patterns (ips.js, cd.js, _px, press & hold, akamaized)
@@ -636,7 +719,7 @@ export function detectBotChallenge(html) {
     // co-presence of structural challenge markers to avoid false positives.
     // "just a moment" — only a challenge when it is the page <title> AND a CF challenge
     // element/script is co-present. Prose that mentions the phrase must not trigger.
-    const titleLower = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").trim().toLowerCase();
+    const titleLower = (firstTitleText(html) ?? "").trim().toLowerCase();
     const hasCfChallengeStructure = lower.includes("cf-browser-verification") ||
         lower.includes("__cf_chl_opt") ||
         lower.includes("cf_chl_") ||
@@ -684,6 +767,15 @@ export function detectBotChallenge(html) {
     // --- Heuristic signals (need 2+ to trigger) ---
     // Ambiguous patterns that could appear on legitimate pages — only count as signals, not definitive.
     // Kasada scripts (ips.js, cd.js can match tooltips.js etc. as substrings)
+    return false;
+}
+export function detectBotChallenge(html) {
+    if (!html)
+        return false;
+    if (detectDefinitiveBotChallenge(html))
+        return true;
+    const lower = html.toLowerCase();
+    let signals = 0;
     if (/["'/]ips\.js(\?|"|'|$)/i.test(html) || /["'/]cd\.js(\?|"|'|$)/i.test(html))
         signals++;
     // PerimeterX (_px2, _px3 etc. — not bare "_px" which matches _pxref, analytics)
@@ -695,27 +787,124 @@ export function detectBotChallenge(html) {
     // "akamaized" in a script src context (not just CDN asset URLs)
     if (/src=["'][^"']*akamaized[^"']*\.js/i.test(html))
         signals++;
+    signals += structuralChallengeSignals(html);
+    return signals >= 2;
+}
+/**
+ * The STRUCTURAL half of detectBotChallenge's heuristics, one point each: short body text
+ * (< 1500 chars after stripping scripts/styles), a blank or missing title, and no real layout
+ * (< 3 divs and no <p>). Extracted unchanged (2026-12-11, claude surface round 4) so the
+ * plain reader can require these AND a challenge signal; detectBotChallenge sums the same points.
+ */
+export function structuralChallengeSignals(html) {
+    let signals = 0;
     // Body text length < 1500 chars after stripping scripts/styles
-    const bodyTextLen = html
-        .replace(/<script[\s\S]*?<\/script>/gi, "")
-        .replace(/<style[\s\S]*?<\/style>/gi, "")
-        .replace(/<[^>]+>/g, " ")
+    const bodyTextLen = tagsToSpace(removeBlocks(removeBlocks(html, SCRIPT_OPEN, SCRIPT_CLOSE), STYLE_OPEN, STYLE_CLOSE))
         .replace(/\s+/g, " ")
         .trim().length;
     if (bodyTextLen < 1500)
         signals++;
     // Blank or missing title
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const titleText = titleMatch ? titleMatch[1].trim() : "";
+    const titleText = (firstTitleText(html) ?? "").trim();
     if (!titleText)
         signals++;
     // Body contains only a single small <div> with no real content
-    const divCount = (html.match(/<div[\s\S]*?>/gi) ?? []).length;
+    const divCount = countOpeningTags(html, DIV_OPEN);
     const pCount = (html.match(/<p[\b\s>]/gi) ?? []).length;
     if (divCount < 3 && pCount === 0)
         signals++;
-    return signals >= 2;
+    return signals;
 }
+// ─── Round 8 (DoS class): linear scans for the opener→closer regexes ─────────────────────────
+// /<script[\s\S]*?<\/script>/gi, /<style[\s\S]*?<\/style>/gi, /<[^>]+>/g, /<div[\s\S]*?>/gi and
+// /<title[^>]*>([\s\S]*?)<\/title>/i restart a forward scan at EVERY opener, so a body of
+// unclosed openers cost O(n²): ~6 s at 288 KB, hours at the 10 MB cap, all of it a blocked event
+// loop. These scans return exactly what those regexes returned (each opener is found once, each
+// closer search starts where the regex's would) — pinned by a differential test against the old
+// regexes (tests/utils/linear-scans-equivalence.test.ts). Openers and closers are found with the
+// SAME case-insensitive literal regexes, so case folding is unchanged.
+const SCRIPT_OPEN = /<script/gi;
+const SCRIPT_CLOSE = /<\/script>/gi;
+const STYLE_OPEN = /<style/gi;
+const STYLE_CLOSE = /<\/style>/gi;
+const TITLE_OPEN = /<title/gi;
+const TITLE_CLOSE = /<\/title>/gi;
+const DIV_OPEN = /<div/gi;
+/** Index and length of the first match of a global literal regex at or after `from`; null if none. */
+function findFrom(text, re, from) {
+    re.lastIndex = from;
+    const m = re.exec(text);
+    return m ? { index: m.index, length: m[0].length } : null;
+}
+/** = text.replace(/<open[\s\S]*?<\/close>/gi, ""): every opener to the first closer after it, removed. */
+function removeBlocks(text, open, close) {
+    let out = "";
+    let at = 0;
+    for (;;) {
+        const o = findFrom(text, open, at);
+        if (!o)
+            break;
+        const c = findFrom(text, close, o.index + o.length);
+        if (!c)
+            break; // no closer after this opener, so none after any later opener either
+        out += text.slice(at, o.index);
+        at = c.index + c.length;
+    }
+    return at === 0 ? text : out + text.slice(at);
+}
+/** = text.replace(/<[^>]+>/g, " "): "<", at least one non-">" char, then the first ">". */
+function tagsToSpace(text) {
+    let out = "";
+    let at = 0;
+    let from = 0;
+    for (;;) {
+        const lt = text.indexOf("<", from);
+        if (lt === -1)
+            break;
+        const gt = text.indexOf(">", lt + 1);
+        if (gt === -1)
+            break; // no ">" after this "<", so no tag after it either
+        if (gt === lt + 1) {
+            from = lt + 1;
+            continue;
+        } // "<>" is not a match; the regex moves on
+        out += `${text.slice(at, lt)} `;
+        at = gt + 1;
+        from = gt + 1;
+    }
+    return at === 0 ? text : out + text.slice(at);
+}
+/** = (text.match(/<title[^>]*>([\s\S]*?)<\/title>/i) ?? [])[1]: the first title element's raw text. */
+function firstTitleText(text) {
+    const o = findFrom(text, TITLE_OPEN, 0);
+    if (!o)
+        return undefined;
+    const gt = text.indexOf(">", o.index + o.length);
+    if (gt === -1)
+        return undefined; // later openers have no ">" either
+    const c = findFrom(text, TITLE_CLOSE, gt + 1);
+    if (!c)
+        return undefined; // later openers end at or after this ">", so no closer for them either
+    return text.slice(gt + 1, c.index);
+}
+/** = (text.match(/<div[\s\S]*?>/gi) ?? []).length: openers, each ended by the first ">" after it. */
+function countOpeningTags(text, open) {
+    let count = 0;
+    let at = 0;
+    for (;;) {
+        const o = findFrom(text, open, at);
+        if (!o)
+            break;
+        const gt = text.indexOf(">", o.index + o.length);
+        if (gt === -1)
+            break;
+        count++;
+        at = gt + 1;
+    }
+    return count;
+}
+/** Test seam (round 8): the linear scans, for the differential test against the old regexes. */
+export const __linearScans = { removeBlocks, tagsToSpace, firstTitleText, countOpeningTags, SCRIPT_OPEN, SCRIPT_CLOSE, STYLE_OPEN, STYLE_CLOSE, DIV_OPEN };
 /**
  * Identify which anti-bot provider is active in a page's HTML.
  * Returns a human-readable provider name, or null if none detected.

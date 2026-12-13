@@ -192,7 +192,9 @@ test("ci.yml structure: the 'build' job no longer contains ANY distribution step
   const names = JOBS.build.map((s) => s.name).filter(Boolean);
   // I46 (issue #46, round 3c): the opt-in, non-coverage extract-detector timing step runs
   // right after the coverage step (same job, so a coverage failure still skips it).
-  assert.deepEqual(names, ["Setup Node.js ${{ matrix.node-version }}", "Install dependencies", "Build", "Test (with coverage thresholds)", "Extract detector timing (opt-in, no coverage)", "Lint"]);
+  // Round 8 (DoS class): the adversarial timing table (built package, 1 MB rows) runs right after
+  // it, in the same job — before Lint.
+  assert.deepEqual(names, ["Setup Node.js ${{ matrix.node-version }}", "Install dependencies", "Build", "Test (with coverage thresholds)", "Extract detector timing (opt-in, no coverage)", "Adversarial timing table (built package, 1 MB rows)", "Lint"]);
   for (const forbidden of ["Distribution tests", "Distribution gate"]) {
     assert.ok(!names.includes(forbidden), `'build' job must not contain a step named "${forbidden}" — that step's own job moved`);
   }

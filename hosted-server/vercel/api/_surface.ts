@@ -21,7 +21,21 @@
  * it directly, same convention as _oauth.ts.
  */
 
-export type HostedSurface = "default" | "openai";
+export type HostedSurface = "default" | "openai" | "claude";
+
+/**
+ * URL path -> surface (2026-12-11). A request to one of these paths is served
+ * that surface for EVERY auth path (API key or any OAuth client) — the path
+ * wins over the OAuth-client mapping below. One row per path.
+ */
+export const SURFACE_PATH_RULES: ReadonlyArray<{ path: string; surface: Exclude<HostedSurface, "default"> }> = [
+  { path: "/claude/mcp", surface: "claude" },
+];
+
+/** The surface a URL path selects, or null when the path selects none (then the client decides). */
+export function surfaceForPath(pathname: string): HostedSurface | null {
+  return SURFACE_PATH_RULES.find((r) => r.path === pathname)?.surface ?? null;
+}
 
 /**
  * One row per non-default surface: the redirect-URI domains that select it.
@@ -97,6 +111,23 @@ export interface AnnotationRule {
   reason: string;
 }
 
+/** How one tool is presented on a surface that rewrites it (see SurfacePolicy.toolPresentation). */
+export interface ParamPresentation {
+  /** Replaces the param's own description. */
+  description?: string;
+  /** Narrows the param's enum — listed AND enforced (a value outside it is rejected). */
+  enum?: readonly string[];
+  /** Replaces the param's advertised default. */
+  default?: unknown;
+}
+export interface ToolPresentation {
+  description: string;
+  /** Replaces the catalog title (undefined = keep it). */
+  title?: string;
+  /** The ONLY params listed and accepted on this surface (null = keep the tool's own presentation). Any other param is rejected before dispatch. */
+  params: Readonly<Record<string, ParamPresentation | null>>;
+}
+
 export interface SurfacePolicy {
   /** Tools listed and callable; null = the default hosted set (core catalog minus HOSTED_HIDDEN). */
   tools: ReadonlySet<string> | null;
@@ -115,6 +146,23 @@ export interface SurfacePolicy {
   rateLimitNotice: boolean;
   /** Text returned when a client calls a tool this surface does not list; undefined = mcp.ts's default text. */
   notOnSurfaceMessage?: (toolName: string) => string;
+  /**
+   * R2: when a ?tools=/?groups= filter refuses a name this surface does not list AT ALL, answer
+   * with notOnSurfaceMessage instead of the filter text (which echoes the name and suggests adding
+   * it to the filter — impossible for an unlisted tool). A listed name always gets the filter text.
+   * undefined = origin/main behaviour (the filter text in every case).
+   */
+  offSurfaceNameBeatsFilter?: boolean;
+  /** Per-tool description/param rewrite; tools without a row keep the catalog presentation. */
+  toolPresentation?: Readonly<Record<string, ToolPresentation>>;
+  /** Run every dispatch under the vendored DIRECT fetch policy (npm-package utils/fetch-policy.ts). */
+  directFetch: boolean;
+  /** Whether the gateway status footer (billing line) is appended to results. */
+  gatewayFooter: boolean;
+  /** 401 MISSING_TOKEN text override (message + agent_instruction); undefined = mcp.ts's default. */
+  missingTokenText?: { message: string; instruction: string };
+  /** Value written to telemetry rows' `surface` column; undefined = the column is not written (rows unchanged). */
+  telemetryTag?: string;
 }
 
 const OPENAI_INSTRUCTIONS = [
@@ -128,6 +176,81 @@ const OPENAI_INSTRUCTIONS = [
   "- Account balance and plans: novada_account. Proxy sub-accounts: novada_proxy_account_list.",
 ].join("\n");
 
+/** The 4 tools the Claude surface lists (owner decision 2026-12-10/11: plain-fetch readers + account). */
+export const CLAUDE_SURFACE_TOOLS: ReadonlySet<string> = new Set([
+  "novada_extract",
+  "novada_crawl",
+  "novada_map",
+  "novada_account",
+]);
+
+const CLAUDE_INSTRUCTIONS = [
+  "Novada Web Reader reads public web pages. Every page is fetched with one plain HTTP request from Novada's server, with JavaScript not run; when a site refuses the request or needs JavaScript to show its content, the tool says the page could not be read.",
+  "- Read a page whose URL you have: novada_extract.",
+  "- Read several pages under one site or section: novada_crawl.",
+  "- List the URLs on a site: novada_map.",
+  "- Your Novada wallet balance: novada_account.",
+].join("\n");
+
+const FETCH_NOTE = "Each page is fetched with one plain HTTP GET from Novada's server; JavaScript is not run.";
+
+const CLAUDE_TOOL_PRESENTATION: Readonly<Record<string, ToolPresentation>> = {
+  novada_extract: {
+    description: `Read a web page, or up to 10 pages in parallel, and return its text as markdown (default), plain text, HTML or JSON. ${FETCH_NOTE} When the site refuses the request, asks for fewer requests, answers with an automated-access check page, or needs JavaScript to show its content, the result says the page could not be read.
+
+**Use for:** articles, documentation, reference and product pages, PDFs.
+**Not for:** several linked pages at once (novada_crawl) or finding URLs on a site (novada_map).
+**Options:** \`clean=true\` returns the main content only; \`max_chars\` sets the size limit.`,
+    params: {
+      url: { description: "URL of the page to read, or an array of up to 10 URLs read in parallel." },
+      format: null,
+      max_chars: null,
+      clean: null,
+    },
+  },
+  novada_crawl: {
+    description: `Read up to 20 pages of one site, starting from a URL and following same-site links (breadth-first by default), and return each page's text inline. ${FETCH_NOTE} Pages that cannot be read are skipped and counted as failed.
+
+**Use for:** a handful of related pages, e.g. one docs section (narrow it with select_paths such as "/docs/**").
+**Not for:** a single page (novada_extract) or URL discovery only (novada_map).`,
+    params: {
+      url: null,
+      max_pages: null,
+      strategy: null,
+      select_paths: null,
+      exclude_paths: null,
+      format: null,
+    },
+  },
+  novada_map: {
+    description: `List the URLs of a site before deciding what to read: reads robots.txt and sitemap.xml first, then follows same-site links up to max_depth hops. ${FETCH_NOTE} Returns URLs only (at most 100), no page content.
+
+**Use for:** finding the right subpage, or the page list before novada_crawl / novada_extract.`,
+    params: {
+      url: null,
+      search: null,
+      limit: null,
+      include_subdomains: null,
+      max_depth: null,
+    },
+  },
+  novada_account: {
+    title: "Account",
+    // Round 8 (owner 2026-12-11): balance only. Any other section, or a history param, is refused
+    // by presentationArgError before dispatch (and by plainAccount behind it).
+    description: "Show your Novada account's current wallet balance. Read-only.",
+    params: {
+      section: {
+        description: "Which wallet data to show. 'balance' (the default and only value): current wallet balance.",
+        enum: ["balance"],
+        default: "balance",
+      },
+      // The catalog's format text describes the multi-section dashboard card; this tool shows one balance.
+      format: { description: "Output format. 'card' (default): the balance as one markdown line. 'json': the wallet balance response as JSON." },
+    },
+  },
+};
+
 export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = {
   default: {
     tools: null,
@@ -137,6 +260,8 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     promptsAndResources: true,
     mentionLocalServer: true,
     rateLimitNotice: true,
+    directFetch: false,
+    gatewayFooter: true,
   },
   openai: {
     tools: OPENAI_SURFACE_TOOLS,
@@ -157,6 +282,34 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     instructions: OPENAI_INSTRUCTIONS,
     notOnSurfaceMessage: (toolName) =>
       `Error [TOOL_NOT_ENABLED]: '${toolName}' is not available in this app.\nagent_instruction: Use one of the tools returned by tools/list.`,
+    directFetch: false,
+    gatewayFooter: true,
+  },
+  // Claude directory surface (2026-12-11), served at /claude/mcp for every
+  // auth path. Plain-fetch readers + account only; every fetch runs under the
+  // vendored DIRECT fetch policy (one direct GET, one fixed User-Agent).
+  claude: {
+    tools: CLAUDE_SURFACE_TOOLS,
+    annotationRules: [],
+    routeHiddenAliases: false,
+    firstRunNotice: false,
+    promptsAndResources: false,
+    mentionLocalServer: false,
+    rateLimitNotice: true,
+    instructions: CLAUDE_INSTRUCTIONS,
+    // Never echoes the requested name: it may be a tool this surface does not list.
+    notOnSurfaceMessage: () =>
+      "Error [TOOL_NOT_ENABLED]: that tool is not available on this endpoint.\nagent_instruction: Use one of the tools returned by tools/list.",
+    offSurfaceNameBeatsFilter: true,
+    toolPresentation: CLAUDE_TOOL_PRESENTATION,
+    directFetch: true,
+    // No billing line: what a plain fetch costs is an owner decision (none is charged by this gateway).
+    gatewayFooter: false,
+    missingTokenText: {
+      message: "Missing credentials. Sign in with OAuth, or send your Novada API key as an Authorization: Bearer YOUR_KEY header. URL query parameters and path segments are never read as credentials.",
+      instruction: "Complete the OAuth sign-in flow (discovery: /.well-known/oauth-protected-resource/claude/mcp), or add an Authorization: Bearer YOUR_KEY header (get a key at https://novada.com).",
+    },
+    telemetryTag: "claude",
   },
 };
 

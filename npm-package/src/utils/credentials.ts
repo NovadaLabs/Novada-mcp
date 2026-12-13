@@ -7,6 +7,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { refuseUnderFetchPolicy } from "./fetch-policy.js";
 
 export interface ToolCredentials {
   /** Caller's API key — used as fallback for webUnblockerKey, proxy auto-fetch, and browser auto-provision. */
@@ -129,6 +130,8 @@ const _credCache = new Map<string, FetchedProxyCreds>();
 export async function fetchProxySubAccountCredentials(
   apiKey: string
 ): Promise<{ account: string; password: string } | null> {
+  // V-F1: a product-credential lookup never runs under a fetch policy (no management-API call, any caller).
+  refuseUnderFetchPolicy("proxy");
   const fp = keyFingerprint(apiKey);
   const cached = _credCache.get(fp);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
@@ -214,6 +217,7 @@ const BROWSER_WS_HOST = "upg-scbr2.novada.com"; // confirmed from credentials fi
 export async function fetchBrowserSubAccountCredentials(
   apiKey: string
 ): Promise<string | null> {
+  refuseUnderFetchPolicy("browser"); // V-F1 (see fetchProxySubAccountCredentials)
   const fp = keyFingerprint(apiKey);
   const cached = _browserWsCache.get(fp);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
@@ -290,6 +294,7 @@ export function clearBrowserWsCachesForTest(): void {
  * 3. Auto-fetch via NOVADA_API_KEY (product=10)
  */
 export async function resolveBrowserWs(apiKey?: string): Promise<string | null> {
+  refuseUnderFetchPolicy("browser"); // V-F1: not even a store/env read — the browser family does not exist under a policy
   const direct = getBrowserWs();
   if (direct) return direct;
 
@@ -412,6 +417,7 @@ export async function resolveProxyCredentials(
   source: "direct" | "auto_fetched";
   billingApiKey?: string;
 } | null> {
+  refuseUnderFetchPolicy("proxy"); // V-F1 (see fetchProxySubAccountCredentials)
   // Prefer the explicit arg, then the request-scoped store key (hosted pass-through),
   // then the server-level env var. Without the store fallback, hosted proxy calls would
   // bill the server account instead of the caller.

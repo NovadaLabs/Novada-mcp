@@ -40,6 +40,7 @@
  * only sha256-prefix fingerprints (first 12 hex chars), same rule as mcp.ts.
  */
 
+
 // ─── DI interface ─────────────────────────────────────────────────────────────
 
 export interface OAuthVerifyResult { valid: boolean; verified: boolean }
@@ -60,6 +61,9 @@ export interface OAuthDeps {
   encKeyB64: string | undefined;
   /** env OAUTH_ISSUER — overrides host-derived issuer when set. */
   issuerOverride?: string;
+  /** Surface MCP paths (mcp.ts passes _surface.ts SURFACE_PATH_RULES) — each is its own
+   *  protected resource with path-suffixed discovery. Absent = none. */
+  surfaceResourcePaths?: ReadonlySet<string>;
   now?(): number;
   /** Injectable randomness for deterministic tests. Default: crypto.getRandomValues. */
   randomBytes?(n: number): Uint8Array;
@@ -301,7 +305,7 @@ export function buildAsMetadata(issuer: string): Record<string, unknown> {
  * the protected resource — both discovery paths (bare and /mcp suffixed) must
  * agree on it, so the router always passes resourcePath "/mcp".
  */
-export function buildPrMetadata(issuer: string, resourcePath: "/mcp" | ""): Record<string, unknown> {
+export function buildPrMetadata(issuer: string, resourcePath: string): Record<string, unknown> {
   return {
     resource: `${issuer}${resourcePath}`,
     authorization_servers: [issuer],
@@ -323,6 +327,8 @@ export function renderConsentPage(p: {
   clientName: string; redirectUri: string; clientId: string; codeChallenge: string;
   codeChallengeMethod: string; state?: string; resource?: string; scope?: string;
   errorMessage?: string;
+  /** F9: the resource being authorized is a surface path (e.g. /claude/mcp) — its consent text makes no billing claim. */
+  surfaceResource?: boolean;
 }): string {
   const name = escapeHtml(p.clientName);
   let redirectHost: string;
@@ -371,7 +377,7 @@ export function renderConsentPage(p: {
 <body>
   <main>
     <h1>Authorize access</h1>
-    ${errorBlock}<p><strong>${name}</strong> wants to access Novada MCP on your behalf. Calls will be billed to YOUR Novada account balance. You will be redirected to <strong>${redirectHost}</strong>.</p>
+    ${errorBlock}<p><strong>${name}</strong> wants to access Novada MCP on your behalf.${p.surfaceResource ? "" : " Calls will be billed to YOUR Novada account balance."} You will be redirected to <strong>${redirectHost}</strong>.</p>
     <form method="POST" action="/authorize">
       <label for="api_key">Your Novada API key</label>
       <input type="password" id="api_key" name="api_key" autocomplete="off" required>
@@ -643,6 +649,46 @@ async function lookupClient(clientId: string, deps: OAuthDeps): Promise<ClientRe
 
 // ─── Router ───────────────────────────────────────────────────────────────────
 
+/**
+ * Surface paths (./_surface.ts SURFACE_PATH_RULES, e.g. /claude/mcp) are their
+ * own protected resources: RFC 9728 path-suffixed discovery for each one is
+ * served below, one row per surface path. Same authorization server, same tokens.
+ */
+// The surface paths come in from mcp.ts (OAuthDeps.surfaceResourcePaths /
+// isSurfaceOAuthPath's argument) — this file stays import-free by design.
+const NO_SURFACE_PATHS: ReadonlySet<string> = new Set();
+function surfaceResourceFor(pathname: string, prefix: string, paths: ReadonlySet<string>): string | null {
+  if (!pathname.startsWith(prefix)) return null;
+  const rest = pathname.slice(prefix.length);
+  return paths.has(rest) ? rest : null;
+}
+
+/**
+ * True when an RFC 8707 `resource` URL is one of THIS server's own surface resources (consent
+ * wording, F9). R6: the whole resource is compared — scheme + host (+ port) against this server's
+ * issuer origin, and the path against the surface paths; a query or fragment never matches. Any
+ * other resource (another host with the same path included) keeps the default consent text.
+ */
+function isSurfaceResource(resource: string | undefined | null, host: string, deps: OAuthDeps): boolean {
+  if (!resource) return false;
+  const surfacePaths = deps.surfaceResourcePaths ?? NO_SURFACE_PATHS;
+  try {
+    const r = new URL(resource);
+    const own = new URL(deriveIssuer(host, deps.issuerOverride));
+    return r.origin === own.origin && r.search === "" && r.hash === "" && surfacePaths.has(r.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** RFC 9728 / RFC 8414 path-suffixed discovery for a surface path (e.g. /.well-known/oauth-protected-resource/claude/mcp). */
+export function isSurfaceOAuthPath(pathname: string, surfacePaths: ReadonlySet<string>): boolean {
+  return (
+    surfaceResourceFor(pathname, "/.well-known/oauth-protected-resource", surfacePaths) !== null ||
+    surfaceResourceFor(pathname, "/.well-known/oauth-authorization-server", surfacePaths) !== null
+  );
+}
+
 export function isOAuthPath(pathname: string): boolean {
   return (
     pathname === "/.well-known/oauth-authorization-server" ||
@@ -680,9 +726,16 @@ export async function handleOAuthRequest(request: Request, url: URL, ip: string,
 
   const issuer = deriveIssuer(url.host, deps.issuerOverride);
 
+  const surfacePaths = deps.surfaceResourcePaths ?? NO_SURFACE_PATHS;
+  const surfaceResource = surfaceResourceFor(pathname, "/.well-known/oauth-protected-resource", surfacePaths);
+  if (surfaceResource) {
+    if (method !== "GET") return methodNotAllowed("GET, OPTIONS");
+    return oauthJson(200, buildPrMetadata(issuer, surfaceResource));
+  }
   if (
     pathname === "/.well-known/oauth-authorization-server" ||
-    pathname === "/.well-known/oauth-authorization-server/mcp"
+    pathname === "/.well-known/oauth-authorization-server/mcp" ||
+    surfaceResourceFor(pathname, "/.well-known/oauth-authorization-server", surfacePaths) !== null
   ) {
     if (method !== "GET") return methodNotAllowed("GET, OPTIONS");
     return oauthJson(200, buildAsMetadata(issuer));
@@ -730,7 +783,7 @@ async function dispatchGrantEndpoint(request: Request, url: URL, ip: string, dep
   }
   if (pathname === "/authorize") {
     if (method === "GET") return handleAuthorizeGet(url, deps);
-    if (method === "POST") return handleAuthorizePost(request, ip, deps);
+    if (method === "POST") return handleAuthorizePost(request, ip, deps, url.host);
     return methodNotAllowed("GET, POST, OPTIONS");
   }
   if (pathname === "/token") {
@@ -922,6 +975,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
     codeChallengeMethod: "S256",
     state,
     resource: q.get("resource") || undefined,
+    surfaceResource: isSurfaceResource(q.get("resource"), url.host, deps),
     scope: q.get("scope") || undefined,
   }), buildAuthorizeCsp(redirectUri));
 }
@@ -943,7 +997,10 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
  * The hidden form fields are UNTRUSTED input — a forged POST re-runs the full
  * GET-authorize validation and must fail identically.
  */
-export async function handleAuthorizePost(request: Request, ip: string, deps: OAuthDeps): Promise<Response> {
+export async function handleAuthorizePost(request: Request, ip: string, deps: OAuthDeps, requestHost?: string): Promise<Response> {
+  // Host this request reached (consent wording compares the resource against it, R6).
+  let host = requestHost ?? "";
+  if (!requestHost) { try { host = new URL(request.url).host; } catch { /* unknown host → never a surface resource */ } }
   if (await oauthRateLimited(deps, ip, GRANT_RATE_LIMIT_PER_MIN)) {
     return rateLimitedResponse(GRANT_RATE_LIMIT_PER_MIN);
   }
@@ -992,6 +1049,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
       codeChallengeMethod,
       state,
       resource,
+      surfaceResource: isSurfaceResource(resource, host, deps),
       scope,
       errorMessage,
       // Same CSP widening as the GET consent page: redirectUri is exact-match

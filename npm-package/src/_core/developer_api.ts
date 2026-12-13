@@ -23,6 +23,7 @@
 import axios, { AxiosError } from "axios";
 import FormData from "form-data";
 import { makeNovadaError, NovadaError, NovadaErrorCode, sanitizeServerMsg } from "./errors.js";
+import { refuseAccountApiUnderFetchPolicy } from "../utils/fetch-policy.js";
 
 export const DEVELOPER_API_BASE = "https://api-m.novada.com";
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -301,6 +302,8 @@ export async function devApiPost<T = unknown>(
   const apiKey = opts.apiKey ?? getDeveloperApiKey();
   const timeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const url = path.startsWith("http") ? path : `${DEVELOPER_API_BASE}${path.startsWith("/") ? "" : "/"}${path}`;
+  // V-F1: under a fetch policy only the wallet reads are reachable (fetch-policy.ts POLICY_ACCOUNT_API_PATHS).
+  refuseAccountApiUnderFetchPolicy(url);
   const retryEligible = !isWritePath(path);
 
   for (let attempt = 0; ; attempt++) {

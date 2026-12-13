@@ -43,6 +43,14 @@ export async function extractPdf(buffer: Buffer): Promise<PdfExtractResult> {
   };
 }
 
+/**
+ * Whether a body starts with the PDF file signature "%PDF-" (claude surface round 5, N5: a PDF
+ * reached through a redirect, or served as a generic octet-stream, is still a PDF).
+ */
+export function hasPdfSignature(data: unknown): boolean {
+  return Buffer.isBuffer(data) && data.length >= 5 && data.toString("latin1", 0, 5) === "%PDF-";
+}
+
 /** Detect if a URL or Content-Type header indicates a PDF */
 export function isPdfResponse(url: string, contentType?: string): boolean {
   if (contentType && contentType.toLowerCase().includes("application/pdf")) return true;

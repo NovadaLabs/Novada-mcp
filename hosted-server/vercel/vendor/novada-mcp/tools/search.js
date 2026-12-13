@@ -10,6 +10,7 @@ import { classifyBusinessCode, makeNovadaError, NovadaError, NovadaErrorCode, sa
 import { withSingleTransientRetry, submitRetryBudget } from "../_core/submit-retry.js";
 import { raceEngineFallbacks } from "../_core/search-fallback.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
+import { findIn } from "../utils/html.js";
 // FIX-2: Max query length to prevent DoS via over-long queries that hang the upstream
 const QUERY_MAX_LENGTH = 500;
 /**
@@ -75,13 +76,14 @@ function parseBingHtml(html) {
     const $ = cheerio.load(html);
     const results = [];
     $("li.b_algo").each((_, el) => {
-        const titleEl = $(el).find("h2 a");
+        // Round 8: findIn = .find(…).toArray() without cheerio's O(children²) context pass (html.ts).
+        const titleEl = $(findIn($(el), "h2 a"));
         const title = titleEl.text().trim();
         const rawUrl = titleEl.attr("href") ?? "";
         const url = rawUrl.startsWith("http") ? rawUrl : "";
-        const snippet = $(el).find(".b_caption p").first().text().trim() ||
-            $(el).find("p.b_para").first().text().trim() ||
-            $(el).find("p").first().text().trim();
+        const snippet = $(findIn($(el), ".b_caption p")).first().text().trim() ||
+            $(findIn($(el), "p.b_para")).first().text().trim() ||
+            $(findIn($(el), "p")).first().text().trim();
         if (title && url) {
             results.push({ title, url, link: url, snippet, description: snippet });
         }
