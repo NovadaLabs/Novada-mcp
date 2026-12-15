@@ -80,9 +80,12 @@ export declare function hasJsShellMarker(html: string): boolean;
  * structural Cloudflare / DataDome / block-page markers only — no size/shape
  * heuristics (a bare JS-only shell never matches). detectBotChallenge() calls
  * this first, so its own result is unchanged.
+ * `urls` (0.9.58): the requested / final URL of the page, for the block-page table's
+ * host-predicated rows — without it those rows never fire (see BLOCK_PAGE_SIGNATURES).
  */
-export declare function detectDefinitiveBotChallenge(html: string): boolean;
-export declare function detectBotChallenge(html: string): boolean;
+export declare function detectDefinitiveBotChallenge(html: string, urls?: BlockPageContext): boolean;
+/** `urls`: the page's requested / final URL, passed through to detectDefinitiveBotChallenge (0.9.58). */
+export declare function detectBotChallenge(html: string, urls?: BlockPageContext): boolean;
 /**
  * The STRUCTURAL half of detectBotChallenge's heuristics, one point each: short body text
  * (< 1500 chars after stripping scripts/styles), a blank or missing title, and no real layout
@@ -90,14 +93,68 @@ export declare function detectBotChallenge(html: string): boolean;
  * plain reader can require these AND a challenge signal; detectBotChallenge sums the same points.
  */
 export declare function structuralChallengeSignals(html: string): number;
+/**
+ * A vendor's HARD-BLOCK page ("Sorry, you have been blocked") is not a challenge a better tier can
+ * solve, and it is never the requested page's content. The 12-14 run returned Cloudflare's as
+ * `content_ok:true` on the browser tier (g2.com, crunchbase.com). Every consumer reads this ONE
+ * table: detectDefinitiveBotChallenge (so the static and render tiers' checks and the plain reader
+ * see it), identifyAntiBot (the vendor label), and extract's final quality gate (detectBlockPage),
+ * which runs on whatever HTML any tier — static, render or browser — ended up serving.
+ *
+ * A row fires on ONE of three discriminators. Each is chosen so a page that merely MENTIONS the
+ * block copy (an article quoting it, a help page explaining it, an issue pasting its markup) stays
+ * content:
+ *  - title:      the page <title> IS the vendor's block-page title (an article has its own title);
+ *  - layout:     a block phrase AND the vendor's error-page layout markers (the pre-0.9.57 rule),
+ *                on a SHORT page;
+ *  - short_page: a block phrase AND the block page's own fixed line (for Cloudflare: the Ray ID line
+ *                WITH a 16-hex Ray ID — a help page saying "send us the Cloudflare Ray ID" has
+ *                none) in the visible text of a SHORT page.
+ * SHORT = visible text under BLOCK_PAGE_MAX_TEXT_CHARS. A real block page is ~800 visible chars; a
+ * 600-word article quoting it, or a GitHub issue / Stack Overflow question pasting its escaped
+ * markup, is far past the bound — markers in a long page are a quotation, not the page.
+ *
+ * 0.9.58 (0.9.57 post-deploy P4): a row MAY carry a host predicate (`hosts`). Such a row fires only
+ * when the page's own URL (the optional `urls` context every consumer passes: the FINAL URL when the
+ * fetch disclosed one, else the requested URL — see contextHosts) is on a matching host — NEVER without a URL — and then on its title, or on a row phrase in
+ * the visible text of a SHORT page: the host match stands in for the corroborating line, which a
+ * vendor's own interstitial (Google's bot check, /sorry/ and consent pages) does not have in a
+ * fixed form. A row without `hosts` (Cloudflare) is decided exactly as before, URL or not.
+ * Extending = a new row.
+ */
+export interface BlockPageRow {
+    vendor: string;
+    /** Optional host predicate (lower-case hostname): the row fires only for a page whose own URL (the
+     *  final URL when disclosed, else the requested one) is on a host it accepts, never without a URL. */
+    hosts?: (hostname: string) => boolean;
+    /** Exact block-page <title>s, lower-case, whitespace collapsed. */
+    titles: readonly string[];
+    /** Block phrases (lower-case): identify the page only together with `layout` or `short_page`. */
+    phrases: readonly string[];
+    /** The vendor's error-page layout markers, tested case-insensitively on the raw HTML (no copy). */
+    layoutMarkers: (html: string) => boolean;
+    /** The block page's own fixed line(s), tested on the lower-cased visible text (short pages only).
+     *  Required on a row WITHOUT `hosts`; on a host-predicated row the host match corroborates. */
+    corroborators: readonly RegExp[];
+}
+/** Where a page came from, for the host-predicated rows: the requested URL and, when the fetch
+ *  disclosed it, the final URL. The final URL decides when disclosed (see contextHosts). */
+export interface BlockPageContext {
+    url?: string | null;
+    finalUrl?: string | null;
+}
+/** Test seam (0.9.58): the table, read-only — for the row invariants test. */
+export declare const __blockPageSignatures: readonly Readonly<BlockPageRow>[];
 export interface BlockPageMatch {
     /** The vendor that served the block page (an AntiBotProvider name, e.g. "cloudflare"). */
     vendor: string;
     /** Which discriminator decided. */
     matchedBy: "title" | "layout" | "short_page";
 }
-/** The block-page row this HTML matches (see BLOCK_PAGE_SIGNATURES), or null. */
-export declare function detectBlockPage(html: string): BlockPageMatch | null;
+/** The block-page row this HTML matches (see BLOCK_PAGE_SIGNATURES), or null. `urls`: the page's
+ *  requested / final URL — a host-predicated row is skipped unless the page's own URL (the final one
+ *  when disclosed, else the requested one) is on its host. */
+export declare function detectBlockPage(html: string, urls?: BlockPageContext): BlockPageMatch | null;
 /** = text.replace(/<open[\s\S]*?<\/close>/gi, ""): every opener to the first closer after it, removed. */
 declare function removeBlocks(text: string, open: RegExp, close: RegExp): string;
 /** = text.replace(/<[^>]+>/g, " "): "<", at least one non-">" char, then the first ">". */
@@ -123,7 +180,8 @@ export declare const __linearScans: {
  * Returns a human-readable provider name, or null if none detected.
  * Unlike detectBotChallenge (boolean gate), this pinpoints the specific provider
  * for diagnostic output and escalation metadata.
+ * `urls` (0.9.58): the page's requested / final URL, for the block-page table's host-predicated rows.
  */
-export declare function identifyAntiBot(html: string): string | null;
+export declare function identifyAntiBot(html: string, urls?: BlockPageContext): string | null;
 export {};
 //# sourceMappingURL=http.d.ts.map

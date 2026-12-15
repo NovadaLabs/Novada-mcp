@@ -8,6 +8,28 @@ All notable changes are recorded here in reverse chronological order.
 
 ---
 
+## [0.9.58] — 2026-12-15
+
+Google's own verification, "unusual traffic" and consent pages are no longer returned as page content. `novada_research` now counts a source as read in full only when it quotes the page itself.
+
+### Fixed
+- **`novada_extract`: Google's verification, "unusual traffic" and consent pages are reported as blocked.**
+  - **The problem:** reading a Google redirect link (the `redirect_url` of a `novada_search` result) could land on Google's own bot-check page instead of the destination. That page came back as `content_ok:true`.
+  - **The result now:** when Google serves one of these pages, the read fails with `content_ok:false | blocked:true`, `status:blocked` and `anti_bot: google`. This holds on every fetch tier, in every format, in batch, and in the hosted `/claude/mcp` reader. The result advises using the search result's snippet or another source.
+  - **How the pages are recognised:**
+    - The verification and `/sorry/` pages are recognised by their structure as well as their wording, so they are caught in any language.
+    - The consent page is recognised by its German or English title.
+    - A page is judged by the host that served it, so a destination page that only quotes these words is unaffected.
+  - **Browser tier:** for these pages the browser tier is not tried in auto mode, nor as a fallback when `render="render"` is requested. `render="browser"` still uses it.
+- **`novada_extract` batch: block pages say `status:blocked` in the entry header in auto mode too.** In 0.9.57 a batch entry in auto mode said `status:needs_render` in its header, and `status:blocked` appeared only in the error text.
+- **`novada_research`: a source is "full" only when the page itself is quoted.**
+  - **The problem:** a source was labelled "full content extracted" whenever its extraction did not fail. That happened even when its section showed only the search snippet, for example after a Google verification page or on a page with no relevant passage.
+  - **One state per source:** the header count, the progress message, the Sources table and the section headers now all come from one state for each source.
+  - **The rule:** a source is full only when extraction returned `content_ok:true` and a passage from the page is shown. Otherwise it is snippet-only. When the page was read but had nothing relevant, its note adds "(fetched page had no relevant passage)".
+  - **Plain-text, Markdown and JSON sources** still count as full when they have content.
+
+---
+
 ## [0.9.57] — 2026-12-15
 
 Google redirect links from country domains are no longer returned as real URLs, pages with an empty table convert again, and block pages and archive copies are no longer reported as good content.

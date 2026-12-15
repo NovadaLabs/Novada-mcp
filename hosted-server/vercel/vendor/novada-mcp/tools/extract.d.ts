@@ -2,6 +2,25 @@ import type { CheerioAPI } from "cheerio";
 import type { ExtractParams } from "./types.js";
 export { detectJsHeavyContent } from "../utils/index.js";
 /**
+ * Runs `run` (one in-process single-URL novadaExtract call) and returns its value together
+ * with extract's own content_ok verdict for that call. Each call has its own slot, so
+ * concurrent calls never see each other's verdict.
+ *
+ * The verdict is only meaningful for a NON-failure result: check isToolFailure() on the value
+ * first (research does). `contentOk` is null when the call ended before any verdict (a fetch
+ * error, a redirect-away, a ceiling abort). A failure returned AFTER the verdict line (the
+ * boilerplate-stub and block-page failures in the final quality gate) leaves false recorded.
+ * Batch calls (2+ URLs) share one slot and must not be run inside this.
+ */
+export declare function withContentOk<T>(run: () => Promise<T>): Promise<{
+    value: T;
+    contentOk: boolean | null;
+}>;
+/** Records extract's content_ok verdict for the enclosing withContentOk() call; a no-op
+ *  outside one. Called where extract decides content_ok; exported so a test double that
+ *  stands in for novadaExtract can give its verdict the same way. */
+export declare function recordContentOk(contentOk: boolean): void;
+/**
  * Cross-tool hint map: base domain → the best novada_scrape operation for structured data.
  * Used by both the JSON and markdown output paths, and by getSuggestedFix's error-path
  * hint, to suggest novada_scrape when extraction quality is poor (P2-3). Single source
