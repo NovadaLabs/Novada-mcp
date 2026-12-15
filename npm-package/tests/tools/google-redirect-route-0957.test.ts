@@ -11,6 +11,12 @@
  * host table); every other google.com page keeps its render pin. Both callers
  * (novada_extract and routeFetch) read the same answer.
  *
+ * Session route memory (extract, NOV-330) is keyed by host and read only
+ * when the registry has no answer, so on a registry host its only reader is a
+ * wrapper. A URL the registry answers for therefore never writes it: a pinned
+ * www.google.com/search read must not seed `google.com -> render` for the
+ * wrapper reads that follow it.
+ *
  * Transport is mocked (axios, plus the utils-namespace fetch helpers for
  * extract); no request leaves the process.
  */
@@ -23,7 +29,7 @@ import { isGoogleRedirectWrapperUrl } from "../../src/utils/google_redirect.js";
 import { novadaExtract } from "../../src/tools/extract.js";
 import { routeFetch } from "../../src/utils/router.js";
 import { clearCache } from "../../src/_core/session-cache.js";
-import { clearRouteMemory } from "../../src/_core/route-memory.js";
+import { clearRouteMemory, getRouteHint } from "../../src/_core/route-memory.js";
 import { WEB_UNBLOCKER_BASE } from "../../src/config.js";
 import * as utilsMod from "../../src/utils/index.js";
 
@@ -210,6 +216,63 @@ describe("novada_extract: a wrapper starts on the static race; render only after
       expect(out).toContain("Render Tier OK");
     },
   );
+
+  // ── session route memory ──
+  const WRAPPER = WRAPPER_SAMPLES[0];
+
+  it.each([
+    ["auto (registry pin)", {}],
+    ["explicit render=\"render\"", { render: "render" }],
+  ])("(a) a www.google.com/search read [%s] seeds no route: the next wrapper read in the session starts on the static race", async (_label, mode) => {
+    const search = "https://www.google.com/search?q=python+release";
+    await novadaExtract({ url: search, format: "markdown", ...mode } as never, API_KEY);
+    expect(tiersFor(search)).toEqual(["render"]); // the pinned read succeeded on render
+    expect(getRouteHint(WRAPPER)).toBeNull(); // nothing recorded for google.com
+    const out = await novadaExtract({ url: WRAPPER, format: "markdown" } as never, API_KEY);
+    const tiers = tiersFor(WRAPPER);
+    expect(new Set(tiers.slice(0, 2))).toEqual(new Set(["direct", "proxy"]));
+    expect(tiers[2]).toBe("render");
+    expect(out).toContain("Render Tier OK");
+  });
+
+  it("(b) a non-registry host that escalated to render is remembered, and its next read starts on render", async () => {
+    const first = "https://route-memory-lane-y.example/a";
+    const second = "https://route-memory-lane-y.example/b";
+    expect(lookupDomain(first)).toBeNull();
+    await novadaExtract({ url: first, format: "markdown" } as never, API_KEY);
+    expect(tiersFor(first)).toEqual(expect.arrayContaining(["direct", "proxy", "render"]));
+    expect(getRouteHint(second)).toBe("render");
+    await novadaExtract({ url: second, format: "markdown" } as never, API_KEY);
+    expect(tiersFor(second)).toEqual(["render"]); // route memory reused: no static race
+  });
+
+  it("(b) a wrapper has no registry answer, so its own escalation is still remembered for the next wrapper (route memory unchanged there)", async () => {
+    await novadaExtract({ url: WRAPPER, format: "markdown" } as never, API_KEY);
+    expect(tiersFor(WRAPPER)).toEqual(expect.arrayContaining(["direct", "proxy", "render"]));
+    const next = `https://www.google.com/url?url=${TOKEN}x`;
+    expect(getRouteHint(next)).toBe("render");
+    await novadaExtract({ url: next, format: "markdown" } as never, API_KEY);
+    expect(tiersFor(next)).toEqual(["render"]);
+  });
+
+  it("(c) a registry host's repeat reads still use the registry mode", async () => {
+    const a = "https://www.google.com/search?q=a";
+    const b = "https://www.google.com/search?q=b";
+    await novadaExtract({ url: a, format: "markdown" } as never, API_KEY);
+    await novadaExtract({ url: b, format: "markdown" } as never, API_KEY);
+    expect(tiersFor(a)).toEqual(["render"]);
+    expect(tiersFor(b)).toEqual(["render"]);
+    // A static-pinned registry host: its pin, not a remembered route, picks the tier.
+    const c1 = "https://www.cnblogs.com/post/1";
+    const c2 = "https://www.cnblogs.com/post/2";
+    expect(lookupDomain(c1)).toMatchObject({ method: "static" });
+    staticLeg.proxy = async () => ({ data: STATIC_OK, status: 200, headers: { "content-type": "text/html" }, config: {} as never, statusText: "OK" });
+    await novadaExtract({ url: c1, format: "markdown" } as never, API_KEY);
+    await novadaExtract({ url: c2, format: "markdown" } as never, API_KEY);
+    expect(tiersFor(c1)).toEqual(["proxy"]);
+    expect(tiersFor(c2)).toEqual(["proxy"]);
+    expect(getRouteHint(c2)).toBeNull();
+  });
 });
 
 // ─── routeFetch (utils/router.ts) agrees with extract ───────────────────────
