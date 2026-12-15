@@ -4,8 +4,10 @@
  * HTML / body text, run against the SAME hostile inputs at 1 MB and at the 10 MB body cap.
  * One table, class not instance: a new function or a new hostile shape is a new row.
  *
- *   node scripts/adversarial-timing.mjs --root <dir> [--sizes 1,10] [--only a,b] [--shapes x,y] [--jobs 3]
- *        [--skip-open] [--slow-ok] [--limit-ms-per-mb 2000] [--growth-min-ms 250] [--json out.json]
+ *   node scripts/adversarial-timing.mjs --root <dir> [--sizes 1,10] [--only a,b | --only "a|b"] [--shapes x,y]
+ *        [--jobs 3] [--skip-open] [--slow-ok] [--limit-ms-per-mb 2000] [--growth-min-ms 250] [--json out.json]
+ * (--only splits on "|" when the value contains one; a value that is exactly one row label is that
+ * row; otherwise it splits on ",". The tool-row labels contain commas.)
  *
  * <dir> is a BUILT tree laid out like npm-package/build (utils/html.js, utils/http.js, ...):
  *   npm-package/build                                (the built package)
@@ -33,10 +35,31 @@
  * caught). A ratio over 8 is sampled twice and the lower counts, so one noisy sample cannot fail.
  * A row over its limit with ratio <= 8 is "SLOW" (linear: a performance item, not the DoS class);
  * SLOW rows fail the exit code too, unless --slow-ok (CI, on slower shared runners).
+ *
+ * 0.9.57: the growth ratio is computed on OUR CODE's time, not on wall time. Each growth child runs
+ * with --single-threaded-gc (all GC work on the main thread, none hidden in helper threads), every
+ * child records V8's GC pauses (perf_hooks "gc" entries) inside each timed call, our-code time =
+ * wall time minus those pauses, and the ratio that decides FAIL is our-code(full) / our-code(quarter).
+ * The main run (the wall-clock limit) keeps Node's default GC, as production runs it. Why: the
+ * whole-tool rows on 1 MB inputs (two parses + turndown) spent ~60% of their wall time in GC, and
+ * GC cost grows with the live heap, so those LINEAR rows read x8.2-x9.4 on wall time (0.9.57
+ * verify r1 F3). A real quadratic (regex backtracking, an O(n^2) loop or copy) is our own time, so
+ * it still reads ~x16 and still fails (bite proofs in the 0.9.57 report: the 0.9.56 "[ run" rows,
+ * and a scratch build with a quadratic injected into scoreExtraction). The subtraction can only
+ * under-count GC: incremental-marking steps and lazy sweeping run outside the reported pauses and
+ * stay in our-code time. NOTHING ELSE MOVED: the x8 threshold, the two samples, --slow-ok and
+ * KNOWN_OPEN are unchanged, and the wall-clock limits and kill timers still apply to wall time;
+ * every row prints its gc_ms and growth rows print both ratios (our code and wall).
+ *
+ * 0.9.57: every tool call gets a unique URL (BASE/p/<n>), and a tool row whose output says
+ * "source: cache" (markdown) or "source": "cache" (JSON) FAILS. The 0.9.56 tool rows reused one
+ * URL and key, so after the first shape every row timed a session-cache hit (0 ms for 1 MB of "["
+ * while the real code needed > 24 s); the gate must never measure the cache again.
  */
 import { spawn } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { PerformanceObserver } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const MB = 1024 * 1024;
@@ -80,6 +103,8 @@ export const FUNCTIONS = [
   ["html.extractStructuredData", "utils/html.js", "extractStructuredData", (f, s) => f(s)],
   ["html.stripBoilerplate", "utils/html.js", "stripBoilerplate", (f, s) => f(s)],
   ["html.hasSubstantiveContent", "utils/html.js", "hasSubstantiveContent", (f, s) => f(s)],
+  // 0.9.57 (verify r1 F1): the link count in here was a quadratic regex the tool rows hid behind the cache.
+  ["html.scoreExtraction", "utils/html.js", "scoreExtraction", (f, s) => f(s, s, "static", false)],
   ["html.extractTitle", "utils/html.js", "extractTitle", (f, s) => f(s)],
   ["html.extractDescription", "utils/html.js", "extractDescription", (f, s) => f(s)],
   ["html.extractLinks", "utils/html.js", "extractLinks", (f, s) => f(s, BASE)],
@@ -148,6 +173,7 @@ async function child() {
     mod = await import(pathToFileURL(join(root, row[1])).href);
   }
   let call;
+  let isCacheHit = () => false;
   if (row[3]) {
     let fn = mod?.[row[2]];
     call = (s) => row[3](fn, s);
@@ -162,12 +188,21 @@ async function child() {
     const claude = label.includes("claude");
     const policy = claude ? await import(pathToFileURL(join(root, "utils/fetch-policy.js")).href) : null;
     const KEY = "fixture-api-key-0123456789"; // gitleaks:allow — synthetic, never sent anywhere
+    // 0.9.57: a fresh URL per call (warm-up and timed run included), so no call can be served from
+    // the session cache (keyed on url + caller); the stub answers every URL with the same body.
+    let seq = 0;
     call = (s) => {
       body = s;
-      const go = () => mod.dispatch("novada_extract", claude ? { url: BASE, format: "json" } : { url: BASE, render: "static", format: "markdown" }, KEY);
+      const url = `${BASE}p/${++seq}`;
+      const go = () => mod.dispatch("novada_extract", claude ? { url, format: "json" } : { url, render: "static", format: "markdown" }, KEY);
       return claude ? policy.withFetchPolicy(policy.DIRECT_FETCH_POLICY, go) : go();
     };
+    isCacheHit = (out) => typeof out === "string" && (out.includes("source: cache") || out.includes('"source": "cache"'));
   }
+  // 0.9.57: V8's GC pauses as [start, end] (performance.now() time base), subtracted from each timed
+  // call to get our code's own time. The entries arrive on a later event-loop turn (gcSettled).
+  const gcPauses = [];
+  new PerformanceObserver((list) => { for (const e of list.getEntries()) gcPauses.push([e.startTime, e.startTime + e.duration]); }).observe({ entryTypes: ["gc"] });
   process.stdout.write("READY\n");
   for (const shape of args.shapes.split("|")) {
     // Growth runs (--warm): the same shape once at 16 KB first, untimed — lazy module loads and JIT
@@ -176,8 +211,25 @@ async function child() {
     const input = SHAPES[shape](size * MB);
     const t = performance.now();
     let error = null;
-    try { await call(input); } catch (e) { error = `${e?.name ?? "Error"}: ${String(e?.message ?? e).slice(0, 80)}`; }
-    process.stdout.write(`${JSON.stringify({ shape, ms: Math.round(performance.now() - t), error })}\n`);
+    let out;
+    try { out = await call(input); } catch (e) { error = `${e?.name ?? "Error"}: ${String(e?.message ?? e).slice(0, 80)}`; }
+    const end = performance.now();
+    // A tool row that timed a session-cache hit measured nothing: the parent fails it.
+    const cache = isCacheHit(out);
+    out = undefined;
+    await gcSettled(gcPauses);
+    // Only the part of each pause inside [t, end] counts (the warm-up's pauses end before t).
+    const gc_ms = Math.round(gcPauses.reduce((sum, [s, e]) => sum + Math.max(0, Math.min(e, end) - Math.max(s, t)), 0));
+    gcPauses.length = 0;
+    process.stdout.write(`${JSON.stringify({ shape, ms: Math.round(end - t), gc_ms, error, ...(cache ? { cache } : {}) })}\n`);
+  }
+}
+
+/** Wait (after the timed call, outside the measured time) until no more "gc" entries arrive; bounded. */
+async function gcSettled(list) {
+  for (let i = 0, n = -1; i < 20 && n !== list.length; i++) {
+    n = list.length;
+    await new Promise((r) => setTimeout(r, 10));
   }
 }
 
@@ -186,7 +238,9 @@ function runChild(label, size, shapes, killAfterMs = LIMIT_MS_PER_MB * size + KI
   return new Promise((done) => {
     const results = [];
     const remaining = [...shapes];
-    const proc = spawn(process.execPath, ["--max-old-space-size=6144", fileURLToPath(import.meta.url), "--child", "1", "--root", root, "--fn", label, "--size", String(size), "--shapes", remaining.join("|"), ...(warm ? ["--warm", "1"] : [])], { stdio: ["ignore", "pipe", "pipe"] });
+    // 0.9.57: growth children (warm) run with --single-threaded-gc, so every GC pause is on the main
+    // thread and wall - gc = our code; the main run keeps Node's default GC (what production runs).
+    const proc = spawn(process.execPath, ["--max-old-space-size=6144", ...(warm ? ["--single-threaded-gc"] : []), fileURLToPath(import.meta.url), "--child", "1", "--root", root, "--fn", label, "--size", String(size), "--shapes", remaining.join("|"), ...(warm ? ["--warm", "1"] : [])], { stdio: ["ignore", "pipe", "pipe"] });
     let buf = "";
     let timer = null;
     let stderr = "";
@@ -223,14 +277,25 @@ const GROWTH_MIN_MS = Number(args["growth-min-ms"] ?? 250);
 const GROWTH_FULL_KILL_X = 6;
 const WARM_CHARS = 16 * 1024;
 
-/** One growth sample: the shape at size/4, then at size, each in a fresh child warmed on WARM_CHARS. */
+/** Our code's time in one timed call: wall minus the GC pauses inside it (0.9.57). */
+const oursMs = (r) => Math.max(1, r.ms - (r.gc_ms ?? 0));
+const ratio1 = (a, b) => Math.round((a / b) * 10) / 10;
+const xTxt = (x) => (x === null || x === undefined ? "n/a" : `x${x}`);
+const gcTxt = (v) => (v === null || v === undefined ? "" : ` (gc ${v})`);
+
+/**
+ * One growth sample: the shape at size/4, then at size, each in a fresh child warmed on WARM_CHARS.
+ * `ratio` (our code: wall minus GC pauses) decides; `wall_ratio` is printed next to it.
+ */
 async function growthSample(label, size, shape) {
   const limit = LIMIT_MS_PER_MB * size;
   const small = (await runChild(label, size / 4, [shape], limit + KILL_GRACE_MS, true)).results[0];
-  if (!small || small.ms === null) return { ratio: null, small_ms: null, full_ms: null };
-  const full = (await runChild(label, size, [shape], GROWTH_FULL_KILL_X * limit + KILL_GRACE_MS, true)).results[0]?.ms ?? null;
-  if (full === null) return { ratio: null, small_ms: small.ms, full_ms: null };
-  return { ratio: Math.round((full / Math.max(1, small.ms)) * 10) / 10, small_ms: small.ms, full_ms: full };
+  if (!small || small.ms === null) return { ratio: null, wall_ratio: null, small_ms: null, small_gc_ms: null, full_ms: null, full_gc_ms: null };
+  const fullRun = (await runChild(label, size, [shape], GROWTH_FULL_KILL_X * limit + KILL_GRACE_MS, true)).results[0];
+  const cache = small.cache || fullRun?.cache ? { cache: true } : {};
+  const sides = { small_ms: small.ms, small_gc_ms: small.gc_ms ?? null };
+  if (!fullRun || fullRun.ms === null) return { ratio: null, wall_ratio: null, ...sides, full_ms: null, full_gc_ms: null, ...cache };
+  return { ratio: ratio1(oursMs(fullRun), oursMs(small)), wall_ratio: ratio1(fullRun.ms, Math.max(1, small.ms)), ...sides, full_ms: fullRun.ms, full_gc_ms: fullRun.gc_ms ?? null, ...cache };
 }
 
 /**
@@ -244,12 +309,21 @@ async function growth(label, size, shape) {
   if (first.small_ms === null || (first.ratio !== null && first.ratio <= GROWTH_SLOW_MAX)) return first;
   const second = await growthSample(label, size, shape);
   const pick = second.ratio !== null && (first.ratio === null || second.ratio < first.ratio) ? second : first;
-  return { ...pick, samples: [first.ratio, second.ratio] };
+  return { ...pick, samples: [first.ratio, second.ratio], wall_samples: [first.wall_ratio, second.wall_ratio], ...(first.cache || second.cache ? { cache: true } : {}) };
 }
 
 async function parent() {
   const sizes = (args.sizes ?? "1,10").split(",").map(Number);
-  const only = args.only ? new Set(args.only.split(",")) : null;
+  // "|" when present (the tool-row labels contain commas); one exact label as is; else "," (the original separator).
+  const parseOnly = (v) => (v.includes("|") ? v.split("|") : FUNCTIONS.some((r) => r[0] === v) ? [v] : v.split(","));
+  const only = args.only ? new Set(parseOnly(args.only)) : null;
+  const unknown = only ? [...only].filter((l) => !FUNCTIONS.some((r) => r[0] === l)) : [];
+  if (unknown.length > 0) {
+    // A misspelt --only must not select nothing and exit 0.
+    process.stderr.write(`--only: no such row: ${unknown.map((l) => JSON.stringify(l)).join(", ")}\n`);
+    process.exitCode = 2;
+    return;
+  }
   const shapes = args.shapes ? args.shapes.split(",") : Object.keys(SHAPES);
   const skipOpen = Boolean(args["skip-open"]);
   const slowOk = Boolean(args["slow-ok"]);
@@ -271,11 +345,14 @@ async function parent() {
         const measured = !knownOpen && (over || r.ms >= GROWTH_MIN_MS);
         const g = measured ? await growth(label, size, r.shape) : null;
         const linear = g !== null && g.ratio !== null && g.ratio <= GROWTH_SLOW_MAX;
-        const slow = over && measured && linear;
-        const fail = measured && !linear;
-        rows.push({ fn: label, size_mb: size, shape: r.shape, ms: r.ms, limit_ms: limit, error: r.error, fail, open, slow, growth: g });
-        const gTxt = g ? `  [growth: ${g.full_ms ?? `>${GROWTH_FULL_KILL_X * limit}`} ms vs ${g.small_ms ?? `>${limit}`} ms at ${size / 4} MB = ${g.ratio === null ? "n/a" : `x${g.ratio}`}${g.samples ? ` (samples ${g.samples.map((x) => (x === null ? "n/a" : `x${x}`)).join(", ")})` : ""}]` : "";
-        process.stdout.write(`${fail ? "FAIL" : open ? "OPEN" : slow ? "SLOW" : "ok  "} ${label.padEnd(48)} ${String(size).padStart(2)} MB  ${r.shape.padEnd(26)} ${r.ms === null ? "      —" : String(r.ms).padStart(7)} ms${r.error ? `  (${r.error})` : ""}${gTxt}\n`);
+        // 0.9.57: a timed call answered from the session cache measured nothing, so it FAILS.
+        const cache = Boolean(r.cache || g?.cache);
+        const slow = over && measured && linear && !cache;
+        const fail = cache || (measured && !linear);
+        if (cache) r.error = `${r.error ? `${r.error}; ` : ""}output says source: cache (timed the session cache, not the code)`;
+        rows.push({ fn: label, size_mb: size, shape: r.shape, ms: r.ms, gc_ms: r.gc_ms ?? null, limit_ms: limit, error: r.error, fail, open, slow, cache, growth: g });
+        const gTxt = g ? `  [growth: ${g.full_ms ?? `>${GROWTH_FULL_KILL_X * limit}`} ms${gcTxt(g.full_gc_ms)} vs ${g.small_ms ?? `>${limit}`} ms${gcTxt(g.small_gc_ms)} at ${size / 4} MB = our code ${xTxt(g.ratio)} (wall ${xTxt(g.wall_ratio)})${g.samples ? ` (samples ${g.samples.map(xTxt).join(", ")}; wall ${g.wall_samples.map(xTxt).join(", ")})` : ""}]` : "";
+        process.stdout.write(`${fail ? "FAIL" : open ? "OPEN" : slow ? "SLOW" : "ok  "} ${label.padEnd(48)} ${String(size).padStart(2)} MB  ${r.shape.padEnd(26)} ${r.ms === null ? "      —" : String(r.ms).padStart(7)} ms${gcTxt(r.gc_ms)}${r.error ? `  (${r.error})` : ""}${gTxt}\n`);
       }
       todo = remaining;
     }
@@ -290,11 +367,11 @@ async function parent() {
   const opened = rows.filter((r) => r.open);
   const slowed = rows.filter((r) => r.slow);
   const checked = rows.filter((r) => r.growth !== null).length;
-  process.stdout.write(`\nroot ${root}\nrows ${rows.length}, growth-checked (every row >= ${GROWTH_MIN_MS} ms or over the limit): ${checked}; super-linear (> x${GROWTH_SLOW_MAX} per 4x input) or crashed: ${failed.length}; over the limit but linear (SLOW): ${slowed.length}${slowOk ? " (--slow-ok)" : ""}; known-open (third-party tree builders, owner tickets): ${opened.length}${skipOpen ? " (known-open rows skipped)" : ""}\n`);
-  for (const r of failed) process.stdout.write(`  FAIL ${r.fn} | ${r.size_mb} MB | ${r.shape} | ${r.ms ?? "—"} ms${r.error ? ` | ${r.error}` : ""}${r.growth ? ` | growth ${r.growth.ratio === null ? "n/a" : `x${r.growth.ratio}`}` : ""}\n`);
-  for (const r of slowed) process.stdout.write(`  SLOW ${r.fn} | ${r.size_mb} MB | ${r.shape} | ${r.growth.full_ms} ms | x${r.growth.ratio} vs ${r.size_mb / 4} MB (${r.growth.small_ms} ms)\n`);
+  process.stdout.write(`\nroot ${root}\nrows ${rows.length}, growth-checked (every row >= ${GROWTH_MIN_MS} ms or over the limit): ${checked}; super-linear (> x${GROWTH_SLOW_MAX} per 4x input, on our-code time = wall - GC pauses), crashed or timed a cache hit: ${failed.length}; over the limit but linear (SLOW): ${slowed.length}${slowOk ? " (--slow-ok)" : ""}; known-open (third-party tree builders, owner tickets): ${opened.length}${skipOpen ? " (known-open rows skipped)" : ""}\n`);
+  for (const r of failed) process.stdout.write(`  FAIL ${r.fn} | ${r.size_mb} MB | ${r.shape} | ${r.ms ?? "—"} ms${r.error ? ` | ${r.error}` : ""}${r.growth ? ` | growth our code ${xTxt(r.growth.ratio)} (wall ${xTxt(r.growth.wall_ratio)})` : ""}\n`);
+  for (const r of slowed) process.stdout.write(`  SLOW ${r.fn} | ${r.size_mb} MB | ${r.shape} | ${r.growth.full_ms} ms | our code ${xTxt(r.growth.ratio)} (wall ${xTxt(r.growth.wall_ratio)}) vs ${r.size_mb / 4} MB (${r.growth.small_ms} ms)\n`);
   for (const r of opened) process.stdout.write(`  OPEN ${r.fn} | ${r.size_mb} MB | ${r.shape} | ${r.ms ?? "—"} ms${r.error ? ` | ${r.error}` : ""}\n`);
-  if (args.json) writeFileSync(args.json, JSON.stringify({ root, limit_ms_per_mb: LIMIT_MS_PER_MB, skip_open: skipOpen, slow_ok: slowOk, growth_slow_max: GROWTH_SLOW_MAX, growth_min_ms: GROWTH_MIN_MS, growth_full_kill_x: GROWTH_FULL_KILL_X, rows }, null, 2));
+  if (args.json) writeFileSync(args.json, JSON.stringify({ root, limit_ms_per_mb: LIMIT_MS_PER_MB, skip_open: skipOpen, slow_ok: slowOk, growth_slow_max: GROWTH_SLOW_MAX, growth_ratio_basis: "our code: wall ms minus V8 GC pause ms (perf_hooks gc entries; growth children run with --single-threaded-gc)", growth_min_ms: GROWTH_MIN_MS, growth_full_kill_x: GROWTH_FULL_KILL_X, rows }, null, 2));
   process.exitCode = failed.length > 0 || (!slowOk && slowed.length > 0) ? 1 : 0;
 }
 
