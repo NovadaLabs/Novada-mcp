@@ -248,12 +248,13 @@ describe("0957 novada_search on the real 12-14 wrapper fixtures", () => {
 describe("0957 novada_research on the real 12-14 research fixture (023)", () => {
   const ARTICLE = "<html><body><article><p>Python 3.15 is the latest stable release. Its headline features include lazy imports, a frozendict builtin and a faster interpreter, according to the official release notes.</p></article></body></html>";
   const page = (extra: Record<string, unknown> = {}) => ({ data: ARTICLE, status: 200, headers: { "content-type": "text/html" }, config: {} as never, statusText: "OK", ...extra });
-  // Review L1: a redirect_url is always on https://www.google.com, which
-  // novada_extract reads through its RENDER tier (utils/domains.ts
-  // "google.com": render) — not the static leg the upstream google.com.hk host
-  // got before. What render returns when the redirect lands on the article: a
-  // real page (title + full body; the bare ARTICLE above reads as a bot
-  // challenge to render). Mirror: Google's own bot check.
+  // Review L1: a redirect_url is always on https://www.google.com. Lane Y:
+  // lookupDomain gives a Google redirect wrapper no registry hint, so
+  // novada_extract reads it through its normal auto ladder (static race first,
+  // render only after a block-class failure), exactly the route the upstream
+  // google.com.hk host got before L1, not the "google.com": render pin. What a
+  // read returns when the redirect lands on the article: a real page (title +
+  // full body). Mirrors: Google's own bot check, and a blocked read.
   const LANDED_ARTICLE = `<html><head><title>Python 3.15.0 final is here</title></head><body><article>${"<p>Python 3.15 is the latest stable release. Its headline features include lazy imports, a frozendict builtin and a faster interpreter, according to the official release notes.</p>".repeat(12)}</article></body></html>`;
   const landedPage = (extra: Record<string, unknown> = {}) => ({ ...page(extra), data: LANDED_ARTICLE });
   const GOOGLE_BOT_CHECK = "<html><head><title></title></head><body><div>Our systems have detected unusual traffic from your computer network.</div></body></html>";
@@ -327,8 +328,28 @@ describe("0957 novada_research on the real 12-14 research fixture (023)", () => 
     }
   });
 
-  it("mirror — the redirect read gets Google's bot check: still 5 of 5 cited; the 3 stay \"via Google redirect\", snippet only — never dropped, never read as the bot-check page", async () => {
+  it("mirror — the redirect read gets Google's bot check (HTTP 200): still 5 of 5 cited; the 3 stay \"via Google redirect\" — never dropped, never read as the bot-check page", async () => {
     const { inners } = setup("unresolvable", (url) => (looksLikeGoogleWrapper(url) ? { ...page(), data: GOOGLE_BOT_CHECK } : page()));
+    const out = await novadaResearch({ question: QUESTION, depth: "quick" } as never, API_KEY);
+    const table = sourceRows(out);
+    expect(out).toContain("**top_sources**: 5");
+    expect(table).toHaveLength(5);
+    const viaRedirect = table.filter((r) => r.url.startsWith("via Google redirect: "));
+    expect(viaRedirect.map((r) => r.url.slice("via Google redirect: ".length)).sort()).toEqual([...inners].sort());
+    expect(out).not.toContain("unusual traffic");
+    // Not pinned here: the full/snippet split. On the static route a 200 bot-check
+    // page comes back from novada_extract as a content_ok:false page, not a tool
+    // failure, and research counts every non-failure extract as "full content
+    // extracted" (research.ts, outside lane Y; reported). The 0.9.56 hk host took
+    // this same route. The blocked-read mirror below pins the snippet-only split.
+  });
+
+  it("mirror — the redirect read is blocked (429 on every fetch): still 5 of 5 cited; the 3 stay \"via Google redirect\", snippet only; the static race ran before any other tier", async () => {
+    const blocked = () => Object.assign(new Error("Request failed with status code 429"), { isAxiosError: true, response: { status: 429 } });
+    const { inners } = setup("unresolvable", (url) => {
+      if (looksLikeGoogleWrapper(url) || url.includes("web.archive.org")) throw blocked();
+      return page();
+    });
     const out = await novadaResearch({ question: QUESTION, depth: "quick" } as never, API_KEY);
     const table = sourceRows(out);
     expect(out).toContain("**top_sources**: 5");
@@ -336,32 +357,36 @@ describe("0957 novada_research on the real 12-14 research fixture (023)", () => 
     const viaRedirect = table.filter((r) => r.url.startsWith("via Google redirect: "));
     expect(viaRedirect.map((r) => r.url.slice("via Google redirect: ".length)).sort()).toEqual([...inners].sort());
     for (const r of viaRedirect) expect(r.note).toBe("snippet only");
-    expect(out).not.toContain("unusual traffic");
+    // Both static legs (direct + proxy, each a GET here) read every inner redirect:
+    // under the old "google.com": render pin it got a single render-tier GET.
+    const extractFetches = mockedAxios.get.mock.calls
+      .filter((c) => (c[1] as { maxRedirects?: number } | undefined)?.maxRedirects !== 0)
+      .map((c) => String(c[0]));
+    for (const inner of inners) expect(extractFetches.filter((u) => u === inner).length).toBeGreaterThanOrEqual(2);
   });
 
-  it("a redirect read through render discloses no landing: a homepage the transport reports is neither cited nor fetched; the 3 stay \"via Google redirect\"", async () => {
-    // Before review L1 the inner redirect kept its upstream google.com.hk host
-    // and went through extract's static leg, whose wrong_page final_url let
-    // research cite where it landed. On www.google.com extract goes render-
-    // first and render reports no landing, so research's landed-destination
-    // path does not fire here (it is pinned in isolation in
+  it("a redirect read that discloses where it landed (wrong_page final_url) → that destination is cited and read, not the redirect", async () => {
+    // Lane Y: the inner redirect goes through extract's static leg again (as the
+    // upstream google.com.hk host did before review L1), and that leg discloses
+    // the URL it landed on; a homepage landing is a wrong_page failure whose
+    // final_url research cites and reads (rules pinned in isolation in
     // research-redirect-landed-0957.test.ts).
-    const homepageFor = new Map<string, string>();
+    const landedFor = new Map<string, string>();
     const { inners } = setup("unresolvable", (url) => {
       if (looksLikeGoogleWrapper(url)) {
-        if (!homepageFor.has(url)) homepageFor.set(url, `https://landed${homepageFor.size + 1}.example.org/`);
-        return landedPage({ request: { res: { responseUrl: homepageFor.get(url) } } });
+        if (!landedFor.has(url)) landedFor.set(url, `https://landed${landedFor.size + 1}.example.org/`);
+        return landedPage({ request: { res: { responseUrl: landedFor.get(url) } } }); // the redirect landed on a homepage
       }
       return page();
     });
     const out = await novadaResearch({ question: QUESTION, depth: "quick" } as never, API_KEY);
     const table = sourceRows(out);
     expect(table).toHaveLength(5);
-    expect([...homepageFor.keys()].sort()).toEqual([...inners].sort());
-    expect(table.filter((r) => r.url.startsWith("via Google redirect: ")).map((r) => r.url.slice("via Google redirect: ".length)).sort()).toEqual([...inners].sort());
-    expect(out).not.toMatch(/landed\d\.example\.org/);
+    expect([...landedFor.keys()].sort()).toEqual([...inners].sort());
+    expect(table.map((r) => r.url).filter((u) => /^https:\/\/landed\d\.example\.org\/$/.test(u)).sort()).toEqual([...landedFor.values()].sort());
+    expect(out).not.toContain("via Google redirect");
     const fetched = mockedAxios.get.mock.calls.map((c) => String(c[0]));
-    for (const homepage of homepageFor.values()) expect(fetched).not.toContain(homepage);
+    for (const landed of landedFor.values()) expect(fetched).toContain(landed);
   });
 });
 

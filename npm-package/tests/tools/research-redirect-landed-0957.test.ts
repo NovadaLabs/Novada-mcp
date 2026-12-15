@@ -4,14 +4,14 @@
  * novada_extract FAILS with a wrong_page verdict carrying `final_url:`, research
  * cites and reads that destination instead of "via Google redirect: …".
  *
- * novada_extract is mocked at the module boundary on purpose: since review L1
- * every redirect_url is rebuilt on https://www.google.com, and novada_extract
- * routes that host straight to render (utils/domains.ts `"google.com": render`),
- * a tier that never discloses where it landed. So with today's extract routing
- * this path does not fire for Google redirects (they stay cited "via Google
- * redirect"); it is kept — and tested here — for the day extract discloses a
- * landing, and its trust rules are pinned: only a tool FAILURE is read (never
- * page text), and the destination must pass the resolver's own validation.
+ * novada_extract is mocked at the module boundary on purpose, so these trust
+ * rules are pinned independently of extract's routing: only a tool FAILURE is
+ * read (never page text), and the destination must pass the resolver's own
+ * validation. Since review L1 every redirect_url is rebuilt on
+ * https://www.google.com; lane Y gives such a wrapper no registry hint
+ * (utils/domains.ts lookupDomain), so extract reads it on its static leg, which
+ * discloses where it landed, and the path fires end to end (see
+ * google-redirect-consumers-0957.test.ts, research fixture 023).
  */
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import axios from "axios";

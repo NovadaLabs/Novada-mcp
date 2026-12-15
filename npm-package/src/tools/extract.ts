@@ -2524,8 +2524,11 @@ async function extractSingleInner(
   // with the same extractor the formatter uses below.
   const useFullPage = params.clean !== true;
 
-  // Domain registry: skip auto-detection probe for known sites
-  const domainHint = renderMode === "auto" ? lookupDomain(params.url) : null;
+  // Domain registry: skip auto-detection probe for known sites. `registryEntry` is the
+  // registry's answer whatever the caller's render mode (it also gates the route-memory
+  // write below); only "auto" lets it pick the mode.
+  const registryEntry = lookupDomain(params.url);
+  const domainHint = renderMode === "auto" ? registryEntry : null;
   // NOV-330: session routing memory. Only consulted for "auto" when the hand-curated
   // DOMAIN_REGISTRY has no entry (registry is authoritative and always wins). If a prior
   // request this session already found the winning mode for this host, start there and
@@ -3112,7 +3115,12 @@ async function extractSingleInner(
       scrapeHint: host ? getScrapeHint(host) : null,
     });
   };
-  if (gitbookMdContent === null && ladderBlockPage === null) {
+  // 0.9.57 lane Y: a URL the domain registry answers for never writes route memory. Route
+  // memory is keyed by host and read only when the registry has NO answer (routeHint
+  // above), so on a registry host its only reader is a Google redirect wrapper (no hint
+  // since lookupDomain skips them). A pinned www.google.com/search read recording
+  // `google.com -> render` would otherwise start every later wrapper read on render.
+  if (gitbookMdContent === null && ladderBlockPage === null && registryEntry === null) {
     if (batchNoEscalation) escalationOutcome.routeToPin = { url: params.url, mode: usedMode };
     else recordRouteSuccess(params.url, usedMode);
   }
