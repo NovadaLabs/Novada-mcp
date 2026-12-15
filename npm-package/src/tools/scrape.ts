@@ -2496,6 +2496,24 @@ export async function novadaScrape(params: ScrapeEngineParams, apiKey: string): 
     await resolveGoogleLinksInPlace(rawRecords.slice(0, effectiveLimit), { deadlineMs: gotoResolveDeadline });
   rawRecords = gotoResolvedRecords;
 
+  // 0.9.57 (12-14 Q NEW-2): the novada_search G3 rule for Google SERP rows — a
+  // result row (it has a title) that carries a link/url field with no usable
+  // value is kept and FLAGGED (url_unavailable + url_unavailable_reason
+  // "no_link", the search.ts names), never shown with a bare `"link": ""`.
+  // Google only (the named tool); records with no link field at all (AI Mode
+  // answers, place details) and title-less stubs are left to the emptiness
+  // gates below untouched.
+  let noLinkRecords = 0;
+  if (platform === "google.com") {
+    const usable = (v: unknown): boolean => typeof v === "string" && v.length > 0;
+    rawRecords = rawRecords.map((r) => {
+      if (!("link" in r) && !("url" in r)) return r;
+      if (usable(r.link) || usable(r.url) || r.url_unavailable === true || !usable(r.title)) return r;
+      noLinkRecords++;
+      return { ...r, url_unavailable: true, url_unavailable_reason: "no_link" };
+    });
+  }
+
   const records = rawRecords.slice(0, effectiveLimit).map(r => flattenRecord(r)) as Record<string, unknown>[];
 
   // Identity oracle (TOW2-305): never surface a DIFFERENT YouTube video than requested as
@@ -2589,9 +2607,15 @@ export async function novadaScrape(params: ScrapeEngineParams, apiKey: string): 
   // search-goto-links-2026-11-04: threaded into every populated-record format
   // branch alongside localeDefaultHint — never rendered unless at least one
   // result was actually dropped for an unresolvable Google redirect link.
-  const gotoUnresolvedHint = unresolvedGotoLinks > 0
-    ? `- ${unresolvedGotoLinks} result(s) kept without a link: their Google redirect link could not be resolved to a real URL (title/snippet still included).`
-    : null;
+  // 0.9.57: the no-link rows flagged above get their own line in the same slot.
+  const gotoUnresolvedHint = [
+    unresolvedGotoLinks > 0
+      ? `- ${unresolvedGotoLinks} result(s) kept without a link: their Google redirect link could not be resolved to a real URL (title/snippet still included).`
+      : null,
+    noLinkRecords > 0
+      ? `- ${noLinkRecords} result(s) have no link: upstream returned none for them (url_unavailable_reason: no_link; title/snippet still included).`
+      : null,
+  ].filter((line): line is string => line !== null).join("\n") || null;
 
   let output: string;
   switch (format) {
