@@ -52,7 +52,8 @@ const WRAPPER_IN_TEXT = /https?:\/\/(?:www\.)?google\.(?:com|[a-z]{2}|(?:com|co)
 function innerOf(hkLink: string): string {
   const inner = new URL(hkLink).searchParams.get("q");
   if (!inner) throw new Error("fixture row is not the hkredirect shape");
-  return new URL(inner).href;
+  const p = new URL(inner); // review L1: rebuilt on https://www.google.com
+  return `https://www.google.com${p.pathname}${p.search}`;
 }
 const withoutRedirectUrlValues = (text: string) => text.replace(/"redirect_url":\s*"[^"]*"/g, "");
 const REDIRECT_HINT_1 = "- 1 result(s) without url have redirect_url: a Google redirect that reaches the page when followed (e.g. novada_extract redirect_url); it is not the destination address.";

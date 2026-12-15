@@ -9,11 +9,13 @@
  * there; the same redirect followed through novada_extract reaches the page.
  *
  * Shape under test (followableGoogleRedirect): for an absolute wrapper the
- * INNERMOST one (hkredirect → the nested google.<cc>/url?esrc=s&…&url=CAES…,
- * not the outer interstitial); for a relative /url? or /goto? link the
- * resolver's own request on https://www.google.com; nothing for a wrapper
- * without a token, one naming an invalid plain-text destination, or nesting
- * beyond the bound. Mirror: a resolved row never carries redirect_url.
+ * INNERMOST one (hkredirect → the nested /url?esrc=s&…&url=CAES…, not the
+ * outer interstitial), its path + query rebuilt on https://www.google.com
+ * (review L1: never the upstream host, userinfo or port); for a relative
+ * /url? or /goto? link the resolver's own request on that origin; nothing for
+ * a wrapper without a token, one naming an invalid plain-text destination, or
+ * nesting beyond the bound. Mirror: a resolved row never carries redirect_url.
+ * Review M1: q= is read as a destination only when there is no url param.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import axios from "axios";
@@ -57,12 +59,17 @@ const rows = (name: string): FixtureRow[] => structuredClone(fixture.samples[nam
 
 const TOKEN = "CAESmwEBxCJF1-1oBoRWp4PXRm_zppict2tzgeWT7FRTjvow5SQ40E5Doa0W6xzJRXRyKmTvN5mHLf2X8teQ";
 
-/** The inner wrapper an hkredirect link nests in its q= — computed here,
- *  independently of the production code. */
+/** A wrapper rebuilt on the resolver's hardcoded origin (review L1): only its
+ *  path and query survive — computed here, independently of the production code. */
+function canon(u: string): string {
+  const p = new URL(u);
+  return `https://www.google.com${p.pathname}${p.search}`;
+}
+/** The inner wrapper an hkredirect link nests in its q=, in canonical form. */
 function innerOf(hkLink: string): string {
   const inner = new URL(hkLink).searchParams.get("q");
   if (!inner) throw new Error("not the hkredirect shape");
-  return new URL(inner).href;
+  return canon(inner);
 }
 
 /** Google's own endpoints answer with no destination (production on EC2). */
@@ -94,6 +101,7 @@ describe("0957 follow-up: followableGoogleRedirect", () => {
   it.each(rows("q088").map((r) => [r.link] as [string]))("hkredirect %# → the INNER /url?esrc=s…&url=CAES… wrapper, not the outer interstitial", (link) => {
     const got = followable(link);
     expect(got).toBe(innerOf(link));
+    expect(String(got).startsWith("https://www.google.com/url?")).toBe(true); // review L1: never the upstream host
     expect(got).not.toContain("pref=hkredirect");
     expect(new URL(got as string).searchParams.get("url")).toMatch(/^CAES/);
   });
@@ -103,8 +111,8 @@ describe("0957 follow-up: followableGoogleRedirect", () => {
     expect(followable(inner)).toBe(inner);
   });
 
-  it.each(CLASS_CASES)("class: %s → itself", (u) => {
-    expect(followable(u)).toBe(new URL(u).href);
+  it.each(CLASS_CASES)("class: %s → its path + query on https://www.google.com", (u) => {
+    expect(followable(u)).toBe(canon(u));
   });
 
   it.each([
@@ -121,7 +129,8 @@ describe("0957 follow-up: followableGoogleRedirect", () => {
   };
   it.each([
     ["a wrapper with no token and no destination", "https://www.google.de/url?sa=t&source=web"],
-    ["a wrapper naming a loopback destination in plain text", `https://www.google.com/url?q=${encodeURIComponent("http://127.0.0.1/admin")}&url=${TOKEN}`],
+    ["a wrapper naming a loopback destination in plain text", `https://www.google.com/url?q=${encodeURIComponent("http://127.0.0.1/admin")}`],
+    ["a wrapper naming a loopback destination in a plain url=", `https://www.google.com/url?url=${encodeURIComponent("http://127.0.0.1/admin")}&q=x`],
     ["a wrapper naming the metadata address in plain text", `https://www.google.co.uk/url?q=${encodeURIComponent("http://169.254.169.254/latest/meta-data/")}`],
     ["a javascript: q= and no token", "https://www.google.com/url?q=javascript:alert(1)"],
     ["nesting beyond the bound", nest("https://example.org/deep", 5)],
@@ -141,13 +150,13 @@ describe("0957 follow-up: followableGoogleRedirect", () => {
 // ─── resolveGoogleLinksInPlace: redirect_url on the flagged row only ───────
 
 describe("0957 follow-up: unresolved rows carry redirect_url, resolved rows never do", () => {
-  it.each(CLASS_CASES)("Google unreachable: %s → url \"\" + url_unavailable + redirect_url = the wrapper", async (u) => {
+  it.each(CLASS_CASES)("Google unreachable: %s → url \"\" + url_unavailable + redirect_url = the wrapper on https://www.google.com", async (u) => {
     mockGoogleUnresolvable();
     const { kept } = await resolveGoogleLinksInPlace([{ title: "t", link: u }]);
     const rec = kept[0] as Record<string, unknown>;
     expect(rec.link).toBe("");
     expect(rec.url_unavailable).toBe(true);
-    expect(rec.redirect_url).toBe(new URL(u).href);
+    expect(rec.redirect_url).toBe(canon(u));
   });
 
   it("mirror — Google resolvable: every class case gets its destination and NO redirect_url", async () => {
@@ -214,7 +223,7 @@ describe("0957 follow-up: unresolved rows carry redirect_url, resolved rows neve
     const [a, b] = kept as Array<Record<string, unknown>>;
     expect(a.url_unavailable).toBe(true);
     expect("redirect_url" in a).toBe(false);
-    expect(b.redirect_url).toBe(`https://www.google.de/url?url=${TOKEN}`);
+    expect(b.redirect_url).toBe(`https://www.google.com/url?url=${TOKEN}`);
   });
 
   it("a direct row with a wrapper in an upstream redirect_url field: that wrapper is still removed (not a flagged row)", async () => {
@@ -225,5 +234,119 @@ describe("0957 follow-up: unresolved rows carry redirect_url, resolved rows neve
     expect(rec.link).toBe("https://example.org/a");
     expect("redirect_url" in rec).toBe(false);
     expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+});
+
+// ─── independent review (2026-12-15): M1 and L1 ────────────────────────────
+
+const M1_TOKEN = "CAEScAHEIkXXcrT_F8BVxLnRyZtclx1r6o7RkV1B";
+// The real nested shape (fixture 0957) with Google's search-query slot q= filled.
+const M1 = `https://www.google.com.hk/url?esrc=s&q=https://docs.python.org/3/&rct=j&sa=U&uoh=3&url=${M1_TOKEN}`;
+const M1_CANONICAL = `https://www.google.com/url?esrc=s&q=https://docs.python.org/3/&rct=j&sa=U&uoh=3&url=${M1_TOKEN}`;
+const hkOuter = (inner: string) =>
+  `https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=${encodeURIComponent(inner)}&ust=1797256219976333&usg=AOvVaw0`;
+const M1_FORMS: Array<[string, string]> = [["bare", M1], ["wrapped in hkredirect", hkOuter(M1)]];
+
+describe("0957 review M1: q= names the destination only when the wrapper has no url param", () => {
+  it.each(M1_FORMS)("(a) %s token form with q=<a URL>, Google unreachable → NOT resolved via query_param; flagged with redirect_url", async (_label, link) => {
+    mockGoogleUnresolvable();
+    const { kept, stats } = await resolveGoogleLinksInPlace([{ title: "t", link }]);
+    const rec = kept[0] as Record<string, unknown>;
+    expect(stats.resolvedViaQueryParam).toBe(0);
+    expect(stats.unresolved).toBe(1);
+    expect(rec.link).toBe("");
+    expect(rec.url_unavailable).toBe(true);
+    expect(rec.redirect_url).toBe(M1_CANONICAL);
+  });
+
+  it.each(M1_FORMS)("(a) %s token form, Google resolvable → the token decides (/goto), not the q= text", async (_label, link) => {
+    mockGoogleGotoResolves();
+    const { kept, stats } = await resolveGoogleLinksInPlace([{ title: "t", link }]);
+    expect(stats.resolvedViaQueryParam).toBe(0);
+    expect(stats.resolvedViaGoto).toBe(1);
+    expect(kept[0].link).toBe(`https://dest.example.org/${M1_TOKEN}`);
+  });
+
+  it("(a) as a secondary link (sitelinks) → removed, never replaced by the q= text", async () => {
+    mockGoogleUnresolvable();
+    const { kept } = await resolveGoogleLinksInPlace([
+      { title: "t", link: "https://example.org/direct", sitelinks: [{ title: "s", link: M1 }] } as Record<string, unknown>,
+    ]);
+    expect((kept[0] as Record<string, unknown>).sitelinks).toEqual([{ title: "s" }]);
+    expect(JSON.stringify(kept)).not.toContain("docs.python.org");
+  });
+
+  it("(b) hkredirect outer (no url=) still unwraps: a nested classic /url?q=<dest> resolves via query_param, zero Google calls", async () => {
+    mockGoogleUnresolvable();
+    const { kept, stats } = await resolveGoogleLinksInPlace([
+      { title: "t", link: hkOuter("https://www.google.com.hk/url?q=https://example.org/hk-page&sa=U&ved=2ahUK") },
+    ]);
+    expect(stats.resolvedViaQueryParam).toBe(1);
+    expect(kept[0].link).toBe("https://example.org/hk-page");
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
+  it("(b) hkredirect outer (no url=) of the token form still reaches the token path", async () => {
+    mockGoogleGotoResolves();
+    const inner = `https://www.google.com.hk/url?esrc=s&q=&rct=j&sa=U&uoh=3&url=${TOKEN}`;
+    const { kept, stats } = await resolveGoogleLinksInPlace([{ title: "t", link: hkOuter(inner) }]);
+    expect(stats.resolvedViaGoto).toBe(1);
+    expect(kept[0].link).toBe(`https://dest.example.org/${TOKEN}`);
+  });
+
+  it("(c) classic /url?q=<dest> (no url=) still resolves via query_param, zero Google calls", async () => {
+    mockGoogleUnresolvable();
+    const { kept, stats } = await resolveGoogleLinksInPlace([{ title: "t", link: "https://www.google.de/url?q=https://example.org/de&sa=U&ved=2ahUK" }]);
+    expect(stats.resolvedViaQueryParam).toBe(1);
+    expect(kept[0].link).toBe("https://example.org/de");
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
+  it("error path: url= present but EMPTY → q= is not read either; nothing to follow → flagged, no redirect_url", async () => {
+    mockGoogleUnresolvable();
+    const link = "https://www.google.com/url?url=&q=https://example.org/x";
+    const { kept, stats } = await resolveGoogleLinksInPlace([{ title: "t", link }]);
+    const rec = kept[0] as Record<string, unknown>;
+    expect(stats.resolvedViaQueryParam).toBe(0);
+    expect(stats.unresolved).toBe(1);
+    expect(rec.link).toBe("");
+    expect(rec.url_unavailable).toBe(true);
+    expect("redirect_url" in rec).toBe(false);
+    expect(followable(link)).toBeNull();
+  });
+});
+
+describe("0957 review L1: redirect_url is rebuilt on https://www.google.com — the upstream host is never echoed", () => {
+  const L1_INPUTS: Array<[string, string]> = [
+    ["userinfo", `https://evil.example@www.google.com.hk/url?url=${M1_TOKEN}`],
+    ["port", `https://www.google.com:8443/url?url=${M1_TOKEN}`],
+    ["any 2-letter label", `https://google.co.xx/url?url=${M1_TOKEN}`],
+  ];
+  const CANONICAL = `https://www.google.com/url?url=${M1_TOKEN}`;
+
+  it.each(L1_INPUTS)("%s → followable is exactly https://www.google.com/url?url=<token>", (_label, raw) => {
+    const got = followable(raw) as string;
+    expect(got).toBe(CANONICAL);
+    const u = new URL(got);
+    expect([u.username, u.password, u.port, u.host]).toEqual(["", "", "", "www.google.com"]);
+  });
+
+  it.each(L1_INPUTS)("%s → the flagged row's redirect_url is the canonical form; every request goes to https://www.google.com/", async (_label, raw) => {
+    mockGoogleUnresolvable(); // throws on any other host
+    const { kept } = await resolveGoogleLinksInPlace([{ title: "t", link: raw }]);
+    expect((kept[0] as Record<string, unknown>).redirect_url).toBe(CANONICAL);
+    for (const c of mockedAxios.get.mock.calls) expect(String(c[0]).startsWith("https://www.google.com/")).toBe(true);
+  });
+
+  it("the canonical form is a fixed point (research's identity check and the second-pass keep rely on it)", () => {
+    for (const [, raw] of L1_INPUTS) {
+      const c = followable(raw);
+      expect(followable(c)).toBe(c);
+    }
+    for (const r of rows("q088")) {
+      const c = innerOf(r.link);
+      expect(followable(c)).toBe(c);
+      expect(followable(new URL(r.link).searchParams.get("q"))).toBe(c); // the raw hk inner → the same canonical form
+    }
   });
 });

@@ -190,15 +190,20 @@ export function isGoogleRedirectWrapperUrl(raw: unknown): boolean {
   }
 }
 
-/** The next hop a Google wrapper names in PLAIN TEXT: its `url=` or `q=`
- *  query value when that (decoded) value is itself an absolute http(s) URL.
- *  null for an opaque token (`url=CAES…`, resolved over the network as
- *  before) or no destination at all. */
+/** The next hop a Google wrapper names in PLAIN TEXT: its `url=` value, or
+ *  — only when the wrapper has NO `url` param at all — its `q=` value, when
+ *  that (decoded) value is itself an absolute http(s) URL. null for an
+ *  opaque token (`url=CAES…`, resolved over the network as before) or no
+ *  destination at all.
+ *
+ *  0.9.57 review M1: in the token form (`/url?esrc=s&q=…&url=CAES…`) `q=` is
+ *  Google's search-query slot, not the destination; reading it there turned
+ *  a user query like `q=https://docs.python.org/3/` into a "resolved"
+ *  destination. A present-but-empty `url=` still counts as present. */
 function plainNextHop(u: URL): string | null {
-  for (const key of ["url", "q"]) {
-    const v = u.searchParams.get(key);
-    if (v && v.length <= MAX_WRAPPER_LENGTH && /^https?:\/\//i.test(v)) return v;
-  }
+  const url = u.searchParams.get("url");
+  const v = url !== null ? url : u.searchParams.get("q");
+  if (v && v.length <= MAX_WRAPPER_LENGTH && /^https?:\/\//i.test(v)) return v;
   return null;
 }
 
@@ -336,15 +341,19 @@ const GOOGLE_ORIGIN = "https://www.google.com";
  * followed through novada_extract's own egress, reaches the page (0.9.56 Q 094
  * did, via render). Without it the row is honest but useless.
  *
- * Shape: for an absolute wrapper, the INNERMOST wrapper `peelGoogleRedirect`
- * reaches — for the hkredirect form the nested
- * `google.<cc>/url?esrc=s&…&url=CAES…` (live 2026-12-15: a 302 to the page on
- * www.google.com and www.google.com.hk), not the outer interstitial; for a
- * relative `/url?…` or `/goto?url=…`, the request the resolver itself makes,
- * on its own hardcoded origin. Only a wrapper that carries an opaque `url=`
- * token qualifies: one that names its next hop in plain text (a destination
- * that failed validation, or nesting beyond the bound) or carries nothing to
- * follow returns null.
+ * Shape: for an absolute wrapper, the path and query of the INNERMOST wrapper
+ * `peelGoogleRedirect` reaches — for the hkredirect form the nested
+ * `/url?esrc=s&…&url=CAES…`, not the outer interstitial — rebuilt on the
+ * resolver's own hardcoded origin (live 2026-12-15: that nested form 302s to
+ * the page on www.google.com too); for a relative `/url?…` or `/goto?url=…`,
+ * the request the resolver itself makes, on that same origin. The upstream
+ * host is never echoed (0.9.57 review L1): the host class only VOUCHES that
+ * the link is a Google wrapper — its userinfo, port and the host itself
+ * (any `google.<2-letter label>` passes the class rule) are upstream data, and
+ * a host read from upstream data is never fetched. Only a wrapper that
+ * carries an opaque `url=` token qualifies: one that names its next hop in
+ * plain text (a destination that failed validation, or nesting beyond the
+ * bound) or carries nothing to follow returns null.
  */
 export function followableGoogleRedirect(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_WRAPPER_LENGTH) return null;
@@ -362,8 +371,9 @@ export function followableGoogleRedirect(raw: unknown): string | null {
   } catch {
     return null;
   }
-  if (plainNextHop(parsed) !== null || extractGoogleRedirectToken(parsed.href) === null) return null;
-  return parsed.href;
+  if (plainNextHop(parsed) !== null) return null;
+  const canonical = `${GOOGLE_ORIGIN}${parsed.pathname}${parsed.search}`;
+  return extractGoogleRedirectToken(canonical) === null ? null : canonical;
 }
 
 /**
