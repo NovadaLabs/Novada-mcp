@@ -1,15 +1,16 @@
-/**
- * Session-scoped in-process cache for extract results.
- * Prevents duplicate API calls when agents hit the same URL multiple times
- * within a research loop. Discards on process restart — correct scope for agents.
- *
- * TTL: 5 minutes. Key: url::renderMode::format[::fields:f1,f2].
- * Format is included in the key so extract(url, format="html") and
- * extract(url, format="markdown") are cached separately — different params, different results.
- * Fields are included so extract(url) and extract(url, fields=["price"]) are also separate.
- */
-export declare function getCached(url: string, renderMode: string, format: string, fields?: string[]): string | null;
-export declare function setCached(url: string, renderMode: string, format: string, result: string, fields?: string[]): void;
+/** Everything that identifies one cacheable extract result. */
+export interface CacheKeyInput {
+    url: string;
+    renderMode: string;
+    format: string;
+    fields?: string[];
+    /** Every other result-shaping input. undefined/null values are omitted, so an absent option and an unset one key the same. */
+    options?: Readonly<Record<string, unknown>>;
+    /** Caller-identity material (API key, scoped credentials). Hashed into the key; never stored raw. */
+    caller?: ReadonlyArray<string | null | undefined>;
+}
+export declare function getCached(k: CacheKeyInput): string | null;
+export declare function setCached(k: CacheKeyInput, result: string): void;
 /**
  * Clear the entire session cache. Primarily for tests: vitest runs many cases
  * in one process, and a success cached under url+mode+format would short-circuit
@@ -17,4 +18,6 @@ export declare function setCached(url: string, renderMode: string, format: strin
  * Call in a beforeEach so each test starts from a cold cache.
  */
 export declare function clearCache(): void;
+/** Test seam (0.9.57): the stored keys, to prove no raw caller secret is ever part of one. */
+export declare function __cacheKeysForTest(): string[];
 //# sourceMappingURL=session-cache.d.ts.map

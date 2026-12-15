@@ -5,6 +5,7 @@ import { submitSearchScrapeTask, resolveSearchResults, boundQuery } from "./sear
 import { makeNovadaError, NovadaError, NovadaErrorCode, redactSecrets, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
 import { raceEngineFallbacks } from "../_core/search-fallback.js";
 import { wrapUntrusted, unwrapUntrusted } from "../utils/untrusted.js";
+import { followableGoogleRedirect, validateDestination } from "../utils/google_redirect.js";
 // C1: distinguish a REAL account-level entitlement failure (Scraper API not
 // activated / bad key / quota) from a transient blip (timeout, 5xx, DNS). Only
 // the former justifies the permanent "not activated" verdict; everything else
@@ -493,6 +494,26 @@ function buildComparisonTopicResidual(topic, comparands, droppedPronouns = []) {
     });
     return content.slice(0, 6).join(" ");
 }
+/** Citation of a source read through its Google redirect. Never a link target. */
+const VIA_GOOGLE_REDIRECT = "via Google redirect: ";
+/** How a source is cited: its verified url, else explicitly via its Google redirect. */
+function citeOf(s) {
+    return s.url || (s.redirect_url ? `${VIA_GOOGLE_REDIRECT}${s.redirect_url}` : "");
+}
+/** The page a FAILED novada_extract says its fetch landed on: the
+ *  `final_url:` line extract writes when a fetch was redirected away from the
+ *  requested URL (status:wrong_page — e.g. a Google redirect whose
+ *  destination is a homepage). Read only from a tool failure (extract's own
+ *  text, no page content) and validated like any resolved destination
+ *  (absolute http(s), SSRF-safe, not a Google host); null otherwise. A
+ *  successful extract does not disclose where it landed, so such a source
+ *  stays cited via its redirect. */
+function landedDestination(extractOutput) {
+    if (!isToolFailure(extractOutput))
+        return null;
+    const m = /^final_url: (\S+)\s*$/m.exec(extractOutput.slice(0, 4096));
+    return m ? validateDestination(m[1]) : null;
+}
 /** Check whether a comparand appears in any of the collected sources */
 function comparandHasHits(comparand, sources) {
     const lower = comparand.toLowerCase();
@@ -581,16 +602,23 @@ export async function novadaResearch(params, apiKey, onProgress) {
             // normalizeUrl — that one is also crawl/map/site_copy's traversal key
             // and must stay conservative (see utils/url.ts).
             const normalized = normalizeUrlForResultDedup(rawUrl);
-            if (normalized && !uniqueSources.has(normalized)) {
+            // 0.9.57 follow-up: a url-less Google result with a followable
+            // redirect_url stays a source — read through that redirect below.
+            const redirectUrl = rawUrl === "" && typeof r.redirect_url === "string" && followableGoogleRedirect(r.redirect_url) === r.redirect_url
+                ? r.redirect_url
+                : undefined;
+            const key = normalized || (redirectUrl ? `google-redirect:${redirectUrl}` : "");
+            if (key && !uniqueSources.has(key)) {
                 const rawSnippet = r.description || r.snippet || "";
                 const cleanSnippet = rawSnippet
                     .replace(/\.{3}\s*Read\s+more\s*$/i, "...")
                     .replace(/\s+Read\s+more\s*$/i, "")
                     .trim();
-                uniqueSources.set(normalized, {
+                uniqueSources.set(key, {
                     title: r.title || "Untitled",
                     url: rawUrl,
                     snippet: cleanSnippet,
+                    ...(redirectUrl ? { redirect_url: redirectUrl } : {}),
                 });
             }
         }
@@ -607,10 +635,23 @@ export async function novadaResearch(params, apiKey, onProgress) {
     const extractedContents = [];
     // Track sources where extraction failed — we still use their snippets
     const extractFailedSources = [];
+    // 0.9.57 follow-up: the citation each top source's extraction ended with.
+    const citeOfTop = new Map();
     if (topSources.length > 0) {
         const extractResults = await Promise.allSettled(topSources.map(async (source) => {
+            // 0.9.57 follow-up: a source without a url is read THROUGH its Google
+            // redirect and cited as such — unless the fetch discloses the page it
+            // landed on, which is then cited and read directly.
+            let cite = citeOf(source);
             try {
-                const rawContent = await novadaExtract({ url: source.url, format: "markdown", query: params.question, render: "auto" }, apiKey);
+                let rawContent = await novadaExtract({ url: source.url || source.redirect_url || "", format: "markdown", query: params.question, render: "auto" }, apiKey);
+                if (!source.url) {
+                    const landed = landedDestination(rawContent);
+                    if (landed !== null) {
+                        cite = landed;
+                        rawContent = await novadaExtract({ url: landed, format: "markdown", query: params.question, render: "auto" }, apiKey);
+                    }
+                }
                 // Round 6 (review HIGH, class fix): novadaExtract is called in-process here —
                 // this consumer is OUTSIDE the one transport choke point (applyHonestFailureFlag
                 // in index.ts/mcp.ts), so it must detect failure via isToolFailure() itself,
@@ -621,7 +662,7 @@ export async function novadaResearch(params, apiKey, onProgress) {
                 // as source material instead of being skipped (round-3f-gap.test.ts's mock of
                 // the bare unmarked string stayed green for a world that no longer exists).
                 if (isToolFailure(rawContent)) {
-                    return { ok: false, title: source.title, url: source.url, snippet: source.snippet };
+                    return { ok: false, title: source.title, url: cite, snippet: source.snippet };
                 }
                 const content = stripToolFailureMark(rawContent);
                 // Strip all extract-output metadata — only keep the page body content.
@@ -655,10 +696,10 @@ export async function novadaResearch(params, apiKey, onProgress) {
                 // response — research.ts's own wrap (below, around e.extract) is that
                 // one mark; this call keeps the intermediate NLP pipeline unwrapped.
                 const unwrappedContent = unwrapUntrusted(cleanContent);
-                return { ok: true, title: source.title, url: source.url, content: unwrappedContent };
+                return { ok: true, title: source.title, url: cite, content: unwrappedContent };
             }
             catch {
-                return { ok: false, title: source.title, url: source.url, snippet: source.snippet };
+                return { ok: false, title: source.title, url: cite, snippet: source.snippet };
             }
         }));
         for (const result of extractResults) {
@@ -679,7 +720,15 @@ export async function novadaResearch(params, apiKey, onProgress) {
                 }
             }
         }
+        topSources.forEach((s, i) => {
+            const settled = extractResults[i];
+            if (settled.status === "fulfilled" && settled.value)
+                citeOfTop.set(s, settled.value.url);
+        });
     }
+    // 0.9.57 follow-up: every later mention of a source uses the citation its
+    // extraction used (a landed destination, or "via Google redirect: …").
+    const citedSources = sources.map((s) => ({ ...s, url: citeOfTop.get(s) ?? citeOf(s) }));
     // NOV-319 phase 3/4: top sources extracted.
     await reportProgress(onProgress, {
         progress: 3,
@@ -746,10 +795,10 @@ export async function novadaResearch(params, apiKey, onProgress) {
     });
     // Assemble grounded, cited SOURCE MATERIAL (one relevant extract per top source).
     // No synthesis is claimed — the consuming agent composes the answer from this.
-    const { extracts, quality: materialQuality } = assembleSourceMaterial(topic, extractedContents, extractFailedSources, sources);
+    const { extracts, quality: materialQuality } = assembleSourceMaterial(topic, extractedContents, extractFailedSources, citedSources);
     // Build Key Findings bullets from sources with snippets
-    const findingBullets = sources.length > 0
-        ? sources.map(s => `- **${s.title}** (${s.url})${s.snippet ? ` — ${s.snippet}` : ""}`)
+    const findingBullets = citedSources.length > 0
+        ? citedSources.map(s => `- **${s.title}** (${s.url})${s.snippet ? ` — ${s.snippet}` : ""}`)
         : [`- No structured findings extracted.`];
     // Build Sources table — include both extracted and snippet-only sources
     const sourceRows = [];
@@ -764,13 +813,16 @@ export async function novadaResearch(params, apiKey, onProgress) {
     // the original complaint). Only on genuine insufficiency do we suggest recovery.
     const agentHints = [];
     if (materialQuality === "insufficient") {
-        agentHints.push(`- Material is thin — if the above is not enough, \`novada_extract\` these URLs directly: ${sources.slice(0, 3).map(s => s.url).join(", ") || "none available"}.`);
+        agentHints.push(`- Material is thin — if the above is not enough, \`novada_extract\` these URLs directly: ${citedSources.slice(0, 3).map(s => (s.url.startsWith(VIA_GOOGLE_REDIRECT) && s.redirect_url ? `${s.redirect_url} (Google redirect)` : s.url)).join(", ") || "none available"}.`);
     }
     else {
         agentHints.push(`- Compose the user's answer directly from the cited source material above; cite claims with the [n] markers. No further calls are needed.`);
         if (materialQuality === "snippets") {
             agentHints.push(`- Material is snippet-level (full-page extraction was thin/blocked) — good for a summary; use depth='comprehensive' or a narrower \`focus\` if you need deeper detail.`);
         }
+    }
+    if (citedSources.some((s) => s.url.startsWith(VIA_GOOGLE_REDIRECT))) {
+        agentHints.push(`- Sources cited "${VIA_GOOGLE_REDIRECT}…" were read through a Google redirect that reaches the page when followed; that link is not the page's address.`);
     }
     agentHints.push(`- For narrower research: add \`focus\` param to guide sub-query generation.`);
     if (!isComprehensive) {
@@ -783,7 +835,7 @@ export async function novadaResearch(params, apiKey, onProgress) {
     if (detectDomain(topic) === "comparison") {
         const comparands = extractComparands(topic);
         for (const comparand of comparands) {
-            if (!comparandHasHits(comparand, sources)) {
+            if (!comparandHasHits(comparand, citedSources)) {
                 agentHints.push(`- Warning: no results found for comparand "${comparand}" — coverage may be one-sided. Try searching for "${comparand}" directly.`);
             }
         }
@@ -1192,7 +1244,9 @@ function formatResearchOutput(args) {
             // Escape pipe chars in label/note to avoid breaking table
             const safeLabel = row.label.replace(/\|/g, "\\|");
             const safeNote = row.note.replace(/\|/g, "\\|");
-            sourceTableLines.push(`| ${i + 1} | [${safeLabel}](${row.url}) | ${row.url} | ${safeNote} |`);
+            // 0.9.57 follow-up: a source read through a Google redirect is never a link target.
+            const titleCell = row.url.startsWith(VIA_GOOGLE_REDIRECT) ? safeLabel : `[${safeLabel}](${row.url})`;
+            sourceTableLines.push(`| ${i + 1} | ${titleCell} | ${row.url} | ${safeNote} |`);
         }
     }
     else {

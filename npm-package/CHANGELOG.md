@@ -8,6 +8,21 @@ All notable changes are recorded here in reverse chronological order.
 
 ---
 
+## [0.9.57] — 2026-12-15
+
+Google redirect links from country domains are no longer returned as real URLs, pages with an empty table convert again, and block pages and archive copies are no longer reported as good content.
+
+### Fixed
+- **`novada_search`, `novada_research`, `novada_ai_monitor` and `novada_scrape_google`: Google redirect links from every Google country domain are recognised.** Links such as `https://www.google.com.hk/url?…` were only recognised on `google.com`, so a result could carry a Google redirect as its URL. Redirects on `google.<cc>`, `google.com.<cc>` and `google.co.<cc>` (with or without `www.`) on `/url` and `/goto` are now resolved to the destination or flagged `url_unavailable`. An unresolved result keeps `url` empty and carries `redirect_url`, a `https://www.google.com/url?…` link that can be passed to `novada_extract`; reading it starts with a plain fetch and moves to the render tier only if that is blocked, as for any other page. `novada_research` reads such sources through the redirect and cites them as "via Google redirect". A `q=` parameter is read as the destination only when the link has no `url=` parameter. `novada_scrape_google` (`web_search`) flags results with an empty or redirect link instead of returning them as they came.
+- **Pages with an empty `<table>` no longer fail to convert.** A table without cells (for example the empty product-details table on some Amazon product pages) made HTML-to-markdown conversion throw, so the whole page failed in `novada_extract`, `novada_crawl` and the hosted `/claude/mcp` reader. Empty tables are now skipped and the rest of the page converts as before.
+- **`novada_extract` no longer stalls on pages with many unmatched `[`.** Scoring the extracted text counted markdown links with a pattern whose time grew with the square of the input, so about 64 KB of `[` kept the server busy for about 15 s. Links are now counted in linear time with the same result (compared with the old pattern on every short bracket string and on generated inputs, zero differences).
+- **Block pages and archive copies are no longer reported as good content.** A Cloudflare "you have been blocked" page could come back as `content_ok:true` with the block page as content, from any fetch tier. Such pages now fail with `content_ok:false | blocked:true` and `status:blocked` on every tier (static, render, browser), in every format and in batch. A copy served from the Wayback Machine is still returned, but as `status:archive_copy` with its capture date and archive URL, and not as `content_ok:true`.
+
+### Changed
+- **`novada_extract` cache:** only good live results are cached. The cache key covers every input and the caller's credentials (kept only as a hash), so different callers never share an entry. A cache hit says `source: cache` in JSON as well as in markdown.
+
+---
+
 ## [0.9.56] — 2026-12-13
 
 A separate four-tool reader endpoint at `mcp.novada.com/claude/mcp`, and several text-processing steps that slowed down sharply on unusual markup now run in linear time.

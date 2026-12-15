@@ -90,6 +90,14 @@ export declare function detectBotChallenge(html: string): boolean;
  * plain reader can require these AND a challenge signal; detectBotChallenge sums the same points.
  */
 export declare function structuralChallengeSignals(html: string): number;
+export interface BlockPageMatch {
+    /** The vendor that served the block page (an AntiBotProvider name, e.g. "cloudflare"). */
+    vendor: string;
+    /** Which discriminator decided. */
+    matchedBy: "title" | "layout" | "short_page";
+}
+/** The block-page row this HTML matches (see BLOCK_PAGE_SIGNATURES), or null. */
+export declare function detectBlockPage(html: string): BlockPageMatch | null;
 /** = text.replace(/<open[\s\S]*?<\/close>/gi, ""): every opener to the first closer after it, removed. */
 declare function removeBlocks(text: string, open: RegExp, close: RegExp): string;
 /** = text.replace(/<[^>]+>/g, " "): "<", at least one non-">" char, then the first ">". */
