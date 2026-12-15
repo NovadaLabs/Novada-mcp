@@ -611,6 +611,39 @@ export function hasSubstantiveContent(cleanedMarkdown: string): boolean {
 }
 
 /**
+ * Number of `[text](url)` links in markdown: exactly
+ * `(markdown.match(/\[[^\]]+\]\([^)]+\)/g) ?? []).length`, in linear time.
+ * That regex restarts at every "[" and rescans to the next "]" (or to the end), so a run of "["
+ * with no "]", or of "[a](" with no ")", costs O(n^2): 64 KB of "[" blocked the event loop for
+ * ~15 s (0.9.57 verify F1). The match is unique: `[^\]]+` cannot cross a "]", so only the FIRST
+ * "]" after a "[" can close it, and only the first ")" after its "(". Each indexOf below covers a
+ * range that no later search revisits, so the scan is O(n).
+ */
+function countMarkdownLinks(markdown: string): number {
+  let count = 0;
+  let open = markdown.indexOf("[");
+  while (open !== -1) {
+    const close = markdown.indexOf("]", open + 1);
+    if (close === -1) break; // no "]" after this "[", so none after any later "[" either
+    if (close >= open + 2 && markdown[close + 1] === "(") {
+      const end = markdown.indexOf(")", close + 2);
+      if (end === -1) break; // no ")" left, so no later "[" can complete a link
+      if (end >= close + 3) {
+        count++;
+        open = markdown.indexOf("[", end + 1);
+        continue;
+      }
+    }
+    // Every "[" between open and close sees the same first "]" (and the same "(" and ")"), so it fails the same way.
+    open = markdown.indexOf("[", close + 1);
+  }
+  return count;
+}
+
+/** Test seam (0.9.57): the linear link counter, for the differential test against the old regex. */
+export const __linearScans = { countMarkdownLinks };
+
+/**
  * Score the quality of an extraction result.
  *
  * NOV-565: splits the historical single `score` into two orthogonal signals so
@@ -670,9 +703,8 @@ export function scoreExtraction(
     signals.push("content_lines:+5");
   }
 
-  // Link density: count [text](url) patterns in markdown
-  const linkMatches = cleaned.match(/\[[^\]]+\]\([^)]+\)/g);
-  const linkCount = linkMatches ? linkMatches.length : 0;
+  // Link density: count [text](url) patterns in markdown (linear scan, see countMarkdownLinks)
+  const linkCount = countMarkdownLinks(cleaned);
   // Rough word count for density: split on whitespace
   const wordCount = countWords(cleaned);
   if (wordCount > 0) {
