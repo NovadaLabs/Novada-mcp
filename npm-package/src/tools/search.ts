@@ -1115,6 +1115,13 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
   const allUrlsUnavailable = reranked.length > 0 && reranked.every(
     (r) => (r as FlaggedSearchResult).url_unavailable === true
   );
+  // 0.9.57 follow-up: rows kept url_unavailable whose Google redirect can
+  // still be followed carry it in redirect_url — say what it is, once.
+  const redirectRows = reranked.filter(
+    (r) => (r as FlaggedSearchResult).url_unavailable === true && typeof r.redirect_url === "string" && r.redirect_url !== "",
+  ).length;
+  const redirectUrlHint = "Results without url have redirect_url: a Google redirect that reaches the page when followed " +
+    "(e.g. novada_extract redirect_url); it is not the destination address.";
   // G3 round 2: word the warning by REASON — a row upstream sent with no link
   // is not a Google redirect failure — and only suggest engines not already
   // tried (same rule as the empty branch's engine hint).
@@ -1273,6 +1280,18 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
       return acc + (rExt.extract_error !== undefined && rExt.extracted_content === undefined ? 1 : 0);
     }, 0);
 
+    // 0.9.57 (12-14 C N13): never point the agent at results[0].url when that
+    // url is null (url_unavailable) — name the first result that has one, or
+    // say that none has. Unchanged text when results[0] is usable.
+    const firstUsable = reranked.findIndex((r) => Boolean(r.url || r.link));
+    const firstRedirect = reranked.findIndex((r) => typeof r.redirect_url === "string" && r.redirect_url !== "");
+    const extractStep = firstUsable >= 0
+      ? `Call novada_extract with results[${firstUsable}].url to read the full page.`
+      : firstRedirect >= 0
+        ? `No result has a usable url (every result is url_unavailable) — call novada_extract with results[${firstRedirect}].redirect_url to reach the page through its Google redirect, or retry the search.`
+        : `No result has a usable url (every result is url_unavailable) — retry the search before calling novada_extract.`;
+    const redirectNote = redirectRows > 0 ? ` ${redirectUrlHint}` : "";
+
     const jsonResult: Record<string, unknown> = {
       // F6b: status is "partial" when any enrichment extraction failed via sentinel
       status: enrichFailedCount > 0 ? "partial" : "ok",
@@ -1302,6 +1321,8 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
           result.url_unavailable = true;
           // G3: only the no-link case carries a reason; absent = Google redirect unresolved.
           if ((r as FlaggedSearchResult).url_unavailable_reason) result.url_unavailable_reason = (r as FlaggedSearchResult).url_unavailable_reason;
+          // 0.9.57 follow-up: the followable Google redirect, in its own field.
+          if (typeof r.redirect_url === "string" && r.redirect_url !== "") result.redirect_url = r.redirect_url;
         }
         if (r.published || r.date) result.published = r.published || r.date;
         // F15: include within_time_range annotation when present
@@ -1320,8 +1341,8 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
       // On the hosted endpoint feedbackToolAvailable=false so the agent is never
       // told to call a tool that is not in the hosted 15-tool whitelist.
       agent_instruction: (options?.feedbackToolAvailable ?? true)
-        ? `Search complete. search_id: ${searchId} — pass to novada_search_feedback to record quality. Call novada_extract with results[0].url to read the full page. Call novada_research for deeper multi-source investigation.`
-        : `Search complete. Call novada_extract with results[0].url to read the full page. Call novada_research for deeper multi-source investigation.`,
+        ? `Search complete. search_id: ${searchId} — pass to novada_search_feedback to record quality. ${extractStep} Call novada_research for deeper multi-source investigation.${redirectNote}`
+        : `Search complete. ${extractStep} Call novada_research for deeper multi-source investigation.${redirectNote}`,
     };
     // F6b: surface the count of enrichment failures when non-zero
     if (enrichFailedCount > 0) {
@@ -1450,6 +1471,10 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
       lines.push((r as FlaggedSearchResult).url_unavailable_reason === "no_link"
         ? `url: unavailable (upstream returned no link for this result)`
         : `url: unavailable (Google's redirect link could not be resolved)`);
+      // 0.9.57 follow-up: labelled as a redirect, never as the url.
+      if (typeof r.redirect_url === "string" && r.redirect_url !== "") {
+        lines.push(`redirect_url: ${r.redirect_url} (Google redirect — reaches the page when followed, e.g. novada_extract; not the destination address)`);
+      }
     }
     if (r.published || r.date) lines.push(`published: ${r.published || r.date}`);
     // G-2: "No description" is OUR fallback (no fetched text exists) — leave it
@@ -1487,6 +1512,7 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
   lines.push(`top_urls:\n${topUrls}`);
   lines.push(`- Reranked by relevance + bounded authority signal (*.gov, *.edu, arxiv.org, reuters.com …). Override: source_type or exclude_social=true.`);
   lines.push(`- Read a result in full: novada_extract with its url`);
+  if (redirectRows > 0) lines.push(`- ${redirectUrlHint}`);
   lines.push(`- Deeper multi-source research: novada_research`);
   lines.push(`agent_instruction: Search complete. Call novada_extract with any url above to read the full page. Call novada_research for deeper multi-source investigation.`);
 

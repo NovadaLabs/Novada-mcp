@@ -91,9 +91,12 @@ describe("novada_scrape_google — Google goto-link resolution (generic scrape e
     );
 
     // The hint text itself legitimately mentions the "/goto?url=..." pattern by
-    // name for human readability — assert the actual unresolved TOKEN is gone,
-    // not the generic phrase.
-    expect(result).not.toContain("SCRTOKBAD");
+    // name for human readability — assert where the actual unresolved TOKEN is.
+    // 0.9.57 follow-up (2026-12-15): the unresolved row carries its followable
+    // Google redirect in redirect_url (absolute, labelled) — nowhere else.
+    expect(result.split("SCRTOKBAD").length - 1).toBe(1);
+    expect(result).toContain("https://www.google.com/goto?url=SCRTOKBAD");
+    expect(result).toContain("1 result(s) without url have redirect_url");
     expect(result).toContain("https://scrape-good.example.com/");
     expect(result).toContain("Unresolvable"); // retained: title still visible
     expect(result).toContain("1 result(s) kept without a link");

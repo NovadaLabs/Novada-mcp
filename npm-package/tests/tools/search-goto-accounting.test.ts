@@ -87,7 +87,10 @@ describe("G3 RED — every upstream row accounted for (088/089 shape)", () => {
     expect(headerNum(h, "goto_links_unresolved") ?? 0).toBe(shownUnavailable);
     expect(shownUnavailable).toBeLessThanOrEqual(returned);
     expect(md.match(/^## \d+\. /gm)?.length).toBe(returned);
-    expect(md).not.toContain("/goto?url=");
+    // 0.9.57 follow-up (2026-12-15): the unresolved row carries its followable
+    // Google redirect in redirect_url (absolute, labelled) — nowhere else.
+    expect(md.split("\n").filter((l) => l.startsWith("redirect_url: https://www.google.com/goto?url=")).length).toBe(shownUnavailable);
+    expect(md.replace(/^redirect_url: .*$/gm, "")).not.toContain("/goto?url=");
   });
 
   it("088: same accounting in json (upstream_rows, dropped, goto_links_unresolved ⊆ results)", async () => {

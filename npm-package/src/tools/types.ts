@@ -401,6 +401,11 @@ export interface NovadaSearchResult {
    *  google_redirect.ts's /url replay — resolveGoogleLinksInPlace removes it
    *  before results reach any renderer. */
   redirect_link?: string;
+  /** 0.9.57: only on a row flagged url_unavailable whose Google redirect could
+   *  not be resolved — the Google redirect that reaches the page when
+   *  followed (google_redirect.ts followableGoogleRedirect). Never the
+   *  destination address; `url` stays empty. */
+  redirect_url?: string;
 }
 
 export interface NovadaApiResponse {
