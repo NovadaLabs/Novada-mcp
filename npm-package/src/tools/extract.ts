@@ -1,4 +1,5 @@
 import * as cheerio from "cheerio";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { CheerioAPI } from "cheerio";
 import { fetchWithRetry, fetchViaProxy, fetchWithRender, extractMainContent, extractFullPageContent, extractTitleFrom, extractDescriptionFrom, extractLinksFrom, detectJsHeavyContent, detectBotChallenge, identifyAntiBot, fetchViaBrowser, isBrowserConfigured, extractStructuredDataFrom, scoreExtraction, qualityLabel, lookupDomain, extractFields, isPdfResponse, extractPdf, USER_AGENT, detectKuferAvailability, truncatePreservingTable, stripBoilerplate } from "../utils/index.js";
 import type { FieldResult } from "../utils/index.js";
@@ -18,6 +19,34 @@ import { isBrowserTransportAvailable, getBrowserUnavailableError } from "../util
 import { wrapUntrusted } from "../utils/untrusted.js";
 
 export { detectJsHeavyContent } from "../utils/index.js";
+
+// ─── 0.9.58 (F2): content_ok for in-process callers ─────────────────────────────
+// novada_research calls novadaExtract in-process and gets markdown back. content_ok is
+// computed once in extractSingleInner (the `const contentOk` below) and otherwise only
+// printed as header text, which a consumer must never parse (same rule as isToolFailure:
+// a structured signal, not the heading). This hands the VALUE to the caller instead, through
+// a per-call async context: no change to novadaExtract's signature, output or calls.
+const contentOkSlot = new AsyncLocalStorage<{ contentOk: boolean | null }>();
+
+/**
+ * Runs `run` (one in-process single-URL novadaExtract call) and returns its value together
+ * with extract's own content_ok verdict for that call. `contentOk` is null when the call gave
+ * no verdict: a failure, or a raw text/markdown/JSON passthrough, which computes none. Each
+ * call has its own slot, so concurrent calls never see each other's verdict.
+ */
+export async function withContentOk<T>(run: () => Promise<T>): Promise<{ value: T; contentOk: boolean | null }> {
+  const slot: { contentOk: boolean | null } = { contentOk: null };
+  const value = await contentOkSlot.run(slot, run);
+  return { value, contentOk: slot.contentOk };
+}
+
+/** Records extract's content_ok verdict for the enclosing withContentOk() call; a no-op
+ *  outside one. Called where extract decides content_ok; exported so a test double that
+ *  stands in for novadaExtract can give its verdict the same way. */
+export function recordContentOk(contentOk: boolean): void {
+  const slot = contentOkSlot.getStore();
+  if (slot) slot.contentOk = contentOk;
+}
 
 /**
  * Default character ceiling applied to extracted content when the caller does not
@@ -2437,6 +2466,8 @@ async function extractSingleInner(
   const cacheHit = cached !== null ? relabelCacheHit(cached, cacheFormat) : null;
   if (cacheHit !== null) {
     // source: cache in markdown AND JSON, so agents know it's from cache (fetched_at stays original)
+    // 0.9.58 (F2): only a content_ok:true live result is ever stored (storeInCache), so a hit is ok.
+    recordContentOk(true);
     return cacheHit;
   }
 
@@ -3603,6 +3634,7 @@ async function extractSingleInner(
   // keeps its content (labelled, with its capture date) but is never content_ok:true, and no
   // rescue above or below may flip that (this is the only assignment). A block page is never ok.
   const contentOk = contentPresentDisplay && fetchSucceeded && mainContent.length > 0 && !waybackFallback && blockPage === null;
+  recordContentOk(contentOk); // 0.9.58 (F2): the value itself, for withContentOk callers (research)
 
   // B2 round 4: the redirect-away case is handled earlier (immediate return at the
   // static leg's own fetch) and never reaches here. Only the boilerplate/CDN-stub

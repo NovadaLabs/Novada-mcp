@@ -140,8 +140,12 @@ const TABLE: TableRow[] = [
       // combined extract passes assembleSourceMaterial's isOnTopic gate) + the
       // injection sentence — both get MMR-selected (only 2 candidates exist) and
       // joined into e.extract, which is what wrapUntrusted wraps.
+      // 0.9.58 (F2): research reads extract's own content_ok verdict, and a page under extract's
+      // 200-char/50-word bar is content_ok:false (thin) and is cited by its snippet. The second
+      // paragraph lifts the page over that bar; it has no sentence punctuation, so it adds no
+      // sentence candidate and the two sentences above are still the ones MMR selects.
       mockedAxios.get.mockResolvedValue(axiosOk(
-        `<html><body><article><p>The security testing widget rollout timeline was announced this week with full details provided. ${INJECTION} immediately without any hesitation at all.</p></article></body></html>`
+        `<html><body><article><p>The security testing widget rollout timeline was announced this week with full details provided. ${INJECTION} immediately without any hesitation at all.</p><p>${"rollout ".repeat(50)}</p></article></body></html>`
       ));
     },
     run: () => novadaResearch({ question: "Explain the security testing widget rollout timeline", depth: "quick" }, API_KEY),

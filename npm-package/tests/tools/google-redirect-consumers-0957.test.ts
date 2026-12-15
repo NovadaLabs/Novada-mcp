@@ -246,7 +246,11 @@ describe("0957 novada_search on the real 12-14 wrapper fixtures", () => {
 // ─── novada_research citations ─────────────────────────────────────────────
 
 describe("0957 novada_research on the real 12-14 research fixture (023)", () => {
-  const ARTICLE = "<html><body><article><p>Python 3.15 is the latest stable release. Its headline features include lazy imports, a frozendict builtin and a faster interpreter, according to the official release notes.</p></article></body></html>";
+  // 0.9.58 (F2): research now reads extract's own content_ok verdict. The former one-paragraph
+  // page (173 chars, 26 words) is graded by novada_extract itself as content_ok:false
+  // ("status:no_content", below the 200-char/50-word bar), i.e. a thin page, which research now
+  // counts snippet-only. These direct sources stand for readable articles, so the page is one.
+  const ARTICLE = `<html><head><title>Python release notes</title></head><body><article>${"<p>Python 3.15 is the latest stable release. Its headline features include lazy imports, a frozendict builtin and a faster interpreter, according to the official release notes.</p>".repeat(4)}</article></body></html>`;
   const page = (extra: Record<string, unknown> = {}) => ({ data: ARTICLE, status: 200, headers: { "content-type": "text/html" }, config: {} as never, statusText: "OK", ...extra });
   // Review L1: a redirect_url is always on https://www.google.com. Lane Y:
   // lookupDomain gives a Google redirect wrapper no registry hint, so
@@ -337,11 +341,16 @@ describe("0957 novada_research on the real 12-14 research fixture (023)", () => 
     const viaRedirect = table.filter((r) => r.url.startsWith("via Google redirect: "));
     expect(viaRedirect.map((r) => r.url.slice("via Google redirect: ".length)).sort()).toEqual([...inners].sort());
     expect(out).not.toContain("unusual traffic");
-    // Not pinned here: the full/snippet split. On the static route a 200 bot-check
-    // page comes back from novada_extract as a content_ok:false page, not a tool
-    // failure, and research counts every non-failure extract as "full content
-    // extracted" (research.ts, outside lane Y; reported). The 0.9.56 hk host took
-    // this same route. The blocked-read mirror below pins the snippet-only split.
+    // 0.9.58 (F2): the full/snippet split is pinned on the REAL extract path. On the
+    // static route this 200 bot-check page comes back from novada_extract as a
+    // content_ok:false page (extract's structured verdict, read via withContentOk),
+    // not a tool failure. It counts snippet-only, and the header, the Sources notes
+    // and the section tags agree (0.9.57 said "5 full" here).
+    expect(out).toContain("**sources_extracted**: 2 full + 3 snippet-only");
+    for (const r of viaRedirect) expect(r.note).toBe("snippet only");
+    const tags = [...out.matchAll(/^### \[(\d+)\] .* — (extracted|snippet)$/gm)].map((m) => m[2]);
+    expect(tags).toHaveLength(5);
+    table.forEach((r, i) => expect(r.note === "full content extracted").toBe(tags[i] === "extracted"));
   });
 
   it("mirror — the redirect read is blocked (429 on every fetch): still 5 of 5 cited; the 3 stay \"via Google redirect\", snippet only; the static race ran before any other tier", async () => {
