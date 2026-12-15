@@ -3,19 +3,42 @@
  * Prevents duplicate API calls when agents hit the same URL multiple times
  * within a research loop. Discards on process restart — correct scope for agents.
  *
- * TTL: 5 minutes. Key: url::renderMode::format[::fields:f1,f2].
+ * TTL: 5 minutes. Key: url::renderMode::format[::fields:f1,f2][::opts:…][::caller:<hash>].
  * Format is included in the key so extract(url, format="html") and
  * extract(url, format="markdown") are cached separately — different params, different results.
  * Fields are included so extract(url) and extract(url, fields=["price"]) are also separate.
+ *
+ * 0.9.57 (P1-C, 2026-12-14 test program, summary-factcheck finding 2): the key used to stop at
+ * url + mode + format + fields, so on the multi-tenant hosted server one caller's result (a
+ * Cloudflare block page fetched on wallet A) was re-served to every other caller for 5 minutes.
+ * Two more parts now:
+ *  - `options`: every other input that shapes the result (country, max_chars, clean, wait_*, …) —
+ *    the caller passes them all; each distinct value set gets its own entry.
+ *  - `caller`: caller-identity material (API key, request-scoped credentials). It is hashed
+ *    (SHA-256, first 16 hex chars) into the key and never stored raw.
+ * What is worth storing (only content_ok:true live results) is the caller's decision — see
+ * tools/extract.ts.
  */
+import { createHash } from "node:crypto";
 const TTL_MS = 5 * 60 * 1000;
 const cache = new Map();
-function cacheKey(url, renderMode, format, fields) {
-    const base = `${url}::${renderMode}::${format}`;
-    return fields?.length ? `${base}::fields:${[...fields].sort().join(",")}` : base;
+function cacheKey(k) {
+    const base = `${k.url}::${k.renderMode}::${k.format}`;
+    const fields = k.fields?.length ? `::fields:${[...k.fields].sort().join(",")}` : "";
+    const opts = k.options
+        ? Object.keys(k.options)
+            .filter((name) => k.options[name] !== undefined && k.options[name] !== null)
+            .sort()
+            .map((name) => `${name}=${JSON.stringify(k.options[name])}`)
+            .join("&")
+        : "";
+    const caller = k.caller
+        ? createHash("sha256").update(JSON.stringify(k.caller.map((v) => v ?? null))).digest("hex").slice(0, 16)
+        : "";
+    return `${base}${fields}${opts ? `::opts:${opts}` : ""}${caller ? `::caller:${caller}` : ""}`;
 }
-export function getCached(url, renderMode, format, fields) {
-    const key = cacheKey(url, renderMode, format, fields);
+export function getCached(k) {
+    const key = cacheKey(k);
     const entry = cache.get(key);
     if (!entry)
         return null;
@@ -25,15 +48,15 @@ export function getCached(url, renderMode, format, fields) {
     }
     return entry.result;
 }
-export function setCached(url, renderMode, format, result, fields) {
-    const key = cacheKey(url, renderMode, format, fields);
+export function setCached(k, result) {
+    const key = cacheKey(k);
     cache.set(key, { result, ts: Date.now() });
     // Lazy eviction: prune expired entries when cache grows beyond 100
     if (cache.size > 100) {
         const now = Date.now();
-        for (const [k, v] of cache) {
+        for (const [key, v] of cache) {
             if (now - v.ts > TTL_MS)
-                cache.delete(k);
+                cache.delete(key);
         }
     }
 }
@@ -45,5 +68,9 @@ export function setCached(url, renderMode, format, result, fields) {
  */
 export function clearCache() {
     cache.clear();
+}
+/** Test seam (0.9.57): the stored keys, to prove no raw caller secret is ever part of one. */
+export function __cacheKeysForTest() {
+    return [...cache.keys()];
 }
 //# sourceMappingURL=session-cache.js.map

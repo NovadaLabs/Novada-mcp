@@ -747,21 +747,13 @@ export function detectDefinitiveBotChallenge(html) {
     if (hasDataDomeChallengeStructure) {
         return true;
     }
-    // Cloudflare hard-block pages (error 1009 "you have been blocked" / banned IP).
-    // These are not JS challenge pages but ARE bot-detection blocks — they must NOT
-    // be returned as successful content.
-    // Detection: "sorry, you have been blocked" co-present with CF error layout markers.
-    // The CF error footer / error-details IDs are specific to CF error/block pages.
-    // A 5xx error page (522, 524) won't contain "sorry, you have been blocked" so
-    // this does NOT trigger on pure network error pages.
-    const hasCfBlockLayout = lower.includes("cf-error-footer") ||
-        (lower.includes("cf-error-details") && lower.includes("cf-wrapper"));
-    if (lower.includes("sorry, you have been blocked") && hasCfBlockLayout) {
-        return true;
-    }
-    // Also catch Cloudflare "Attention Required" hard-block pages regardless of the
-    // exact blocked-message variant — the CF error layout is the key structural signal.
-    if (lower.includes("attention required") && hasCfBlockLayout) {
+    // Hard-block pages (Cloudflare's "Attention Required! | Cloudflare" / "Sorry, you have been
+    // blocked" page). These are not JS challenge pages but ARE bot-detection blocks — they must NOT
+    // be returned as successful content. (Cloudflare's 1009/1020 "Access denied" pages are a
+    // different template and are not in the table yet.) Decided by the ONE block-page table (BLOCK_PAGE_SIGNATURES below):
+    // the pre-0.9.57 rule (block phrase + CF error-layout markers) is its `layout` discriminator;
+    // 0.9.57 added the `title` and `short_page` discriminators.
+    if (detectBlockPage(html)) {
         return true;
     }
     // --- Heuristic signals (need 2+ to trigger) ---
@@ -814,6 +806,54 @@ export function structuralChallengeSignals(html) {
     if (divCount < 3 && pCount === 0)
         signals++;
     return signals;
+}
+/** Same bound as structuralChallengeSignals' "short body" point: visible text under 1500 chars. */
+const BLOCK_PAGE_MAX_TEXT_CHARS = 1500;
+const BLOCK_PAGE_SIGNATURES = [
+    {
+        vendor: "cloudflare",
+        titles: ["attention required! | cloudflare"],
+        phrases: ["sorry, you have been blocked", "attention required"],
+        layoutMarkers: (html) => /cf-error-footer/i.test(html) ||
+            (/cf-error-details/i.test(html) && /cf-wrapper/i.test(html)),
+        // The footer line "Cloudflare Ray ID: 8f1c2d3e4a5b6c7d" — the ID itself, not the words.
+        corroborators: [/cloudflare ray id:?\s*[0-9a-f]{16}\b/],
+    },
+];
+/** Per row, one case-insensitive literal alternation of its phrases: the prefilter that lets a page
+ *  with no block phrase (nearly every page) exit without a lower-cased copy or a visible-text scan. */
+const BLOCK_PAGE_PHRASE_RES = BLOCK_PAGE_SIGNATURES.map((row) => new RegExp(row.phrases.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "i"));
+/** The page's visible text: scripts and styles dropped, tags to spaces, whitespace collapsed (linear scans). */
+function visibleBodyText(html) {
+    return tagsToSpace(removeBlocks(removeBlocks(html, SCRIPT_OPEN, SCRIPT_CLOSE), STYLE_OPEN, STYLE_CLOSE))
+        .replace(/\s+/g, " ")
+        .trim();
+}
+/** The block-page row this HTML matches (see BLOCK_PAGE_SIGNATURES), or null. */
+export function detectBlockPage(html) {
+    if (!html)
+        return null;
+    const title = (firstTitleText(html) ?? "").replace(/&amp;/gi, "&").replace(/\s+/g, " ").trim().toLowerCase();
+    let visible = null;
+    for (let i = 0; i < BLOCK_PAGE_SIGNATURES.length; i++) {
+        const row = BLOCK_PAGE_SIGNATURES[i];
+        if (title && row.titles.includes(title))
+            return { vendor: row.vendor, matchedBy: "title" };
+        if (!BLOCK_PAGE_PHRASE_RES[i].test(html))
+            continue;
+        // Only reached when a block phrase is somewhere in the raw HTML — the visible-text scan is linear.
+        visible ??= visibleBodyText(html).toLowerCase();
+        // Both remaining discriminators need a SHORT page (see BLOCK_PAGE_SIGNATURES).
+        if (visible.length >= BLOCK_PAGE_MAX_TEXT_CHARS)
+            continue;
+        const text = visible;
+        if (row.layoutMarkers(html))
+            return { vendor: row.vendor, matchedBy: "layout" };
+        if (row.phrases.some((phrase) => text.includes(phrase)) && row.corroborators.some((re) => re.test(text))) {
+            return { vendor: row.vendor, matchedBy: "short_page" };
+        }
+    }
+    return null;
 }
 // ─── Round 8 (DoS class): linear scans for the opener→closer regexes ─────────────────────────
 // /<script[\s\S]*?<\/script>/gi, /<style[\s\S]*?<\/style>/gi, /<[^>]+>/g, /<div[\s\S]*?>/gi and
@@ -918,6 +958,12 @@ export function identifyAntiBot(html) {
     // Cloudflare — most common, check first
     if (lower.includes("cf_chl_") || lower.includes("cf-browser-verification") || lower.includes("__cf_chl_opt") || lower.includes("__cf_bm")) {
         return "cloudflare";
+    }
+    // 0.9.57: a hard-block page carries none of the challenge tokens above — the block-page table
+    // names its vendor (Cloudflare's "Sorry, you have been blocked" page used to label as null here).
+    const blockPage = detectBlockPage(html);
+    if (blockPage) {
+        return blockPage.vendor;
     }
     // DataDome (datadome cookie/script is unambiguous; dd.js is too short — require path context)
     if (lower.includes("datadome")) {

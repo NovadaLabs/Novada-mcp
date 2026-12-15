@@ -7,6 +7,10 @@ import { saveOutput } from "../utils/output.js";
 import type { ExtractParams } from "./types.js";
 import { makeNovadaError, NovadaErrorCode, redactSecrets, summarizeAggregateError, isBlockClassFetchFailure, toolFailure, isToolFailure, stripToolFailureMark, getToolFailureReason } from "../_core/errors.js";
 import { getCached, setCached } from "../_core/session-cache.js";
+import type { CacheKeyInput } from "../_core/session-cache.js";
+import { detectBlockPage } from "../utils/http.js";
+import type { BlockPageMatch } from "../utils/http.js";
+import { getEffectiveApiKey, getWebUnblockerKey, getBrowserWs, getProxyCredentials } from "../utils/credentials.js";
 import { getRouteHint, recordRouteSuccess } from "../_core/route-memory.js";
 import { TIMEOUTS } from "../config.js";
 import { CATALOG_BY_DOMAIN } from "../data/scraper_catalog.js";
@@ -480,11 +484,17 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
             if (isToolFailure(content)) {
               const message = stripToolFailureMark(content);
               // Structured reason tag (never the message text) identifies a ceiling abort.
+              const reason = getToolFailureReason(content);
+              // 0.9.57 (P1-C): a "blocked" entry (buildBlockPageFailure — our own text, none of the
+              // page) carries its agent_instruction; lift it to the entry's header line so the
+              // 500-char snippet cannot cut it, and add no contradicting generic suggested_fix.
               const instruction = skip
                 ? skipInstruction(skip)
-                : getToolFailureReason(content) === "ceiling_timeout"
+                : reason === "ceiling_timeout"
                   ? buildCeilingInstruction(url, noEscalationBatch)
-                  : null;
+                  : reason === "blocked"
+                    ? (/^agent_instruction: (.+)$/m.exec(message)?.[1] ?? null)
+                    : null;
               return { i, url, content: batchErrorContent(url, message, message, instruction !== null), ok: false, skip, instruction };
             }
             // Fix 3 (round 2): route memory is pinned HERE, once every skip check in
@@ -777,10 +787,153 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
   }
 }
 
+// ─── 0.9.57 (P1-C, 2026-12-14 test program): block pages, archive copies, session cache ─────
+
+/**
+ * The session-cache key for one extract call. Decision: KEY IN every input that can change the
+ * result (no bypass), so two calls share an entry only when they would fetch the same thing:
+ *  - caller identity: the apiKey argument plus the request-scoped credentials the fetch tiers
+ *    actually use (hosted/SDK withCredentials: API key, Web Unblocker key, browser WS, proxy
+ *    user@endpoint — env fallbacks on stdio). session-cache hashes them; nothing is stored raw.
+ *    On hosted this keeps one wallet's result (the 12-14 Cloudflare block page) from being served
+ *    to another.
+ *  - every other extract parameter (country, max_chars, clean, wait_for, wait_ms, query, project
+ *    — and any parameter added later): taken as "all params except the ones already in the key",
+ *    so a new parameter is keyed by default instead of being silently shared. The extract schema
+ *    has no headers / cookies / session-id inputs; one added later is keyed by the same rule.
+ * Computed once per call, before any rewrite of params, and used for both the read and the write.
+ */
+function extractCacheKey(
+  params: ExtractParams & { url: string },
+  renderMode: string,
+  format: string,
+  apiKey: string | undefined
+): CacheKeyInput {
+  // The destructured names are the parts keyed explicitly (or, for `urls`, the batch list that
+  // never shapes a single URL's result); `options` is everything else.
+  const { url, urls: _urls, render: _render, format: _format, fields, ...options } = params;
+  const proxy = getProxyCredentials();
+  return {
+    url,
+    renderMode,
+    format,
+    fields,
+    options,
+    caller: [apiKey, getEffectiveApiKey(), getWebUnblockerKey(), getBrowserWs(), proxy ? `${proxy.user}@${proxy.endpoint}` : undefined],
+  };
+}
+
+/**
+ * A cache hit says so in BOTH formats (the JSON `source` used to stay "live" — only the markdown
+ * string was rewritten); fetched_at keeps the original fetch time. null = unreadable entry, which
+ * the caller treats as a miss.
+ */
+function relabelCacheHit(cached: string, format: string): string | null {
+  if (format === "json") {
+    try {
+      const parsed = JSON.parse(cached) as Record<string, unknown>;
+      parsed.source = "cache";
+      return JSON.stringify(parsed, null, 2);
+    } catch {
+      return null;
+    }
+  }
+  return cached.replace(/^(mode: [^|\n]+ \| )source: live( \|)/m, "$1source: cache$2");
+}
+
+/**
+ * An honest failure for a hard-block page (utils/http.ts BLOCK_PAGE_SIGNATURES), whichever tier
+ * served it. None of the block page is returned (it is not page content), and the vendor reported
+ * is the one OBSERVED on the page — never a DOMAIN_REGISTRY prior (g2.com's "kasada" was echoed
+ * on 12-14 next to Cloudflare's block page). F14 invariant: never recommends render="render"
+ * when the render tier was already tried on this URL.
+ */
+function buildBlockPageFailure(
+  url: string,
+  block: BlockPageMatch,
+  usedMode: string,
+  ctx: { renderTried: boolean; browserTried: boolean; browserConfigured: boolean; scrapeHint: string | null }
+): string {
+  const vendorName = block.vendor.charAt(0).toUpperCase() + block.vendor.slice(1);
+  const next = usedMode === "browser" || ctx.browserTried
+    ? `the browser tier (the most capable fetch tier) was blocked too — tell the user the page could not be read; retrying the same URL right away will most likely be blocked again`
+    : ctx.browserConfigured
+      ? `retry with render="browser" (Browser API, ~$3/GB)${ctx.renderTried ? `; render="render" was already tried on this URL — do not re-send it` : ""}`
+      : ctx.renderTried
+        ? `render="render" was already tried on this URL — do not re-send it; render="browser" needs NOVADA_BROWSER_WS, otherwise tell the user the page could not be read`
+        : `retry with render="render" (Web Unblocker), or render="browser" with NOVADA_BROWSER_WS`;
+  return toolFailure(
+    [
+      `## Extract Failed`,
+      `url: ${url}`,
+      `mode: ${usedMode} | content_ok:false | blocked:true | anti_bot: ${block.vendor}`,
+      `reason: the site's ${vendorName} protection served a hard-block page instead of the requested page — it is not page content, so none of it is returned`,
+      ``,
+      `agent_instruction: status:blocked | ${next}${ctx.scrapeHint ? ` | for structured data, try: ${ctx.scrapeHint}` : ""}`,
+    ].join("\n"),
+    "blocked"
+  );
+}
+
+/** A render-tier error that carries the block page it hit (review A4) — see withBlockPage. */
+interface BlockPageError extends Error {
+  blockPage: BlockPageMatch;
+  browserTried: boolean;
+}
+
+/** Attach the block-page verdict to a render-tier error (no-op when the page was not a block page). */
+function withBlockPage(err: Error, block: BlockPageMatch | null, browserTried: boolean): Error {
+  return block ? Object.assign(err, { blockPage: block, browserTried }) : err;
+}
+
+function blockPageErrorOf(err: unknown): BlockPageError | null {
+  return err instanceof Error && (err as Partial<BlockPageError>).blockPage ? (err as BlockPageError) : null;
+}
+
+interface WaybackCapture {
+  /** ISO-8601 UTC capture time, or null when the archive copy does not say. */
+  captured_at: string | null;
+  /** The exact capture's archive URL, or null when the timestamp is unknown. */
+  archive_url: string | null;
+}
+
+/** "20241224030510" → "2024-12-24T03:05:10Z"; null for anything that is not a real UTC instant. */
+function isoFromWaybackStamp(stamp: string): string | null {
+  const iso = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(8, 10)}:${stamp.slice(10, 12)}:${stamp.slice(12, 14)}Z`;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) || `${new Date(t).toISOString().slice(0, 19)}Z` !== iso ? null : iso;
+}
+
+/**
+ * Decision #5 (2026-12-15): a Wayback copy keeps its content but says WHEN it was captured. The
+ * 14-digit capture timestamp comes from the final archive URL when the transport discloses it,
+ * else from the replay page itself — Wayback's `__wm.wombat(url, "<timestamp>", …)` bootstrap,
+ * then the first `web.archive.org/web/<timestamp>` link. Unknown is said, never guessed.
+ */
+function waybackCaptureOf(wbHtml: string, finalUrl: string | null, targetUrl: string): WaybackCapture {
+  const stamp =
+    finalUrl?.match(/web\.archive\.org\/web\/(\d{14})/)?.[1] ??
+    wbHtml.match(/__wm\.wombat\(\s*"[^"]*"\s*,\s*"(\d{14})"/)?.[1] ??
+    wbHtml.match(/web\.archive\.org\/web\/(\d{14})/)?.[1] ??
+    null;
+  const capturedAt = stamp ? isoFromWaybackStamp(stamp) : null;
+  return { captured_at: capturedAt, archive_url: capturedAt ? `https://web.archive.org/web/${stamp}/${targetUrl}` : null };
+}
+
+/** The agent_instruction for an archive copy — shared verbatim by the markdown and JSON outputs. */
+function buildArchiveInstruction(capture: WaybackCapture, truncation: { maxChars: number; totalChars: number } | null): string {
+  const when = capture.captured_at ? `captured ${capture.captured_at}` : "capture date unknown";
+  const more = truncation
+    ? ` | showing ${truncation.maxChars} of ${truncation.totalChars} chars — pass max_chars=${Math.min(truncation.maxChars * 2, 100000)} to retrieve more`
+    : "";
+  return `status:archive_copy | NOT the live page: this is an archived copy from web.archive.org (${when}) because the live page returned empty or blocked content — tell the user it may be outdated and do not present it as the current page${more}`;
+}
+
 /**
  * NOV-672: Build a context-aware agent_instruction from the actual extraction outcome.
  *
  * Priority order (first matching rule wins):
+ * 00. 0.9.57: a Wayback archive copy → status:archive_copy (not the live page)
  * 1. fields requested & ≥half null → suggest render="render" for JS-rendered values
  * 2. content_truncated → suggest raising max_chars
  * 3. listing page (many rows/links, low prose) → suggest drilling into per-item URLs
@@ -812,8 +965,10 @@ function buildContextualAgentInstruction(ctx: {
   browserConfigured: boolean;
   /** Issue #42: batch mode skipped an escalation the single-URL ladder would have made (null otherwise). */
   escalationSkippedInstruction: string | null;
+  /** 0.9.57: the content is a Wayback archive copy — its instruction (buildArchiveInstruction), else null. */
+  archiveInstruction: string | null;
 }): string {
-  const { contentOk, qualityScore, contentPresent, shortButComplete, usedMode, renderMode, fieldResults, contentTruncated, maxChars, totalChars, mainContent, params, escalationAttempted, escalationFailed, escalationError, browserConfigured, escalationSkippedInstruction } = ctx;
+  const { contentOk, qualityScore, contentPresent, shortButComplete, usedMode, renderMode, fieldResults, contentTruncated, maxChars, totalChars, mainContent, params, escalationAttempted, escalationFailed, escalationError, browserConfigured, escalationSkippedInstruction, archiveInstruction } = ctx;
 
   // FIX-B (2026-07-30): pmc.ncbi.nlm.nih.gov hard-blocks automated extraction — surface
   // the free official mirror on every no-content/blocked outcome below. Hint-only:
@@ -821,6 +976,12 @@ function buildContextualAgentInstruction(ctx: {
   // chain so the F14 escalation-failed branch (which must run FIRST) can carry it too.
   const pmcHint = getPmcMirrorHint(params.url);
   const withPmcHint = (base: string): string => (pmcHint ? `${base} | ${pmcHint}` : base);
+
+  // 00. 0.9.57 (decision #5): an archive copy is NOT the live page — the first thing the agent must
+  // know, ahead of every rule below (none of which may present the copy as the current page).
+  if (archiveInstruction) {
+    return withPmcHint(archiveInstruction);
+  }
 
   // 0. F14 (2026-09-10 audit): a render escalation that ran and left the content bad is
   // the FIRST thing the agent must know — and no rule below may recommend the render
@@ -2265,13 +2426,18 @@ async function extractSingleInner(
     if (!escalationOutcome.escalationSkipped) escalationOutcome.escalationSkipped = detail ? { reason, detail } : { reason };
   };
 
-  // Phase 3: Session dedup cache — skip fetch if same URL+mode+format+fields was extracted recently
+  // Phase 3: Session dedup cache — skip fetch if the same caller made the same request recently.
+  // 0.9.57 (P1-C): the key covers the caller and every result-shaping input (extractCacheKey), is
+  // computed once here and reused for the writes below, and only content_ok:true live results are
+  // ever written (see `storeInCache`).
   const cacheRenderMode = noAutoEscalationRequested ? "auto:no-escalation" : (params.render ?? "auto");
   const cacheFormat = params.format ?? "markdown";
-  const cached = getCached(params.url, cacheRenderMode, cacheFormat, params.fields);
-  if (cached) {
-    // Inject source: cache into the cached result so agents know it's from cache
-    return cached.replace(/source: live/, "source: cache");
+  const cacheKeyInput = extractCacheKey(params, cacheRenderMode, cacheFormat, apiKey);
+  const cached = getCached(cacheKeyInput);
+  const cacheHit = cached !== null ? relabelCacheHit(cached, cacheFormat) : null;
+  if (cacheHit !== null) {
+    // source: cache in markdown AND JSON, so agents know it's from cache (fetched_at stays original)
+    return cacheHit;
   }
 
   // Issue #42: the URL the caller asked for — every batch follow-up call names it, so the
@@ -2307,6 +2473,14 @@ async function extractSingleInner(
   // correctly at runtime). Reading through this indirection sidesteps the
   // false-positive without changing any comparison's actual semantics.
   const isRenderFailed = (): boolean => (usedMode as string) === "render-failed";
+  // 0.9.57 (P1-C review A5): did the browser tier run at all on this call (adopted or not)? A
+  // block-page failure must not advise render="browser" right after the browser was tried —
+  // usedMode alone says "render-failed" when the browser ran but its result was not adopted.
+  let browserTierTried = false;
+  const fetchBrowserTier = (...args: Parameters<typeof fetchViaBrowser>): ReturnType<typeof fetchViaBrowser> => {
+    browserTierTried = true;
+    return fetchViaBrowser(...args);
+  };
   // PARAM-HONESTY: true only when `params.country` was actually included in the
   // fetch call whose result is the content currently held in `html`/`usedMode`.
   // fetchWithRender is called from three sites below — two forward params.country,
@@ -2350,8 +2524,11 @@ async function extractSingleInner(
   // with the same extractor the formatter uses below.
   const useFullPage = params.clean !== true;
 
-  // Domain registry: skip auto-detection probe for known sites
-  const domainHint = renderMode === "auto" ? lookupDomain(params.url) : null;
+  // Domain registry: skip auto-detection probe for known sites. `registryEntry` is the
+  // registry's answer whatever the caller's render mode (it also gates the route-memory
+  // write below); only "auto" lets it pick the mode.
+  const registryEntry = lookupDomain(params.url);
+  const domainHint = renderMode === "auto" ? registryEntry : null;
   // NOV-330: session routing memory. Only consulted for "auto" when the hand-curated
   // DOMAIN_REGISTRY has no entry (registry is authoritative and always wins). If a prior
   // request this session already found the winning mode for this host, start there and
@@ -2445,20 +2622,27 @@ async function extractSingleInner(
     }
     // F2 / QW-4: Detect bot-challenge pages returned by the Web Unblocker (any size).
     if (gitbookMdContent === null && typeof html === "string" && detectBotChallenge(html)) {
+      // 0.9.57 (P1-C): a hard-block page names the vendor seen on it (block-page table) in every
+      // failure below. The message keeps its "Render returned a bot challenge page" prefix — the
+      // F14 render-already-failed check and getSuggestedFix match on it.
+      const renderBlockPage = detectBlockPage(html);
+      const renderChallengeMessage = `Render returned a bot challenge page${renderBlockPage ? ` (a ${renderBlockPage.vendor} hard-block page — anti_bot: ${renderBlockPage.vendor})` : ""}`;
+      // Review A4: a hard-block page on the render tier ends as a "blocked" failure (status:blocked),
+      // not a generic status:failed — extractSingle converts the error (single URL and batch alike).
+      const renderChallengeError = (detail: string): Error =>
+        withBlockPage(makeNovadaError(NovadaErrorCode.URL_UNREACHABLE, renderChallengeMessage, detail), renderBlockPage, browserTierTried);
       // Issue #42 (owner decision B): batch mode never steps render → browser here.
       // Record the skipped switch (only when a browser could actually have run) and fail
       // this URL exactly like the no-browser branch below; the batch entry carries the
       // render="browser" follow-up. Single-URL / explicit render: unchanged.
       if (batchNoEscalation && isBrowserConfigured()) {
         recordEscalationSkip("render_bot_challenge");
-        throw makeNovadaError(
-          NovadaErrorCode.URL_UNREACHABLE,
-          "Render returned a bot challenge page",
+        throw renderChallengeError(
           `url:${params.url} render=render returned a bot challenge page; batch mode did not switch to the browser tier`
         );
       }
       if (isBrowserConfigured()) {
-        const browserHtml = await fetchViaBrowser(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => null);
+        const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => null);
         const best = pickBetterHtml(
           { html, mode: "render" },
           { html: browserHtml ?? "", mode: "browser" },
@@ -2469,16 +2653,12 @@ async function extractSingleInner(
           html = best.html;
           usedMode = "browser";
         } else {
-          throw makeNovadaError(
-            NovadaErrorCode.URL_UNREACHABLE,
-            "Render returned a bot challenge page",
+          throw renderChallengeError(
             `url:${params.url} render=render returned a bot challenge page; browser escalation also failed`
           );
         }
       } else {
-        throw makeNovadaError(
-          NovadaErrorCode.URL_UNREACHABLE,
-          "Render returned a bot challenge page",
+        throw renderChallengeError(
           `url:${params.url} render=render returned a bot challenge page (Cloudflare/anti-bot interstitial). ` +
           `Use render=browser with NOVADA_BROWSER_WS configured, or try a different URL.`
         );
@@ -2662,7 +2842,7 @@ async function extractSingleInner(
           if (isBrowserConfigured()) {
             // #1/#12: browser can throw or return an empty challenge stub. Keep the
             // static html (still in `html`) when the browser result isn't better.
-            const browserHtml = await fetchViaBrowser(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
+            const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
             const best = pickBetterHtml({ html, mode: usedMode }, { html: browserHtml, mode: "browser" }, params.url, useFullPage);
             html = best.html;
             usedMode = best.mode;
@@ -2685,7 +2865,7 @@ async function extractSingleInner(
         } else if (isBrowserConfigured()) {
           // render also JS-heavy — try full browser
           // #1/#12: keep the best of {static html, render html, browser html}.
-          const browserHtml = await fetchViaBrowser(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
+          const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
           // Compare browser against render (render is JS-heavy but still better than static here).
           const best = pickBetterHtml({ html: renderHtml, mode: "render" }, { html: browserHtml, mode: "browser" }, params.url, useFullPage);
           html = best.html;
@@ -2719,7 +2899,7 @@ async function extractSingleInner(
         if (isBrowserConfigured()) {
           // #1/#12: browser can also fail/return empty. Keep the static html (in `html`)
           // when the browser result isn't better, instead of returning near-empty.
-          const browserHtml = await fetchViaBrowser(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
+          const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
           const best = pickBetterHtml({ html, mode: usedMode }, { html: browserHtml, mode: "browser" }, params.url, useFullPage);
           html = best.html;
           usedMode = best.adopted ? best.mode : "render-failed";
@@ -2736,7 +2916,7 @@ async function extractSingleInner(
    * credentials (utils/browser.ts, getEffectiveApiKey()) and throws its own
    * honest error if the runtime/credentials genuinely aren't available. */
   async function runBrowserTier(): Promise<{ terminal: false }> {
-    html = await fetchViaBrowser(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms });
+    html = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms });
     usedMode = "browser";
     return { terminal: false };
   }
@@ -2919,7 +3099,28 @@ async function extractSingleInner(
   // Issue #42 (round 2 fix 3): in batch mode the pin is handed to the batch wrapper,
   // which records it only once the call settled with no skip — several skip checks
   // (hydration/low-content/fields) run AFTER this point. Single-URL: unchanged, here.
-  if (gitbookMdContent === null) {
+  // 0.9.57 (P1-C review A6): a hard-block page is not a win for its tier — pinning it would start
+  // every later call on this host at that tier. The verdict is computed ONCE on the ladder's HTML
+  // (PDF text and the GitBook .md fallback excluded) and reused by the html/text formats below.
+  const ladderBlockPage = gitbookMdContent === null && !html.startsWith("pdf_pages:") ? detectBlockPage(html) : null;
+  /** The honest failure for a block page served on this call (see buildBlockPageFailure).
+   *  `renderEscalated`: the quality gate's own render escalation ran (declared further down). */
+  const blockPageFailure = (block: BlockPageMatch, renderEscalated: boolean): string => {
+    let host = "";
+    try { host = new URL(params.url).hostname.replace(/^www\./, ""); } catch { /* keep "" */ }
+    return buildBlockPageFailure(params.url, block, usedMode, {
+      renderTried: isRenderFailed() || renderEscalated || renderMode === "render" || renderMode === "js" || usedMode === "render",
+      browserTried: browserTierTried,
+      browserConfigured: isBrowserConfigured(),
+      scrapeHint: host ? getScrapeHint(host) : null,
+    });
+  };
+  // 0.9.57 lane Y: a URL the domain registry answers for never writes route memory. Route
+  // memory is keyed by host and read only when the registry has NO answer (routeHint
+  // above), so on a registry host its only reader is a Google redirect wrapper (no hint
+  // since lookupDomain skips them). A pinned www.google.com/search read recording
+  // `google.com -> render` would otherwise start every later wrapper read on render.
+  if (gitbookMdContent === null && ladderBlockPage === null && registryEntry === null) {
     if (batchNoEscalation) escalationOutcome.routeToPin = { url: params.url, mode: usedMode };
     else recordRouteSuccess(params.url, usedMode);
   }
@@ -2957,6 +3158,9 @@ async function extractSingleInner(
   const kuferResult = $doc ? detectKuferAvailability($doc, params.url) : null;
 
   if (params.format === "html") {
+    // 0.9.57 (P1-C review A3): raw HTML of a block page is the block page, not the requested page —
+    // the same honest failure as every other format (render's suggested fix points agents here).
+    if (ladderBlockPage) return blockPageFailure(ladderBlockPage, false);
     // Honor max_chars for html format; default 100K for full-page DOM pipelines.
     // (Was hardcoded 10K — too small for full-page DOM pipelines that need the full source.)
     const htmlMaxChars = params.max_chars ?? 100000;
@@ -3022,6 +3226,9 @@ async function extractSingleInner(
   const maxChars = params.max_chars ?? MAX_CHARS_DEFAULT;
 
   if (params.format === "text") {
+    // 0.9.57 (P1-C): the same block-page verdict as the quality gate below — text output has no
+    // content_ok field, so a block page returned here would read as the page itself.
+    if (ladderBlockPage) return blockPageFailure(ladderBlockPage, false);
     let plainContent = mainContent
       .replace(/^#{1,6}\s+/gm, "")
       .replace(/^\- /gm, "  * ")
@@ -3150,7 +3357,7 @@ async function extractSingleInner(
     // NOV-565: skip browser fallback when content is already present (full-text page).
     if (quality.score < 40 && !quality.content_present && isBrowserConfigured()) {
       try {
-        const browserHtml = await fetchViaBrowser(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms });
+        const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms });
         // NOV-577: one parse of the browser HTML, shared across the readers in this branch.
         const $browser = cheerio.load(browserHtml);
         // F15: classified throw on parser crash — caught by this branch's own catch
@@ -3197,6 +3404,8 @@ async function extractSingleInner(
   // is fetched once at its starting tier; a near-empty one is flagged instead, with the
   // follow-up call (single-URL behaviour unchanged).
   let waybackFallback = false;
+  /** 0.9.57 (decision #5): when the Wayback copy is served, when it was captured (else null). */
+  let waybackCapture: WaybackCapture | null = null;
   const waybackWarranted = mainContent.length < 100 && quality.score < 20 && !html.startsWith("pdf_pages:");
   // Gated on the caller's no-escalation intent from BEFORE the Reddit rewrite (which
   // forces render="static" and so turns batchNoEscalation off): the archive.org rescue is
@@ -3244,6 +3453,11 @@ async function extractSingleInner(
           quality = scoreExtraction(wbHtml, wbMain, usedMode, hasStructuredData);
           if (quality.score === 0 && wbMain.length > 0) quality.score = 1;
           waybackFallback = true;
+          waybackCapture = waybackCaptureOf(
+            wbHtml,
+            (wbResponse as unknown as { request?: { res?: { responseUrl?: string } } }).request?.res?.responseUrl ?? null,
+            params.url
+          );
           // PARAM-HONESTY: archive.org is fetched via fetchViaProxy with no country
           // option — served content no longer reflects any earlier country-aware
           // render, regardless of what usedMode still says.
@@ -3344,7 +3558,13 @@ async function extractSingleInner(
   // that case. Only the boilerplate/CDN-stub body-signature check remains folded in
   // here (a content-signature discriminator, not a redirect-disclosure one).
   const boilerplateOnlyPage = hasBoilerplateOnlySignature(mainContent);
+  // 0.9.57 (P1-C): the ONE block-page table (utils/http.ts BLOCK_PAGE_SIGNATURES), run on whatever
+  // HTML this call ended up serving — static, render, browser (the browser tier has no check of its
+  // own) or a Wayback capture. isChallengePage below only ever blocked the short-page rescue, which
+  // a ~130-word block page never needed: it cleared content_present and came out content_ok:true.
+  const blockPage = gitbookMdContent === null && pdfPages === null ? detectBlockPage(html) : null;
   const isChallengePage =
+    blockPage !== null ||
     detectedAntiBot !== null ||
     (typeof html === "string" && detectBotChallenge(html)) ||
     boilerplateOnlyPage;
@@ -3379,7 +3599,10 @@ async function extractSingleInner(
   // CLEANED markdown), not the cleanliness score. Docs pages with full text but link-heavy
   // markup used to fail the old `score >= 40` gate; now a page with real content passes.
   // R4: a short-but-complete page (example.com) is also content_ok — it is not a failure.
-  const contentOk = contentPresentDisplay && fetchSucceeded && mainContent.length > 0;
+  // 0.9.57 (decision #5): content_ok means the LIVE requested page is usable — an archive copy
+  // keeps its content (labelled, with its capture date) but is never content_ok:true, and no
+  // rescue above or below may flip that (this is the only assignment). A block page is never ok.
+  const contentOk = contentPresentDisplay && fetchSucceeded && mainContent.length > 0 && !waybackFallback && blockPage === null;
 
   // B2 round 4: the redirect-away case is handled earlier (immediate return at the
   // static leg's own fetch) and never reaches here. Only the boilerplate/CDN-stub
@@ -3399,6 +3622,19 @@ async function extractSingleInner(
       "wrong_page"
     );
   }
+
+  // 0.9.57 (P1-C): a hard-block page is a definitive "not the page" signal — an honest failure
+  // naming the vendor seen on the page, never a success-shaped "## Extracted Content".
+  if (blockPage) return blockPageFailure(blockPage, escalationAttempted);
+
+  // 0.9.57 (decision #5): the archive-copy instruction, shared by the JSON and markdown outputs.
+  const archiveInstruction = waybackFallback
+    ? buildArchiveInstruction(waybackCapture ?? { captured_at: null, archive_url: null }, contentTruncated ? { maxChars, totalChars } : null)
+    : null;
+  // 0.9.57 (P1-C): only a content_ok:true LIVE result is ever stored — never a not-ok, blocked
+  // (returned above), archive or fallback result — so no caller is re-served a failure as a hit.
+  // (The write sites also skip any result that skipped an escalation — Issue #42.)
+  const storeInCache = contentOk && !waybackFallback && gitbookMdContent === null;
 
   // Compute extraction_quality label from fill-rate (resolved fields / requested fields)
   let extractionQuality: "high" | "partial" | "low" | "none" | "n/a" = "n/a";
@@ -3437,6 +3673,10 @@ async function extractSingleInner(
   // R4: label used in agent-facing "remember" lines — reflects display-level presence
   // so a short-but-complete page is not memorised as "low quality".
   const displayQualityLabel = contentPresentDisplay ? (isShortButComplete ? "ok (brief)" : "ok") : qLabel;
+  // 0.9.57: an archive copy is remembered as one, with its capture date — never as the live page.
+  const rememberArchive = waybackFallback
+    ? `ARCHIVE COPY captured ${waybackCapture?.captured_at ?? "unknown"} (not the live page), `
+    : "";
   // R4: don't surface the raw "content_present:false … below threshold" reason next to
   // a page we are reporting as present — rewrite it to match the framing. Absent pages
   // keep the original diagnostic reasons untouched.
@@ -3510,6 +3750,15 @@ async function extractSingleInner(
       ...(completenessFailed ? { completeness_check: "failed" } : {}),
       ...(gitbookMdContent !== null ? { gitbook_md_fallback: true } : {}),
       ...(waybackFallback ? { wayback_fallback: true } : {}),
+      // 0.9.57 (decision #5): an archive copy says so, with its capture date — not the live page.
+      ...(waybackFallback ? {
+        archive: {
+          copy: true,
+          live_page: false,
+          captured_at: waybackCapture?.captured_at ?? null,
+          archive_url: waybackCapture?.archive_url ?? null,
+        },
+      } : {}),
       // PARAM-HONESTY: country accepted but not applied — fires only when the caller
       // supplied it AND it was genuinely dropped (see countryNotApplied above).
       ...(countryNotApplied ? {
@@ -3530,8 +3779,13 @@ async function extractSingleInner(
           } : {}),
         }
       } : {}),
-      remember: `${title} at ${params.url} — ${displayQualityLabel} quality, ${contentLen} chars`,
+      remember: `${title} at ${params.url} — ${rememberArchive}${displayQualityLabel} quality, ${contentLen} chars`,
     };
+    // 0.9.57 (decision #5): the archive-copy instruction leads; any other instruction is kept after it.
+    if (archiveInstruction) {
+      const existing = jsonResult.agent_instruction;
+      jsonResult.agent_instruction = typeof existing === "string" && existing ? `${archiveInstruction} | ${existing}` : archiveInstruction;
+    }
     // Build hints array
     const hints = jsonResult.hints as string[];
     if (redditUrl) hints.push("Reddit URL rewritten to old.reddit.com — new reddit.com blocks all scrapers.");
@@ -3591,7 +3845,8 @@ async function extractSingleInner(
 
     const jsonOutput = JSON.stringify(jsonResult, null, 2);
     // Issue #42: a result that skipped an escalation is incomplete by definition — never cache it.
-    if (!escalationSkip) setCached(params.url, cacheRenderMode, "json", jsonOutput, params.fields);
+    // 0.9.57: and only a content_ok:true live result is stored (storeInCache).
+    if (!escalationSkip && storeInCache) setCached(cacheKeyInput, jsonOutput);
 
     return jsonOutput;
   }
@@ -3619,6 +3874,8 @@ async function extractSingleInner(
     `## Extracted Content`,
     `url: ${params.url}`,
     `mode: ${usedMode} | source: ${gitbookMdContent !== null ? "gitbook-md-fallback" : waybackFallback ? "wayback" : "live"} | ${qualityFraming}`,
+    // 0.9.57 (decision #5): an archive copy is labelled front-and-center, with its capture date.
+    ...(waybackFallback ? [`archive_copy: true | captured_at: ${waybackCapture?.captured_at ?? "unknown"} | live_page: false — a web.archive.org copy, NOT the live page${waybackCapture?.archive_url ? ` (${waybackCapture.archive_url})` : ""}`] : []),
     // F14: a failed escalation fetch is FRONT-AND-CENTER — a header line, not only a
     // buried Agent Hints entry (the eval's exact complaint on quotes.toscrape.com/js/).
     ...(escalationFetchFailed ? [`escalation_failed: true — auto-escalation to render failed: ${headerLine(redactSecrets(escalationError ?? ""))}`] : []),
@@ -3740,7 +3997,7 @@ async function extractSingleInner(
 
   lines.push(``);
   lines.push(`## Agent Memory`);
-  lines.push(`remember: ${title} at ${params.url} — ${displayQualityLabel} quality, ${contentLen} chars`);
+  lines.push(`remember: ${title} at ${params.url} — ${rememberArchive}${displayQualityLabel} quality, ${contentLen} chars`);
 
   lines.push(``, `---`, `## Agent Hints`);
   if (redditUrl) {
@@ -3860,6 +4117,7 @@ async function extractSingleInner(
     escalationError,
     browserConfigured: isBrowserConfigured(),
     escalationSkippedInstruction: escalationSkipInstruction,
+    archiveInstruction,
   }));
   lines.push(``);
   lines.push(`## Agent Action`);
@@ -3901,7 +4159,8 @@ async function extractSingleInner(
 
   const finalOutput = savePrefix + mdOutput;
   // Issue #42: a result that skipped an escalation is incomplete by definition — never cache it.
-  if (!escalationSkip) setCached(params.url, cacheRenderMode, cacheFormat, finalOutput, params.fields);
+  // 0.9.57: and only a content_ok:true live result is stored (storeInCache).
+  if (!escalationSkip && storeInCache) setCached(cacheKeyInput, finalOutput);
 
   return finalOutput;
 }
@@ -3988,6 +4247,19 @@ async function extractSingle(
         `## Agent Action`,
         `agent_instruction: ${buildCeilingInstruction(params.url, noEscalationBatch)}`,
       ].join("\n"), "ceiling_timeout");
+    }
+    // 0.9.57 (P1-C review A4): the render tier hit a hard-block page — the same "blocked" failure
+    // (status:blocked, observed vendor) as the static and browser tiers, not a generic error.
+    const blockErr = blockPageErrorOf(err);
+    if (blockErr) {
+      let host = "";
+      try { host = new URL(params.url).hostname.replace(/^www\./, ""); } catch { /* keep "" */ }
+      return buildBlockPageFailure(params.url, blockErr.blockPage, "render", {
+        renderTried: true,
+        browserTried: blockErr.browserTried,
+        browserConfigured: isBrowserConfigured(),
+        scrapeHint: host ? getScrapeHint(host) : null,
+      });
     }
     throw err;
   } finally {

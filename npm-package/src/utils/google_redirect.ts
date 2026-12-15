@@ -134,13 +134,108 @@ import { TIMEOUTS } from "../config.js";
 import { isUrlSafe } from "./ssrf.js";
 import { safeLookup } from "./ssrf.js";
 
-/** Google hosts whose `/goto` and `/url` paths are click-tracking redirects.
- *  We only ever construct requests to these hosts ourselves (see module doc) —
- *  never fetch a host read from upstream data. */
-const GOOGLE_REDIRECT_HOSTS = new Set(["google.com", "www.google.com"]);
+/**
+ * Google search front-end hosts whose `/goto` and `/url` paths are
+ * click-tracking redirects — a CLASS rule, not a host list (0.9.57): google.com
+ * and every country domain, i.e. `google.<cc>`, `google.com.<cc>` and
+ * `google.co.<cc>`, with or without `www.`. Anchored at both ends, so
+ * subdomains (developers., mail.), lookalikes (google.com.evil.example,
+ * notgoogle.com) and paths other than /url and /goto never match.
+ *
+ * Why (2026-12-14 test program, P1 #1): the old two-entry Set
+ * (`google.com`, `www.google.com`) let the
+ * `www.google.com.hk/url?sa=p&…&pref=hkredirect&q=<nested google.com.hk/url
+ * wrapper>` links Google now serves through the fast path below as if they were
+ * real result URLs, unflagged — 13 of 20 Google-engine results in lane Q,
+ * research citations, ai_monitor sources and `include_domains` results alike.
+ *
+ * This only RECOGNISES wrappers. Every outbound request still goes to our own
+ * hardcoded `https://www.google.com` (see module doc) — a host read from
+ * upstream data is never fetched.
+ */
+const GOOGLE_HOST_RE = /^(?:www\.)?google\.(?:com|[a-z]{2}|(?:com|co)\.[a-z]{2})$/;
+const GOOGLE_WRAPPER_PATHS: ReadonlySet<string> = new Set(["/url", "/goto"]);
+// Upper bound on a plain-text hop `peelGoogleRedirect` will follow (an
+// hkredirect wrapper carries a whole nested wrapper in its `q=`; live ones are
+// < 1 KB). A longer hop is not followed — the row is then flagged, not trusted.
+const MAX_WRAPPER_LENGTH = 16_384;
+// How many plain-text hops `peelGoogleRedirect` follows (hkredirect → nested
+// /url is ONE hop; the bound only stops pathological self-nesting).
+const MAX_WRAPPER_NESTING = 3;
 
-function isGoogleRedirectHost(hostname: string): boolean {
-  return GOOGLE_REDIRECT_HOSTS.has(hostname.toLowerCase().replace(/\.$/, ""));
+/** True for any Google search front-end host (see GOOGLE_HOST_RE). Case- and
+ *  trailing-dot-insensitive. */
+export function isGoogleRedirectHost(hostname: string): boolean {
+  return GOOGLE_HOST_RE.test(hostname.toLowerCase().replace(/\.$/, ""));
+}
+
+function isGoogleWrapperParsed(u: URL): boolean {
+  return isGoogleRedirectHost(u.hostname) && GOOGLE_WRAPPER_PATHS.has(u.pathname);
+}
+
+/** True when `raw` is an ABSOLUTE Google click-tracking wrapper: a Google
+ *  search front-end host (any country domain, with or without `www.`) on
+ *  `/url` or `/goto`. Non-redirect Google URLs (/search, /maps, the bare
+ *  home page) and every other host are not wrappers. */
+export function isGoogleRedirectWrapperUrl(raw: unknown): boolean {
+  // No length cap here on purpose: an over-long wrapper must still be
+  // RECOGNISED (and then flagged), never waved through as a destination.
+  // URL parsing and the anchored host regex are linear in the input.
+  if (typeof raw !== "string" || raw.length === 0) return false;
+  if (!/^https?:\/\//i.test(raw)) return false;
+  try {
+    return isGoogleWrapperParsed(new URL(raw));
+  } catch {
+    return false;
+  }
+}
+
+/** The next hop a Google wrapper names in PLAIN TEXT: its `url=` value, or
+ *  — only when the wrapper has NO `url` param at all — its `q=` value, when
+ *  that (decoded) value is itself an absolute http(s) URL. null for an
+ *  opaque token (`url=CAES…`, resolved over the network as before) or no
+ *  destination at all.
+ *
+ *  0.9.57 review M1: in the token form (`/url?esrc=s&q=…&url=CAES…`) `q=` is
+ *  Google's search-query slot, not the destination; reading it there turned
+ *  a user query like `q=https://docs.python.org/3/` into a "resolved"
+ *  destination. A present-but-empty `url=` still counts as present. */
+function plainNextHop(u: URL): string | null {
+  const url = u.searchParams.get("url");
+  const v = url !== null ? url : u.searchParams.get("q");
+  if (v && v.length <= MAX_WRAPPER_LENGTH && /^https?:\/\//i.test(v)) return v;
+  return null;
+}
+
+export interface PeeledGoogleRedirect {
+  /** A destination the wrapper chain names in plain text, already validated
+   *  like every resolved destination (`validateDestination`); null if none. */
+  destination: string | null;
+  /** The innermost wrapper reached — what the token resolver works on. The
+   *  input itself when there was nothing to peel. */
+  wrapper: string;
+}
+
+/**
+ * Zero-network unwrapping of an absolute Google wrapper (0.9.57). Follows at
+ * most MAX_WRAPPER_NESTING plain-text hops through `url=` / `q=`:
+ *   - `www.google.com.hk/url?sa=p&pref=hkredirect&q=<google.com.hk/url?…&url=CAES…>`
+ *     → `wrapper` = the nested `/url` wrapper, whose opaque token then goes to
+ *     the EXISTING resolver path ((c2)/(c)/(c3) on https://www.google.com);
+ *   - the classic `google.<cc>/url?q=https://example.org/…` → `destination`.
+ * A destination is validated exactly like a resolved one (absolute http(s),
+ * SSRF-safe, not a Google host); one that fails is never returned.
+ */
+export function peelGoogleRedirect(raw: string): PeeledGoogleRedirect {
+  let current = raw;
+  for (let hop = 0; hop < MAX_WRAPPER_NESTING; hop++) {
+    if (!isGoogleRedirectWrapperUrl(current)) break;
+    const next = plainNextHop(new URL(current));
+    if (next === null) break;
+    if (!isGoogleRedirectWrapperUrl(next)) return { destination: validateDestination(next), wrapper: current };
+    current = next;
+  }
+  return { destination: null, wrapper: current };
 }
 
 // Real tokens observed live are 60-230 chars. Generous cap to reject pathological input
@@ -231,6 +326,56 @@ export function extractGoogleRedirectQuery(raw: string): string | null {
   return query;
 }
 
+// The resolver's own hardcoded origin (see fetchGoogleRedirectPath).
+const GOOGLE_ORIGIN = "https://www.google.com";
+
+/**
+ * 0.9.57 follow-up: the Google redirect an agent can FOLLOW to reach the page
+ * of a row whose destination could not be resolved. It goes into that row's
+ * `redirect_url`, never into its `url` (which only ever holds a verified
+ * destination), and is labelled as a redirect wherever it is rendered.
+ *
+ * Why: production runs on EC2, where Google answers the resolver's own
+ * requests with a bot check (since 2026-11-06: 0/8 and 0/9 resolved), so most
+ * wrapper rows end up url_unavailable there — while the same redirect,
+ * followed through novada_extract's own egress, reaches the page (0.9.56 Q 094
+ * did, via render). Without it the row is honest but useless.
+ *
+ * Shape: for an absolute wrapper, the path and query of the INNERMOST wrapper
+ * `peelGoogleRedirect` reaches — for the hkredirect form the nested
+ * `/url?esrc=s&…&url=CAES…`, not the outer interstitial — rebuilt on the
+ * resolver's own hardcoded origin (live 2026-12-15: that nested form 302s to
+ * the page on www.google.com too); for a relative `/url?…` or `/goto?url=…`,
+ * the request the resolver itself makes, on that same origin. The upstream
+ * host is never echoed (0.9.57 review L1): the host class only VOUCHES that
+ * the link is a Google wrapper — its userinfo, port and the host itself
+ * (any `google.<2-letter label>` passes the class rule) are upstream data, and
+ * a host read from upstream data is never fetched. Only a wrapper that
+ * carries an opaque `url=` token qualifies: one that names its next hop in
+ * plain text (a destination that failed validation, or nesting beyond the
+ * bound) or carries nothing to follow returns null.
+ */
+export function followableGoogleRedirect(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_WRAPPER_LENGTH) return null;
+  if (raw.startsWith("/url?") || raw.startsWith("/goto?")) {
+    const query = raw.startsWith("/url?") ? extractGoogleRedirectQuery(raw) : null;
+    if (query !== null) return `${GOOGLE_ORIGIN}/url?${query}`;
+    const token = extractGoogleRedirectToken(raw);
+    return token === null ? null : `${GOOGLE_ORIGIN}/goto?url=${token}`;
+  }
+  if (!isGoogleRedirectWrapperUrl(raw)) return null;
+  const { wrapper } = peelGoogleRedirect(raw);
+  let parsed: URL;
+  try {
+    parsed = new URL(wrapper);
+  } catch {
+    return null;
+  }
+  if (plainNextHop(parsed) !== null) return null;
+  const canonical = `${GOOGLE_ORIGIN}${parsed.pathname}${parsed.search}`;
+  return extractGoogleRedirectToken(canonical) === null ? null : canonical;
+}
+
 /**
  * Best-effort extraction of a DIFFERENT embedded `/goto?url=<token>` reference
  * from an interstitial page body (see (c3) in the module doc) — the degraded
@@ -301,10 +446,12 @@ function extractRedirectUrlFromHtml(html: string): string | null {
 }
 
 /** Shared validation for ANY candidate destination (a `/goto` Location, a
- *  parsed `/url` page target, or an interstitial hop's Location): must be an
- *  absolute http(s) URL, must not be another Google redirect host (loop
- *  guard), and must pass the codebase's standard SSRF guard. */
-function validateDestination(candidate: string | undefined | null): string | null {
+ *  parsed `/url` page target, an interstitial hop's Location, or a plain-text
+ *  hop read by `peelGoogleRedirect`): must be an absolute http(s) URL, must
+ *  not be a Google search front-end host on any country domain (loop guard —
+ *  the same class rule as wrapper detection), and must pass the codebase's
+ *  standard SSRF guard. */
+export function validateDestination(candidate: string | undefined | null): string | null {
   if (typeof candidate !== "string" || candidate.length === 0) return null;
   if (!/^https?:\/\//i.test(candidate)) return null;
   if (!isUrlSafe(candidate)) return null;
@@ -326,13 +473,7 @@ function validateDestination(candidate: string | undefined | null): string | nul
 function isGoogleWrappedLink(primary: string, redirectLink: unknown): boolean {
   if (primary) {
     if (primary.startsWith("/goto?") || primary.startsWith("/url?")) return true;
-    if (/^https?:\/\//i.test(primary)) {
-      try {
-        const u = new URL(primary);
-        if (isGoogleRedirectHost(u.hostname) && (u.pathname === "/goto" || u.pathname === "/url")) return true;
-      } catch { /* not a parseable absolute URL — not a recognized wrapper shape */ }
-    }
-    return false;
+    return isGoogleRedirectWrapperUrl(primary);
   }
   // No link/url at all, but a redirect_link string is present — still worth a look.
   return typeof redirectLink === "string" && redirectLink.length > 0;
@@ -426,11 +567,11 @@ async function fetchGoogleRedirectPath(path: "goto" | "url", query: string, time
 /** Which resolution path actually produced the destination — used only for
  *  the resolution-rate metric in `resolveGoogleLinksInPlace`'s returned
  *  `stats` (SOP item 2's "helper/metric for resolved/total google-wrapped"). */
-export type GoogleRedirectResolutionPath = "fast_path" | "goto" | "interstitial_hop" | "url_page";
+export type GoogleRedirectResolutionPath = "fast_path" | "query_param" | "goto" | "interstitial_hop" | "url_page";
 
 export interface TokenResolution {
   url: string | null;
-  via: Exclude<GoogleRedirectResolutionPath, "fast_path"> | null;
+  via: Exclude<GoogleRedirectResolutionPath, "fast_path" | "query_param"> | null;
 }
 
 /**
@@ -522,25 +663,44 @@ export interface SerpLinkResolution {
 
 /**
  * Resolve the real destination URL for ONE SERP result item following the
- * preference order documented at the top of this module: (a) already-absolute
- * non-Google link → used as-is (via: "fast_path", zero network calls); (c)/
- * (c2)/(c3) resolve via Google's own endpoints; (d) unresolved (via: null —
- * the caller decides retention policy). (b) decode-without-network is not
+ * preference order documented at the top of this module: (a) an absolute link
+ * that is not a Google wrapper → used as-is (via: "fast_path", zero network
+ * calls); (a2) a Google wrapper that names its next hop in plain text
+ * (`peelGoogleRedirect`) → that destination (via: "query_param", zero network
+ * calls), or its innermost wrapper handed on to (c)/(c2)/(c3), which resolve
+ * via Google's own endpoints; (d) unresolved (via: null — the caller decides
+ * retention policy). (b) decoding an opaque token without network is not
  * implemented — investigated and rejected, see module doc.
  */
 export async function resolveSerpLinkDetailed(candidate: SerpLinkCandidate, opts: ResolveOptions = {}): Promise<SerpLinkResolution> {
-  const link = typeof candidate.link === "string" ? candidate.link : undefined;
-  const url = typeof candidate.url === "string" ? candidate.url : undefined;
-  const redirectLink = typeof candidate.redirect_link === "string" ? candidate.redirect_link : undefined;
+  const rawLink = typeof candidate.link === "string" ? candidate.link : undefined;
+  const rawUrl = typeof candidate.url === "string" ? candidate.url : undefined;
+  const rawRedirectLink = typeof candidate.redirect_link === "string" ? candidate.redirect_link : undefined;
 
-  // (a) fast path — zero network calls.
-  for (const primary of [url, link]) {
+  // (a) fast path — zero network calls. The same class rule as wrapper
+  // detection: anything that is not a Google /url or /goto wrapper (including
+  // non-redirect Google URLs such as /search or /maps) is the destination.
+  for (const primary of [rawUrl, rawLink]) {
     if (!primary || !/^https?:\/\//i.test(primary)) continue;
     try {
-      const host = new URL(primary).hostname;
-      if (!isGoogleRedirectHost(host)) return { url: primary, via: "fast_path" };
+      if (!isGoogleWrapperParsed(new URL(primary))) return { url: primary, via: "fast_path" };
     } catch { /* not a valid absolute URL — fall through to (c) */ }
   }
+
+  // (a2) 0.9.57 — zero network calls: follow plain-text hops (`q=` / `url=`).
+  // The hkredirect form ends on a nested /url wrapper whose opaque token the
+  // token path below resolves; the classic `/url?q=<dest>` form ends on a
+  // validated destination.
+  const peel = (f: string | undefined) => (f && isGoogleRedirectWrapperUrl(f) ? peelGoogleRedirect(f) : null);
+  const peeledUrl = peel(rawUrl);
+  const peeledLink = peel(rawLink);
+  const peeledRedirect = peel(rawRedirectLink);
+  for (const p of [peeledUrl, peeledLink, peeledRedirect]) {
+    if (p?.destination) return { url: p.destination, via: "query_param" };
+  }
+  const url = peeledUrl?.wrapper ?? rawUrl;
+  const link = peeledLink?.wrapper ?? rawLink;
+  const redirectLink = peeledRedirect?.wrapper ?? rawRedirectLink;
 
   // (c2)'s replayable `/url` query, if any field carries one — upstream's
   // `redirect_link` is the usual source.
@@ -582,6 +742,8 @@ const DEFAULT_CONCURRENCY = 10;
 export interface ResolveGoogleLinksStats {
   /** Items detected as a Google click-tracking wrapper (needed resolution at all). */
   wrapped: number;
+  /** Resolved with zero network calls: the wrapper named its destination in plain text (`q=` / `url=`). */
+  resolvedViaQueryParam: number;
   /** Resolved via the `/goto` 302 Location (the common, cheap case). */
   resolvedViaGoto: number;
   /** Resolved by following ONE extra hop out of a `/goto` interstitial page. */
@@ -593,26 +755,51 @@ export interface ResolveGoogleLinksStats {
 }
 
 function emptyStats(): ResolveGoogleLinksStats {
-  return { wrapped: 0, resolvedViaGoto: 0, resolvedViaInterstitialHop: 0, resolvedViaUrlPage: 0, unresolved: 0 };
+  return { wrapped: 0, resolvedViaQueryParam: 0, resolvedViaGoto: 0, resolvedViaInterstitialHop: 0, resolvedViaUrlPage: 0, unresolved: 0 };
 }
 
 /** Produce the RETAINED-BUT-UNRESOLVED shape for an item whose Google
  *  redirect could not be resolved by any path: clears `link`/`url` (so no
- *  relative or Google-redirect path can ever reach an agent) and sets
- *  `url_unavailable: true` so callers can render "title/snippet, no link"
- *  instead of silently treating it the same as a fully populated result. */
+ *  relative or Google-redirect path can ever reach an agent AS the url) and
+ *  sets `url_unavailable: true` so callers can render "title/snippet, no
+ *  link" instead of silently treating it the same as a fully populated
+ *  result. 0.9.57 follow-up: when the wrapper can be followed, the row also
+ *  carries `redirect_url` (see followableGoogleRedirect) — a separate,
+ *  labelled field, never the url. */
 function markUnresolved<T extends SerpLinkCandidate>(item: T): T {
-  const patched = sanitizeRecord(item) as Record<string, unknown>;
+  // Always a copy: sanitizeRecord returns the input itself when there is
+  // nothing to remove, and the caller's record must never be mutated.
+  const patched: Record<string, unknown> = { ...(sanitizeRecord(item) as Record<string, unknown>) };
   patched.link = "";
   patched.url = "";
   patched.url_unavailable = true;
+  // On a flagged row, redirect_url is ours or absent — never an upstream value.
+  delete patched.redirect_url;
+  for (const field of [item.link, item.url, item.redirect_link]) {
+    const followable = followableGoogleRedirect(field);
+    if (followable !== null) {
+      patched.redirect_url = followable;
+      break;
+    }
+  }
   return patched as T;
 }
 
-/** A Google click-tracking wrapper: relative `/goto?`/`/url?`, or a Google
- *  redirect host's `/goto`/`/url`, carrying a `url=` token. */
+/** A Google click-tracking wrapper: relative `/goto?`/`/url?` carrying a
+ *  `url=` token, or ANY absolute Google wrapper (class rule — any country
+ *  domain, with or without a token, e.g. the hkredirect `q=` form). */
 function isGoogleRedirectString(value: unknown): boolean {
-  return typeof value === "string" && extractGoogleRedirectToken(value) !== null;
+  return typeof value === "string" && (extractGoogleRedirectToken(value) !== null || isGoogleRedirectWrapperUrl(value));
+}
+
+/** What a SECONDARY value (anything but the record's own top-level link/url)
+ *  becomes: undefined = not a Google wrapper, kept as is; a string = the
+ *  destination its wrapper names in plain text (`peelGoogleRedirect`, zero
+ *  network, validated); null = a wrapper without one — removed (secondary
+ *  links are never resolved over the network, see sanitizeRecord). */
+function secondaryLinkReplacement(value: unknown): string | null | undefined {
+  if (!isGoogleRedirectString(value)) return undefined;
+  return isGoogleRedirectWrapperUrl(value) ? peelGoogleRedirect(value as string).destination : null;
 }
 
 // Raw SERP records nest a few levels (key_moments[], sitelinks[], …); the cap
@@ -620,16 +807,19 @@ function isGoogleRedirectString(value: unknown): boolean {
 const MAX_SANITIZE_DEPTH = 8;
 
 /** Copy-on-write: `value` without any Google redirect wrapper found inside it
- *  (object properties removed, array elements filtered). The same reference
- *  when there is nothing to remove. */
+ *  (object properties removed or replaced by their plain-text destination,
+ *  array elements filtered or replaced — see secondaryLinkReplacement). The
+ *  same reference when there is nothing to change. */
 function withoutNestedRedirects(value: unknown, depth: number): unknown {
   if (depth > MAX_SANITIZE_DEPTH || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
     let changed = false;
     const out: unknown[] = [];
     for (const el of value) {
-      if (isGoogleRedirectString(el)) {
+      const replacement = secondaryLinkReplacement(el);
+      if (replacement !== undefined) {
         changed = true;
+        if (replacement !== null) out.push(replacement);
         continue;
       }
       const next = withoutNestedRedirects(el, depth + 1);
@@ -640,9 +830,11 @@ function withoutNestedRedirects(value: unknown, depth: number): unknown {
   }
   let out: Record<string, unknown> | null = null;
   for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
-    if (isGoogleRedirectString(v)) {
+    const replacement = secondaryLinkReplacement(v);
+    if (replacement !== undefined) {
       out ??= { ...(value as Record<string, unknown>) };
-      delete out[key];
+      if (replacement === null) delete out[key];
+      else out[key] = replacement;
       continue;
     }
     const next = withoutNestedRedirects(v, depth + 1);
@@ -662,8 +854,10 @@ function withoutNestedRedirects(value: unknown, depth: number): unknown {
  * (live 2026-11-05, novada_scrape_google). Only the record's own top-level
  * `link`/`url` is resolved over the network; secondary links are removed
  * rather than resolved (one request each would multiply Google traffic and
- * throttle the primary links) and never returned as relative paths. The same
- * reference when there is nothing to remove.
+ * throttle the primary links) and never returned as relative paths — except
+ * that a wrapper naming its destination in plain text (0.9.57,
+ * `peelGoogleRedirect`, zero network) is replaced by that destination. The
+ * same reference when there is nothing to change.
  */
 function sanitizeRecord<T extends SerpLinkCandidate>(item: T): T {
   let out: Record<string, unknown> | null = null;
@@ -671,9 +865,14 @@ function sanitizeRecord<T extends SerpLinkCandidate>(item: T): T {
     // A string top-level link/url was already resolved (or cleared) above; any
     // other value under those keys is walked like the rest of the record.
     if ((key === "link" || key === "url") && typeof v === "string") continue;
-    if (key === "redirect_link" || isGoogleRedirectString(v)) {
+    // 0.9.57 follow-up: a flagged row's own redirect_url (markUnresolved) is
+    // kept — a second pass over an already-resolved batch must not strip it.
+    if (key === "redirect_url" && (item as Record<string, unknown>).url_unavailable === true && followableGoogleRedirect(v) === v) continue;
+    const replacement = key === "redirect_link" ? null : secondaryLinkReplacement(v);
+    if (replacement !== undefined) {
       out ??= { ...(item as Record<string, unknown>) };
-      delete out[key];
+      if (replacement === null) delete out[key];
+      else out[key] = replacement;
       continue;
     }
     const next = withoutNestedRedirects(v, 1);
@@ -696,7 +895,10 @@ function sanitizeRecord<T extends SerpLinkCandidate>(item: T): T {
  * No returned record carries `redirect_link` or any other Google redirect
  * wrapper below its top-level link/url (see `sanitizeRecord`) — removed here
  * once for every caller (novada_search/research/verify/ai_monitor and
- * novada_scrape_google alike) rather than by each caller remembering to.
+ * novada_scrape_google alike) rather than by each caller remembering to. The
+ * one exception is an unresolved row's own `redirect_url` (0.9.57 follow-up,
+ * see markUnresolved): a followable Google redirect in its own field, next to
+ * `url: ""` + `url_unavailable: true`.
  *
  * 2026-11-04 follow-up: a record whose link/url could NOT be resolved
  * (timeout, Google 4xx/5xx/degraded-200, budget exhausted) is RETAINED — see
@@ -739,7 +941,8 @@ export async function resolveGoogleLinksInPlace<T extends SerpLinkCandidate>(
         results[i] = markUnresolved(item);
         continue;
       }
-      if (resolved.via === "goto") stats.resolvedViaGoto++;
+      if (resolved.via === "query_param") stats.resolvedViaQueryParam++;
+      else if (resolved.via === "goto") stats.resolvedViaGoto++;
       else if (resolved.via === "interstitial_hop") stats.resolvedViaInterstitialHop++;
       else if (resolved.via === "url_page") stats.resolvedViaUrlPage++;
       // "fast_path" resolutions never reach here (isGoogleWrappedLink already

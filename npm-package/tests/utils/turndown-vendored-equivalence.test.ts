@@ -7,7 +7,9 @@
  *
  *   - whole converter, html.ts's options + the GFM plugin (installed vs vendored), on the fixture
  *     corpus + the existing suite's HTML literals + 3,000 seeded random fragments + 1,000 seeded
- *     table fragments: 0 differences;
+ *     table fragments: 0 differences, except on inputs holding a table with no cell of its own,
+ *     where the vendored plugin deliberately fixes upstream's empty-table crash (patch 0.9.57,
+ *     see tests/utils/gfm-empty-table-0957.test.ts);
  *   - each rewritten piece against its old regex: edgeWhitespace (all six groups) and the
  *     inline-code extraSpace test exhaustively over every string of length <= 5 on a 9-character
  *     whitespace/backtick alphabet, plus 5,000 seeded longer strings; the postProcess trim over
@@ -29,6 +31,27 @@ function converter(T: unknown, plugin: unknown): TurndownServiceType {
   const t = new (T as typeof TurndownServiceType)(OPTIONS);
   t.use(plugin as TurndownServiceType.Plugin);
   return t;
+}
+
+interface DomLike { nodeName: string; parentNode: DomLike | null }
+const domino = createRequire(require.resolve("turndown"))("@mixmark-io/domino") as {
+  createDocument(html: string): { querySelectorAll(selector: string): ArrayLike<DomLike> };
+};
+
+/**
+ * Does the input hold a table with no td/th of its own (0.9.57 empty-table class)? Parsed exactly as
+ * turndown parses it, and decided bottom-up — each cell marks its NEAREST enclosing table — so it
+ * is independent of the vendored firstRow()/hasOwnCell(), which walk top-down from the table.
+ */
+function hasTableWithoutOwnCell(html: string): boolean {
+  const doc = domino.createDocument(`<x-turndown id="turndown-root">${html}</x-turndown>`);
+  const tablesWithCell = new Set<DomLike>();
+  for (const cell of Array.from(doc.querySelectorAll("td, th"))) {
+    let n = cell.parentNode;
+    while (n && n.nodeName !== "TABLE") n = n.parentNode;
+    if (n) tablesWithCell.add(n);
+  }
+  return Array.from(doc.querySelectorAll("table")).some((t) => !tablesWithCell.has(t));
 }
 
 /** Table-shaped fragments: rows of th/td with whitespace, align, nested markup, thead/tbody/tfoot. */
@@ -64,19 +87,37 @@ describe("round 8: vendored turndown == installed turndown 7.2.4", () => {
   });
 
   const cases = [...differentialCorpus(0x7d8), ...fuzzFragments(0x7ab1e, 1000, 60, TABLE_TOKENS)];
-  it(`whole converter (html.ts options + GFM) on corpus + 3,000 seeded fragments + 1,000 table fragments (${cases.length} cases): 0 differences`, () => {
+  // 0.9.57 (P1-B): the vendored GFM plugin fixes upstream 1.0.2's empty-table crash (header item 3
+  // of src/vendor/turndown-plugin-gfm.ts), so the two converters may differ on exactly one class:
+  // inputs holding a table with no cell of its own. There upstream throws ("reading 'parentNode'")
+  // or emits the cell-less table as literal HTML; the vendored copy renders it as a blank block.
+  // Every other input must still convert byte-identically.
+  it(`whole converter (html.ts options + GFM) on corpus + 3,000 seeded fragments + 1,000 table fragments (${cases.length} cases): 0 differences outside the empty-table fix`, () => {
     expect(cases.length).toBeGreaterThanOrEqual(4000 + 50);
     const upstream = converter(UpstreamTurndown, gfm);
     const vendored = converter(VendoredTurndown, vendoredGfm);
     const diffs: string[] = [];
+    const vendoredThrows: string[] = [];
+    let identical = 0;
+    let emptyTableFixes = 0;
     for (const html of cases) {
       let a: string, b: string;
       try { a = upstream.turndown(html); } catch (e) { a = `THROW ${(e as Error).message}`; }
       try { b = vendored.turndown(html); } catch (e) { b = `THROW ${(e as Error).message}`; }
-      if (a !== b) diffs.push(JSON.stringify(html).slice(0, 160));
+      if (a === b) { identical++; continue; }
+      const crash = a.startsWith("THROW") && a.includes("reading 'parentNode'");
+      if (!b.startsWith("THROW") && (crash || !a.startsWith("THROW")) && hasTableWithoutOwnCell(html)) {
+        emptyTableFixes++;
+        continue;
+      }
+      (b.startsWith("THROW") ? vendoredThrows : diffs).push(JSON.stringify(html).slice(0, 160));
     }
+    expect(vendoredThrows.slice(0, 5)).toEqual([]);
     expect(diffs.slice(0, 5)).toEqual([]);
     expect(diffs.length).toBe(0);
+    // the pin stays broad, and the fixed class is really exercised (upstream throws on ~300 of them)
+    expect(identical).toBeGreaterThanOrEqual(4000);
+    expect(emptyTableFixes).toBeGreaterThan(0);
   });
 
   it("edgeWhitespace: all six groups equal the old regex — exhaustive to length 5 + 5,000 seeded strings", () => {

@@ -1,3 +1,4 @@
+import { isGoogleRedirectWrapperUrl } from "./google_redirect.js";
 /** Registry of known domains and their optimal fetch method.
  *  Used to skip the auto-detection probe and go straight to the best strategy.
  */
@@ -125,8 +126,19 @@ export const DOMAIN_REGISTRY = {
     "dashboard.novada.com": { method: "browser", note: "Auth-gated dashboard — requires NOVADA_BROWSER_WS + login session" },
     "mcp.novada.com": { method: "static", note: "Hosted MCP endpoint — static JSON/SSE responses" },
 };
-/** Look up optimal fetch method for a URL. Returns null if domain unknown. */
+/** Look up optimal fetch method for a URL. Returns null if domain unknown.
+ *
+ *  Also null for a Google click-tracking wrapper (`google.<cc>/url`, `/goto`,
+ *  see `isGoogleRedirectWrapperUrl`): it is a hop to another site, not a
+ *  google.com page, so the `google.com` render pin (search anti-bot) does not
+ *  describe it. Callers then run the normal auto ladder (static race first,
+ *  render only after a block-class failure), which is what these reads got
+ *  until 0.9.57 review L1 rebuilt every `redirect_url` on www.google.com (the
+ *  upstream google.com.hk host was never in the registry). Render is billed
+ *  per request to the caller; the static tier is far cheaper. */
 export function lookupDomain(url) {
+    if (isGoogleRedirectWrapperUrl(url))
+        return null;
     let hostname;
     try {
         hostname = new URL(url).hostname.toLowerCase().replace(/^www\./, "");

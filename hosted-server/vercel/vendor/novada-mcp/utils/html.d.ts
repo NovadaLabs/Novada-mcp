@@ -82,6 +82,20 @@ export declare function stripBoilerplate(markdown: string): string;
  */
 export declare function hasSubstantiveContent(cleanedMarkdown: string): boolean;
 /**
+ * Number of `[text](url)` links in markdown: exactly
+ * `(markdown.match(/\[[^\]]+\]\([^)]+\)/g) ?? []).length`, in linear time.
+ * That regex restarts at every "[" and rescans to the next "]" (or to the end), so a run of "["
+ * with no "]", or of "[a](" with no ")", costs O(n^2): 64 KB of "[" blocked the event loop for
+ * ~15 s (0.9.57 verify F1). The match is unique: `[^\]]+` cannot cross a "]", so only the FIRST
+ * "]" after a "[" can close it, and only the first ")" after its "(". Each indexOf below covers a
+ * range that no later search revisits, so the scan is O(n).
+ */
+declare function countMarkdownLinks(markdown: string): number;
+/** Test seam (0.9.57): the linear link counter, for the differential test against the old regex. */
+export declare const __linearScans: {
+    countMarkdownLinks: typeof countMarkdownLinks;
+};
+/**
  * Score the quality of an extraction result.
  *
  * NOV-565: splits the historical single `score` into two orthogonal signals so
@@ -145,4 +159,5 @@ export declare function detectKuferAvailability($: CheerioAPI, pageUrl: string):
  * Falls back to standard paragraph-boundary truncation when no table is at risk.
  */
 export declare function truncatePreservingTable(content: string, maxChars: number): string;
+export {};
 //# sourceMappingURL=html.d.ts.map

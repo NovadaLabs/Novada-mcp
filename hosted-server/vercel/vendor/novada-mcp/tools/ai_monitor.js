@@ -111,6 +111,19 @@ export async function novadaAiMonitor(params, apiKey) {
                     const sentiment = classifySentiment(fullText, brand);
                     const claims = extractClaims(fullText, brand);
                     const competitors = extractCompetitorMentions(fullText, brand);
+                    // 0.9.57: resolveSearchResults keeps a result whose Google redirect
+                    // could not be resolved (or that upstream sent without a link) with
+                    // url "" and url_unavailable:true — say so instead of omitting the
+                    // source line (same contract and wording as novada_search).
+                    const flagged = results[0];
+                    const sourceRedirect = !topUrl && typeof flagged.redirect_url === "string" && flagged.redirect_url !== ""
+                        ? flagged.redirect_url
+                        : undefined;
+                    const sourceUnavailable = !topUrl
+                        ? (flagged.url_unavailable_reason === "no_link"
+                            ? "upstream returned no link for this result"
+                            : "Google's redirect link could not be resolved")
+                        : undefined;
                     return {
                         model: task.model,
                         query_used: task.query,
@@ -118,6 +131,8 @@ export async function novadaAiMonitor(params, apiKey) {
                         key_claims: claims,
                         competitor_mentions: competitors,
                         source_url: topUrl || null,
+                        ...(sourceUnavailable ? { source_url_unavailable: sourceUnavailable } : {}),
+                        ...(sourceRedirect ? { source_redirect_url: sourceRedirect } : {}),
                         snippet: (results[0].description || results[0].snippet || "").slice(0, 200),
                     };
                 })(),
@@ -199,6 +214,12 @@ export async function novadaAiMonitor(params, apiKey) {
             lines.push(`query: ${m.query_used}`);
             if (m.source_url)
                 lines.push(`source: ${m.source_url}`);
+            else if (m.source_url_unavailable)
+                lines.push(`source: unavailable (url_unavailable — ${m.source_url_unavailable})`);
+            // 0.9.57 follow-up: labelled as a redirect, never as the source.
+            if (!m.source_url && m.source_redirect_url) {
+                lines.push(`redirect_url: ${m.source_redirect_url} (Google redirect — reaches the page when followed, e.g. novada_extract; not the source address)`);
+            }
             // G-2: `snippet`/`key_claims` are fetched SERP text only when sentiment !==
             // "not_found" — that value also doubles as OUR OWN synthetic message ("No
             // results found for this query.", "Search failed: invalid or missing API
@@ -228,6 +249,9 @@ export async function novadaAiMonitor(params, apiKey) {
         lines.push(`## Agent Hints`);
         lines.push(`- To track changes over time, run novada_ai_monitor periodically and compare results`);
         lines.push(`- For deeper analysis on any source URL, use novada_extract`);
+        if (mentions.some((m) => !m.source_url && m.source_redirect_url)) {
+            lines.push(`- Mentions without a source url have redirect_url: a Google redirect that reaches the page when followed (e.g. novada_extract redirect_url); it is not the destination address.`);
+        }
         lines.push(`- To monitor competitor brands, run novada_ai_monitor with their brand name`);
     }
     lines.push(``);
