@@ -1,0 +1,56 @@
+<!doctype html>
+<!--
+  SYNTHESIZED fixture (patch 0.9.57, P1-B). Not a copy of an Amazon page: a product-page skeleton that
+  reproduces only the shape that crashed HTML->markdown on 2026-12-14 (CL lane X08,
+  https://www.amazon.com/dp/B0CHWRXH8B): an EMPTY key-value table
+  <table id="productDetails_detailBullets_sections1" class="a-keyvalue prodDetTable">  </table>
+  next to a non-empty one. The ids/classes are the only strings taken from the real page
+  (CL-claude/logs/repro-amazon-empty-table.txt); all text below is made up.
+-->
+<html lang="en-us">
+<head>
+  <meta charset="utf-8">
+  <title>Example Wireless Earbuds, Bluetooth 5.3, 30h Battery : Electronics</title>
+</head>
+<body>
+  <div id="a-page">
+    <div id="dp" class="electronics en_US">
+      <div id="dp-container">
+        <div id="centerCol" class="centerColAlign">
+          <div id="titleSection">
+            <h1 id="title" class="a-size-large a-spacing-none">
+              <span id="productTitle" class="a-size-large product-title-word-break">Example Wireless Earbuds, Bluetooth 5.3, 30h Battery</span>
+            </h1>
+          </div>
+          <div id="feature-bullets" class="a-section a-spacing-medium a-spacing-top-small">
+            <h2>About this item</h2>
+            <ul class="a-unordered-list a-vertical a-spacing-mini">
+              <li><span class="a-list-item">Long battery life: up to thirty hours of playback with the charging case, and a quick ten minute charge gives two more hours.</span></li>
+              <li><span class="a-list-item">Clear calls: four microphones with noise reduction keep your voice clear in busy streets, offices and trains.</span></li>
+              <li><span class="a-list-item">Comfortable fit: three sizes of soft ear tips are included so the earbuds stay in place during workouts and commutes.</span></li>
+            </ul>
+          </div>
+        </div>
+        <div id="prodDetails" class="a-section">
+          <h2>Product information</h2>
+          <div class="a-row a-spacing-top-base">
+            <div class="a-column a-span6">
+              <h3>Technical Details</h3>
+              <table id="productDetails_techSpec_section_1" class="a-keyvalue prodDetTable" role="presentation">
+                <tbody>
+                  <tr><th class="a-color-secondary a-size-base prodDetSectionEntry">Brand</th><td class="a-size-base prodDetAttrValue">ExampleAudio</td></tr>
+                  <tr><th class="a-color-secondary a-size-base prodDetSectionEntry">Connectivity</th><td class="a-size-base prodDetAttrValue">Bluetooth 5.3</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="a-column a-span6 a-span-last">
+              <h3>Additional Information</h3>
+              <table id="productDetails_detailBullets_sections1" class="a-keyvalue prodDetTable">  </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

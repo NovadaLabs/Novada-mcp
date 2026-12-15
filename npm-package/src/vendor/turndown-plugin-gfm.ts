@@ -14,6 +14,14 @@
  *   1. ESM exports instead of CommonJS.
  *   2. cell(): `indexOf(...) === 0` -> `parentNode.firstChild === node` (the same test, O(1)).
  *
+ * Bug fix from upstream 1.0.2, marked "NOVADA 0.9.57" (the only output change; pinned by
+ * tests/utils/gfm-empty-table-0957.test.ts, and the equivalence test exempts exactly this class):
+ *   3. EMPTY TABLES. The table rule and the keep rule read `node.rows[0]` unguarded, so a table
+ *      with no rows (`<table></table>`, whitespace only, an empty <thead>/<tbody>) threw in
+ *      isHeadingRow and failed the whole page's conversion (Amazon product pages, 2026-12-14).
+ *      Every `rows[...]` read now goes through firstRow(); a table none of whose own rows holds a
+ *      cell renders as a blank block (no text, no literal <table></table>).
+ *
  * ---------------------------------------------------------------------------------------------
  * MIT License
  *
@@ -109,8 +117,12 @@ rules.tableRow = {
 rules.table = {
   // Only convert tables with a heading row.
   // Tables with no heading row are kept using `keep` (see below).
+  // NOVADA 0.9.57: was `node.nodeName === 'TABLE' && isHeadingRow(node.rows[0])`, which threw on a
+  // table without rows. An empty table (firstRow() === null) is converted here too, never kept.
   filter: function (node) {
-    return node.nodeName === 'TABLE' && isHeadingRow(node.rows[0])
+    if (node.nodeName !== 'TABLE') return false
+    var row = firstRow(node);
+    return row === null || isHeadingRow(row)
   },
 
   replacement: function (content) {
@@ -144,6 +156,41 @@ function isHeadingRow (tr) {
   )
 }
 
+// NOVADA 0.9.57 (P1-B, empty-table crash): the ONE place this file reads `rows[...]`; every rule
+// that needs a table's first row gets it here. Returns the table's first row (exactly upstream's
+// `node.rows[0]`), or null when the table is EMPTY: none of its own rows holds a td/th (no rows at
+// all, or rows holding only whitespace). The rules send an empty table to the table rule, never to
+// `keep`, so it renders as a blank block, like an empty <div>: no text, no literal <table></table>
+// (a caption's text, if any, is kept).
+function firstRow (table) {
+  return hasOwnCell(table) ? table.rows[0] : null
+}
+
+// The table's own rows are its tr children and the tr children of its thead/tbody/tfoot (spec
+// `table.rows`). They are walked directly, not through domino's `rows`/`cells`, which are
+// descendant queries that include nested tables' rows and cells: calling those on every table
+// would cost O(nesting depth x size). Here each node is visited only by the table that owns it
+// (linear overall), and a non-empty table usually answers at its first row.
+function hasOwnCell (table) {
+  for (var child = table.firstChild; child; child = child.nextSibling) {
+    if (child.nodeName === 'TR') {
+      if (rowHasCell(child)) return true
+    } else if (child.nodeName === 'THEAD' || child.nodeName === 'TBODY' || child.nodeName === 'TFOOT') {
+      for (var tr = child.firstChild; tr; tr = tr.nextSibling) {
+        if (tr.nodeName === 'TR' && rowHasCell(tr)) return true
+      }
+    }
+  }
+  return false
+}
+
+function rowHasCell (tr) {
+  for (var node = tr.firstChild; node; node = node.nextSibling) {
+    if (node.nodeName === 'TD' || node.nodeName === 'TH') return true
+  }
+  return false
+}
+
 function isFirstTbody (element) {
   var previousSibling = element.previousSibling;
   return (
@@ -167,8 +214,13 @@ function cell (content, node) {
 }
 
 function tables (turndownService) {
+  // NOVADA 0.9.57: was `node.nodeName === 'TABLE' && !isHeadingRow(node.rows[0])` — the second
+  // unguarded read (guarding only the table rule still threw here). Exactly the complement of the
+  // table rule's filter: a non-empty table without a heading row.
   turndownService.keep(function (node) {
-    return node.nodeName === 'TABLE' && !isHeadingRow(node.rows[0])
+    if (node.nodeName !== 'TABLE') return false
+    var row = firstRow(node);
+    return row !== null && !isHeadingRow(row)
   });
   for (var key in rules) turndownService.addRule(key, rules[key]);
 }
