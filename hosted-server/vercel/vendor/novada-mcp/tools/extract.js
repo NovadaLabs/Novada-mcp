@@ -816,6 +816,22 @@ const BLOCK_PAGE_VENDOR_ADVICE = {
 function blockPageSkipsTierRetry(block) {
     return Object.prototype.hasOwnProperty.call(BLOCK_PAGE_VENDOR_ADVICE, block.vendor);
 }
+/**
+ * 0.9.58 (REVIEW-r2 M1, class fix): the address that judges a page's HTML for the block-page table's
+ * host-predicated rows (Google's interstitials) — ALWAYS the address of the fetch that produced that
+ * HTML, never another tier's. Render and browser fetch the requested URL afresh, so the static leg's
+ * final URL says nothing about their pages. One row per tier; extending = a new row.
+ */
+export const PAGE_ADDRESS_BY_TIER = {
+    // Direct and proxy legs: the requested URL + the final URL THAT leg reported after redirects.
+    static: (a) => ({ url: a.requestedUrl, finalUrl: a.staticFinalUrl }),
+    // Web Unblocker: fetches the requested URL; it reports no final URL.
+    render: (a) => ({ url: a.requestedUrl }),
+    // Browser API: fetches the requested URL; it reports no final URL.
+    browser: (a) => ({ url: a.requestedUrl }),
+    // archive.org: the snapshot URL it fetched + the final URL that fetch reported.
+    wayback: (a) => ({ url: a.waybackUrl, finalUrl: a.waybackFinalUrl }),
+};
 /** Attach the block-page verdict to a render-tier error (no-op when the page was not a block page). */
 function withBlockPage(err, block, browserTried) {
     return block ? Object.assign(err, { blockPage: block, browserTried }) : err;
@@ -2390,16 +2406,34 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
     // at all (e.g. a JS-redirect, or a server that 200s a generic page without a 3xx) is
     // a known, documented scope limit — not detected by this check.
     let finalUrl = null;
-    /** 0.9.58: the URLs this page came from — the requested URL, plus the final one once the static
-     *  leg disclosed it — for the block-page table's host-predicated rows (utils/http.ts). Read at
-     *  each call, so a check after the static leg sees `finalUrl`. */
-    const pageUrls = () => ({ url: params.url, finalUrl });
-    /** 0.9.58: true when `h` is a block page whose vendor has its own advice (Google's verification,
-     * "unusual traffic" or consent page — BLOCK_PAGE_VENDOR_ADVICE). Such a page ends escalation: no
-     * browser tier is tried for it, so these pages never run more paid tiers than 0.9.57 did. */
-    const isOwnAdviceBlock = (h) => {
-        const b = detectBlockPage(h, pageUrls());
+    /** 0.9.58 (REVIEW-r2 M1): the archive.org fetch's address, set when a Wayback copy becomes the page. */
+    let waybackAddress = null;
+    /** 0.9.58 (REVIEW-r2 M1): the address that judges HTML produced by `tier` (PAGE_ADDRESS_BY_TIER).
+     *  `staticFinalUrl`: the producing static leg's final URL (default: the winning leg's). */
+    const addressOf = (tier, staticFinalUrl = finalUrl) => PAGE_ADDRESS_BY_TIER[tier]({
+        requestedUrl: params.url,
+        staticFinalUrl,
+        waybackUrl: waybackAddress?.url ?? null,
+        waybackFinalUrl: waybackAddress?.finalUrl ?? null,
+    });
+    /** The tier that produced the HTML now in `html` ("render-failed" keeps the static HTML). */
+    const htmlTier = () => waybackAddress !== null ? "wayback" : usedMode === "render" ? "render" : usedMode === "browser" ? "browser" : "static";
+    /** 0.9.58: true when `h`, produced by `tier`, is a block page whose vendor has its own advice
+     * (Google's verification, "unusual traffic" or consent page — BLOCK_PAGE_VENDOR_ADVICE). Such a
+     * page ends escalation: no browser tier is tried for it, so these pages never run more paid tiers
+     * than 0.9.57 did. */
+    const isOwnAdviceBlock = (h, tier) => {
+        const b = detectBlockPage(h, addressOf(tier));
         return b !== null && blockPageSkipsTierRetry(b);
+    };
+    /** 0.9.58 (REVIEW-r2 L1, class): a Google interstitial returned by an ESCALATION fetch (render, or a
+     *  browser fallback) ends the call as status:blocked — the throw extractSingle converts — never a
+     *  render-failed / no_content result, another tier, or an archive.org fallback. */
+    const throwIfOwnAdviceBlock = (h, tier) => {
+        const b = h ? detectBlockPage(h, addressOf(tier)) : null;
+        if (b === null || !blockPageSkipsTierRetry(b))
+            return;
+        throw withBlockPage(makeNovadaError(NovadaErrorCode.URL_UNREACHABLE, `${tier === "render" ? "Render" : "Browser"} returned a bot challenge page (a ${b.vendor} hard-block page — anti_bot: ${b.vendor})`, `url:${params.url} ${tier} returned the ${b.vendor} interstitial page; not escalated further`), b, browserTierTried);
     };
     /** Whether anti-bot was resolved via escalation */
     let antiBotResolved = false;
@@ -2502,11 +2536,11 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
             }
         }
         // F2 / QW-4: Detect bot-challenge pages returned by the Web Unblocker (any size).
-        if (gitbookMdContent === null && typeof html === "string" && detectBotChallenge(html, pageUrls())) {
+        if (gitbookMdContent === null && typeof html === "string" && detectBotChallenge(html, addressOf("render"))) {
             // 0.9.57 (P1-C): a hard-block page names the vendor seen on it (block-page table) in every
             // failure below. The message keeps its "Render returned a bot challenge page" prefix — the
             // F14 render-already-failed check and getSuggestedFix match on it.
-            const renderBlockPage = detectBlockPage(html, pageUrls());
+            const renderBlockPage = detectBlockPage(html, addressOf("render"));
             const renderChallengeMessage = `Render returned a bot challenge page${renderBlockPage ? ` (a ${renderBlockPage.vendor} hard-block page — anti_bot: ${renderBlockPage.vendor})` : ""}`;
             // Review A4: a hard-block page on the render tier ends as a "blocked" failure (status:blocked),
             // not a generic status:failed — extractSingle converts the error (single URL and batch alike).
@@ -2526,6 +2560,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
             }
             if (isBrowserConfigured()) {
                 const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => null);
+                throwIfOwnAdviceBlock(browserHtml, "browser"); // 0.9.58 (REVIEW-r2 L1, class)
                 const best = pickBetterHtml({ html, mode: "render" }, { html: browserHtml ?? "", mode: "browser" }, params.url, useFullPage);
                 if (best.adopted) {
                     html = best.html;
@@ -2591,7 +2626,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
                 fetchWithRetry(params.url, { tool: "extract", headers: { "User-Agent": USER_AGENT }, timeout: 3000 })
                     .then(resp => {
                     const body = typeof resp.data === "string" ? resp.data : null;
-                    if (body && !detectBotChallenge(body, { url: params.url, finalUrl: responseUrlOf(resp) }) && !detectJsHeavyContent(body))
+                    if (body && !detectBotChallenge(body, addressOf("static", responseUrlOf(resp))) && !detectJsHeavyContent(body))
                         return resp;
                     // FIX-A polish: a descriptive rejection reason (not a bare sentinel like
                     // "not-static") so that if this leg ends up inside an AggregateError's
@@ -2689,9 +2724,9 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
         // authoritative for known domains and overrides JS-heavy detection heuristics.
         // NOV-GB1: also skip when the GitBook .md fallback already resolved the content —
         // the synthetic HTML wrapper we built is NOT JS-heavy; avoid a false re-escalation.
-        if (renderMode === "auto" && !domainHint && !html.startsWith("pdf_pages:") && !gitbookMdContent && (detectJsHeavyContent(html) || detectBotChallenge(html, pageUrls()))) {
+        if (renderMode === "auto" && !domainHint && !html.startsWith("pdf_pages:") && !gitbookMdContent && (detectJsHeavyContent(html) || detectBotChallenge(html, addressOf("static")))) {
             // Identify anti-bot provider from the static HTML before escalation
-            detectedAntiBot = identifyAntiBot(html, pageUrls());
+            detectedAntiBot = identifyAntiBot(html, addressOf("static"));
             // Issue #42: batch mode keeps the static result and records why it would have
             // escalated; the static-only continuation below (stillJsHeavy hints, quality
             // framing) then describes the page exactly as an explicit render="static" would.
@@ -2705,15 +2740,20 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
             try {
                 const renderResponse = await fetchWithRender(params.url, apiKey, { tool: "extract", ...(params.country ? { country: params.country } : {}) });
                 const renderHtml = String(renderResponse.data);
-                if (detectBotChallenge(renderHtml, pageUrls())) {
+                if (detectBotChallenge(renderHtml, addressOf("render"))) {
                     // Re-check anti-bot on render result (may differ from static)
-                    detectedAntiBot = detectedAntiBot ?? identifyAntiBot(renderHtml, pageUrls());
+                    detectedAntiBot = detectedAntiBot ?? identifyAntiBot(renderHtml, addressOf("render"));
+                    // 0.9.58 (REVIEW-r2 L1): a Google interstitial from render ends the call as status:blocked —
+                    // the same throw as the render tier's own-advice branch (extractSingle converts it); no
+                    // browser try and no archive.org fallback.
+                    throwIfOwnAdviceBlock(renderHtml, "render");
                     // Render returned a bot challenge page — escalate to browser if available
                     // (0.9.58: never for a Google interstitial — isOwnAdviceBlock)
-                    if (isBrowserConfigured() && !isOwnAdviceBlock(renderHtml)) {
+                    if (isBrowserConfigured() && !isOwnAdviceBlock(renderHtml, "render")) {
                         // #1/#12: browser can throw or return an empty challenge stub. Keep the
                         // static html (still in `html`) when the browser result isn't better.
                         const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
+                        throwIfOwnAdviceBlock(browserHtml, "browser"); // 0.9.58 (REVIEW-r2 L1, class)
                         const best = pickBetterHtml({ html, mode: usedMode }, { html: browserHtml, mode: "browser" }, params.url, useFullPage);
                         html = best.html;
                         usedMode = best.mode;
@@ -2740,6 +2780,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
                     // render also JS-heavy — try full browser
                     // #1/#12: keep the best of {static html, render html, browser html}.
                     const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
+                    throwIfOwnAdviceBlock(browserHtml, "browser"); // 0.9.58 (REVIEW-r2 L1, class)
                     // Compare browser against render (render is JS-heavy but still better than static here).
                     const best = pickBetterHtml({ html: renderHtml, mode: "render" }, { html: browserHtml, mode: "browser" }, params.url, useFullPage);
                     html = best.html;
@@ -2764,6 +2805,9 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
                 }
             }
             catch (err) {
+                // 0.9.58 (REVIEW-r2 L1): the blocked throw above is this call's answer, not a render failure.
+                if (blockPageErrorOf(err))
+                    throw err;
                 // Early exit for SSL/TLS certificate errors — escalation won't fix server-side cert issues
                 const certMsg = err instanceof Error ? err.message : String(err);
                 const isCertError = certMsg?.includes('CERT_') || certMsg?.includes('SSL') || certMsg?.includes('certificate');
@@ -2773,10 +2817,11 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
                 // render threw — try Browser API if available
                 // (0.9.58: not when the static page is a Google interstitial — isOwnAdviceBlock)
                 renderError = err instanceof Error ? err.message : String(err);
-                if (isBrowserConfigured() && !isOwnAdviceBlock(html)) {
+                if (isBrowserConfigured() && !isOwnAdviceBlock(html, "static")) {
                     // #1/#12: browser can also fail/return empty. Keep the static html (in `html`)
                     // when the browser result isn't better, instead of returning near-empty.
                     const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
+                    throwIfOwnAdviceBlock(browserHtml, "browser"); // 0.9.58 (REVIEW-r2 L1, class)
                     const best = pickBetterHtml({ html, mode: usedMode }, { html: browserHtml, mode: "browser" }, params.url, useFullPage);
                     html = best.html;
                     usedMode = best.adopted ? best.mode : "render-failed";
@@ -2964,7 +3009,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
     // 0.9.57 (P1-C review A6): a hard-block page is not a win for its tier — pinning it would start
     // every later call on this host at that tier. The verdict is computed ONCE on the ladder's HTML
     // (PDF text and the GitBook .md fallback excluded) and reused by the html/text formats below.
-    const ladderBlockPage = gitbookMdContent === null && !html.startsWith("pdf_pages:") ? detectBlockPage(html, pageUrls()) : null;
+    const ladderBlockPage = gitbookMdContent === null && !html.startsWith("pdf_pages:") ? detectBlockPage(html, addressOf(htmlTier())) : null;
     /** The honest failure for a block page served on this call (see buildBlockPageFailure).
      *  `renderEscalated`: the quality gate's own render escalation ran (declared further down). */
     const blockPageFailure = (block, renderEscalated) => {
@@ -3170,7 +3215,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
                 // instead of the short-but-complete rescue green-lighting the static shell.
                 escalationError = "render escalation returned a non-HTML response";
             }
-            else if (detectBotChallenge(renderResponse.data, pageUrls())) {
+            else if (detectBotChallenge(renderResponse.data, addressOf("render"))) {
                 // F14: render responded with a bot-challenge interstitial — same as above:
                 // the real page was NOT verified; do not let the static shell read as success.
                 escalationError = "render escalation returned a bot-challenge page";
@@ -3220,7 +3265,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
                     stillJsHeavy = false;
                     autoEscalated = true;
                     autoEscalatedTo = "render";
-                    detectedAntiBot = detectedAntiBot ?? identifyAntiBot(html, pageUrls());
+                    detectedAntiBot = detectedAntiBot ?? identifyAntiBot(html, addressOf("render"));
                     antiBotResolved = detectedAntiBot !== null;
                 }
             }
@@ -3234,6 +3279,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
         if (quality.score < 40 && !quality.content_present && isBrowserConfigured()) {
             try {
                 const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms });
+                throwIfOwnAdviceBlock(browserHtml, "browser"); // 0.9.58 (REVIEW-r2 L1, class)
                 // NOV-577: one parse of the browser HTML, shared across the readers in this branch.
                 const $browser = cheerio.load(browserHtml);
                 // F15: classified throw on parser crash — caught by this branch's own catch
@@ -3267,11 +3313,15 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
                     stillJsHeavy = false;
                     autoEscalated = true;
                     autoEscalatedTo = "browser";
-                    detectedAntiBot = detectedAntiBot ?? identifyAntiBot(browserHtml, pageUrls());
+                    detectedAntiBot = detectedAntiBot ?? identifyAntiBot(browserHtml, addressOf("browser"));
                     antiBotResolved = true;
                 }
             }
-            catch { /* keep previous result */ }
+            catch (e) {
+                if (blockPageErrorOf(e))
+                    throw e; // 0.9.58: the blocked answer, not a browser failure
+                /* keep previous result */
+            }
         }
         // INC-199: If quality is still low after all escalation attempts, mark as failed
         // NOV-565: don't flag escalation_failed when the page actually has content.
@@ -3337,6 +3387,7 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
                     if (quality.score === 0 && wbMain.length > 0)
                         quality.score = 1;
                     waybackFallback = true;
+                    waybackAddress = { url: archiveUrl, finalUrl: responseUrlOf(wbResponse) };
                     waybackCapture = waybackCaptureOf(wbHtml, wbResponse.request?.res?.responseUrl ?? null, params.url);
                     // PARAM-HONESTY: archive.org is fetched via fetchViaProxy with no country
                     // option — served content no longer reflects any earlier country-aware
@@ -3437,10 +3488,10 @@ async function extractSingleInner(params, apiKey, tierAttemptLog = [], runOpts) 
     // HTML this call ended up serving — static, render, browser (the browser tier has no check of its
     // own) or a Wayback capture. isChallengePage below only ever blocked the short-page rescue, which
     // a ~130-word block page never needed: it cleared content_present and came out content_ok:true.
-    const blockPage = gitbookMdContent === null && pdfPages === null ? detectBlockPage(html, pageUrls()) : null;
+    const blockPage = gitbookMdContent === null && pdfPages === null ? detectBlockPage(html, addressOf(htmlTier())) : null;
     const isChallengePage = blockPage !== null ||
         detectedAntiBot !== null ||
-        (typeof html === "string" && detectBotChallenge(html, pageUrls())) ||
+        (typeof html === "string" && detectBotChallenge(html, addressOf(htmlTier()))) ||
         boilerplateOnlyPage;
     // F14 (2026-09-10 audit): the render escalation's FETCH itself failed or returned an
     // unverifiable body (thrown 401/5xx, bot-challenge interstitial, non-HTML). Distinct
