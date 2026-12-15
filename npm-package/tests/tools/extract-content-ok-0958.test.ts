@@ -54,10 +54,28 @@ describe("0958 F2 — extract's structured content_ok verdict for in-process cal
     }
   });
 
-  it("a raw text/plain passthrough gives NO verdict (null) — extract computes no content_ok there", async () => {
-    mockedAxios.get.mockResolvedValue(resp("Python 3.15 release notes. Lazy imports and a frozendict builtin.", { "content-type": "text/plain" }));
-    const { value, contentOk } = await withContentOk(() => novadaExtract({ url: "https://raw.example.org/notes.txt", format: "markdown" }, API_KEY));
+  // Review M1: a raw text/markdown/JSON passthrough prints no content_ok, but it records a
+  // verdict (non-empty and not a boilerplate stub), so research does not drop RFC .txt files,
+  // raw .md files or llms.txt. The visible passthrough output is unchanged (no content_ok line).
+  it.each([
+    ["an on-topic .txt (text/plain)", true, "notes.txt", "text/plain; charset=utf-8", "Python 3.15 release notes.\nLazy imports and a frozendict builtin are the headline features.\n"],
+    ["a raw .md (text/markdown)", true, "README.md", "text/markdown", "# Python 3.15\n\nPython 3.15 is the latest stable release, with lazy imports.\n"],
+    ["a JSON body (application/json)", true, "latest.json", "application/json", JSON.stringify({ version: "3.15.0", summary: "Python 3.15 is the latest stable release." })],
+    ["an empty text/plain body", false, "empty.txt", "text/plain", ""],
+    ["a \"502 Bad Gateway\" text body", false, "bad.txt", "text/plain", "502 Bad Gateway"],
+    ["a cookie-wall text body", false, "cookies.md", "text/markdown", "We use cookies to improve your experience. Accept all or manage preferences."],
+  ])("raw passthrough: %s → content_ok:%s, output format unchanged", async (_label, expected, file, type, body) => {
+    mockedAxios.get.mockResolvedValue(resp(body, { "content-type": type }));
+    const { value, contentOk } = await withContentOk(() => novadaExtract({ url: `https://raw.example.org/${file}`, format: "markdown" }, API_KEY));
     expect(isToolFailure(value)).toBe(false);
+    expect(value).not.toContain("content_ok");
+    expect(contentOk).toBe(expected);
+  });
+
+  it("a failure before any verdict line gives no verdict (null)", async () => {
+    mockedAxios.get.mockRejectedValue(Object.assign(new Error("getaddrinfo ENOTFOUND nowhere.example.org"), { code: "ENOTFOUND" }));
+    const { value, contentOk } = await withContentOk(() => novadaExtract({ url: "https://nowhere.example.org/x", format: "markdown", render: "static" }, API_KEY));
+    expect(isToolFailure(value)).toBe(true);
     expect(contentOk).toBeNull();
   });
 

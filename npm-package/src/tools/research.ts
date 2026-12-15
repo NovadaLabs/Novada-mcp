@@ -1138,7 +1138,7 @@ interface TopSourceRead {
   url: string;     // the citation (a landed destination, or "via Google redirect: …")
   snippet: string; // the search snippet
   /** ok = not a failure AND extract's structured content_ok:true; not_ok = not a failure, but
-   *  content_ok:false or no verdict (archive copy, thin or block page, raw passthrough);
+   *  content_ok:false (archive copy, thin or block page, empty or stub raw text) or no verdict;
    *  failed = a toolFailure()-marked result or a throw. */
   read: "ok" | "not_ok" | "failed";
   content?: string; // the cleaned page body — only when read === "ok"

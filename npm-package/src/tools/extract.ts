@@ -26,13 +26,20 @@ export { detectJsHeavyContent } from "../utils/index.js";
 // printed as header text, which a consumer must never parse (same rule as isToolFailure:
 // a structured signal, not the heading). This hands the VALUE to the caller instead, through
 // a per-call async context: no change to novadaExtract's signature, output or calls.
+// The raw text/markdown/JSON passthrough returns print no content_ok at all; they record
+// rawPassthroughContentOk (review M1), so every success return of a single-URL call has a verdict.
 const contentOkSlot = new AsyncLocalStorage<{ contentOk: boolean | null }>();
 
 /**
  * Runs `run` (one in-process single-URL novadaExtract call) and returns its value together
- * with extract's own content_ok verdict for that call. `contentOk` is null when the call gave
- * no verdict: a failure, or a raw text/markdown/JSON passthrough, which computes none. Each
- * call has its own slot, so concurrent calls never see each other's verdict.
+ * with extract's own content_ok verdict for that call. Each call has its own slot, so
+ * concurrent calls never see each other's verdict.
+ *
+ * The verdict is only meaningful for a NON-failure result: check isToolFailure() on the value
+ * first (research does). `contentOk` is null when the call ended before any verdict (a fetch
+ * error, a redirect-away, a ceiling abort). A failure returned AFTER the verdict line (the
+ * boilerplate-stub and block-page failures in the final quality gate) leaves false recorded.
+ * Batch calls (2+ URLs) share one slot and must not be run inside this.
  */
 export async function withContentOk<T>(run: () => Promise<T>): Promise<{ value: T; contentOk: boolean | null }> {
   const slot: { contentOk: boolean | null } = { contentOk: null };
@@ -46,6 +53,14 @@ export async function withContentOk<T>(run: () => Promise<T>): Promise<{ value: 
 export function recordContentOk(contentOk: boolean): void {
   const slot = contentOkSlot.getStore();
   if (slot) slot.contentOk = contentOk;
+}
+
+/** 0.9.58 (review M1): the content_ok verdict of a raw text/markdown/JSON passthrough, whose
+ *  output prints no quality or content_ok value. Its body IS the live page, verbatim, so it is
+ *  usable when it is non-empty and not a boilerplate stub (a "502 Bad Gateway" or
+ *  cookie-wall body: the same signature table the HTML path's boilerplate check uses). */
+function rawPassthroughContentOk(body: string): boolean {
+  return body.trim().length > 0 && !hasBoilerplateOnlySignature(body);
 }
 
 /**
@@ -2624,6 +2639,7 @@ async function extractSingleInner(
       if (body.trimStart().startsWith("<")) {
         html = body;
       } else {
+        recordContentOk(rawPassthroughContentOk(body)); // 0.9.58 (review M1)
         return { terminal: true, value: formatJsonExtract(params.url, "render", body, params.max_chars, params.format) };
       }
     } else if (typeof response.data === "string" && (contentType.includes("text/markdown") || (contentType.includes("text/plain") && !bodyLooksLikeHtml(response.data)))) {
@@ -2631,6 +2647,7 @@ async function extractSingleInner(
       // never run them through Turndown (see formatMarkdownExtract's doc comment).
       const body = response.data;
       const isMarkdownCT = contentType.includes("text/markdown");
+      recordContentOk(rawPassthroughContentOk(body)); // 0.9.58 (review M1)
       return { terminal: true, value: formatMarkdownExtract(params.url, "render", body, params.max_chars, params.format, isMarkdownCT || looksLikeMarkdown(body), contentType) };
     } else {
       if (typeof response.data !== "string") {
@@ -2804,6 +2821,7 @@ async function extractSingleInner(
       if (body.trimStart().startsWith("<")) {
         html = body;
       } else {
+        recordContentOk(rawPassthroughContentOk(body)); // 0.9.58 (review M1)
         return { terminal: true, value: formatJsonExtract(params.url, "static", body, params.max_chars, params.format) };
       }
     } else if (typeof r.data === "string" && (contentType.includes("text/markdown") || (contentType.includes("text/plain") && !bodyLooksLikeHtml(r.data)))) {
@@ -2815,6 +2833,7 @@ async function extractSingleInner(
       // bodyLooksLikeHtml so it falls through to real HTML extraction (review HIGH).
       const body = r.data;
       const isMarkdownCT = contentType.includes("text/markdown");
+      recordContentOk(rawPassthroughContentOk(body)); // 0.9.58 (review M1)
       return { terminal: true, value: formatMarkdownExtract(params.url, "static", body, params.max_chars, params.format, isMarkdownCT || looksLikeMarkdown(body), contentType) };
     } else {
       if (typeof r.data !== "string") {
