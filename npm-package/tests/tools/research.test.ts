@@ -219,9 +219,10 @@ describe("novadaResearch source-material assembly", () => {
       ])
     );
     // Rich, on-topic article body so full-content extraction fires.
+    // 0.9.58 (F2): research reads extract's own content_ok verdict; a page under extract's 200-char/50-word bar is content_ok:false (thin) and counts snippet-only, so this readable-article fixture carries one more on-topic sentence.
     mockedAxios.get.mockResolvedValue(
       extractResponse(
-        "<article><h1>Quantum Computing</h1><p>Quantum computing uses qubits that can exist in superposition, unlike classical bits which are strictly 0 or 1. Entanglement lets qubits share state so that operating on one instantly affects another. These properties let quantum computers explore many solutions in parallel for certain problems.</p></article>"
+        "<article><h1>Quantum Computing</h1><p>Quantum computing uses qubits that can exist in superposition, unlike classical bits which are strictly 0 or 1. Entanglement lets qubits share state so that operating on one instantly affects another. These properties let quantum computers explore many solutions in parallel for certain problems. Researchers expect quantum computing to help with chemistry simulation, optimisation and cryptography, although today's machines are still small and noisy.</p></article>"
       )
     );
 
@@ -243,7 +244,8 @@ describe("novadaResearch source-material assembly", () => {
     );
     mockedAxios.get.mockResolvedValue(
       extractResponse(
-        "<article><p>The main difference between HTTP/2 and HTTP/3 is the transport layer. HTTP/2 runs over TCP while HTTP/3 runs over QUIC, which is built on UDP. QUIC removes the head-of-line blocking that affects HTTP/2 under packet loss, and it establishes secure connections in a single round trip.</p></article>"
+        // 0.9.58 (F2): research reads extract's own content_ok verdict; a page under extract's 200-char/50-word bar is content_ok:false (thin) and counts snippet-only, so this readable-article fixture carries one more on-topic sentence.
+        "<article><p>The main difference between HTTP/2 and HTTP/3 is the transport layer. HTTP/2 runs over TCP while HTTP/3 runs over QUIC, which is built on UDP. QUIC removes the head-of-line blocking that affects HTTP/2 under packet loss, and it establishes secure connections in a single round trip. HTTP/3 connections also survive a change of network, such as a phone moving from Wi-Fi to mobile data, because QUIC identifies a connection by its ID rather than by its address.</p></article>"
       )
     );
 
