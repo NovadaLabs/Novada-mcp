@@ -489,12 +489,16 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
               // 0.9.57 (P1-C): a "blocked" entry (buildBlockPageFailure — our own text, none of the
               // page) carries its agent_instruction; lift it to the entry's header line so the
               // 500-char snippet cannot cut it, and add no contradicting generic suggested_fix.
-              const instruction = skip
-                ? skipInstruction(skip)
-                : reason === "ceiling_timeout"
-                  ? buildCeilingInstruction(url, noEscalationBatch)
-                  : reason === "blocked"
-                    ? (/^agent_instruction: (.+)$/m.exec(message)?.[1] ?? null)
+              // 0.9.58 (review L2): blocked wins over a recorded skip — in batch auto mode a block
+              // page also records a skipped escalation, and its header must still say status:blocked
+              // (the entry keeps escalation_skipped:true and its place in the follow-up list).
+              const blockedInstruction = reason === "blocked" ? (/^agent_instruction: (.+)$/m.exec(message)?.[1] ?? null) : null;
+              const instruction = blockedInstruction !== null
+                ? blockedInstruction
+                : skip
+                  ? skipInstruction(skip)
+                  : reason === "ceiling_timeout"
+                    ? buildCeilingInstruction(url, noEscalationBatch)
                     : null;
               return { i, url, content: batchErrorContent(url, message, message, instruction !== null), ok: false, skip, instruction };
             }
@@ -1571,6 +1575,11 @@ function formatMarkdownExtract(
  *  redirecting to is a new row here, not a new branch. */
 const GENERIC_RESCUE_HOSTS = ["web.archive.org", "archive.ph", "archive.today", "cachedview.nl", "webcache.googleusercontent.com"];
 
+/** The URL a fetch response came from after redirects (follow-redirects' responseUrl), when disclosed. */
+function responseUrlOf(resp: unknown): string | null {
+  return (resp as { request?: { res?: { responseUrl?: string } } } | null)?.request?.res?.responseUrl ?? null;
+}
+
 /**
  * True when the fetch landed somewhere that is clearly NOT the requested resource —
  * scoped NARROWLY to two shapes so the extremely common, entirely legitimate case of a
@@ -1592,11 +1601,6 @@ const GENERIC_RESCUE_HOSTS = ["web.archive.org", "archive.ph", "archive.today", 
  * fires on a HOST that is itself in the rescue table (a scheme/www/trailing-slash
  * change alone never changes which host is in that table).
  */
-/** The URL a fetch response came from after redirects (follow-redirects' responseUrl), when disclosed. */
-function responseUrlOf(resp: unknown): string | null {
-  return (resp as { request?: { res?: { responseUrl?: string } } } | null)?.request?.res?.responseUrl ?? null;
-}
-
 function isRedirectedAwayFromRequestedPage(requestedUrl: string, finalUrl: string | null): boolean {
   if (!finalUrl) return false; // no redirect disclosed by the static leg — never guess
   let req: URL, fin: URL;
@@ -2779,7 +2783,7 @@ async function extractSingleInner(
     // adapter discloses it (axios's Node adapter sets this on every redirected
     // request; absent — e.g. under a mocked transport in tests — leaves it null
     // and the redirect-mismatch check below is simply skipped, never guessed at).
-    finalUrl = (r as unknown as { request?: { res?: { responseUrl?: string } } }).request?.res?.responseUrl ?? null;
+    finalUrl = responseUrlOf(r);
     // B2 round 4 (owner decision, "decide once, where disclosed"): decided HERE, the
     // one place a server-issued redirect is ever disclosed, BEFORE any content-type
     // dispatch or escalation — not re-evaluated later against whatever tier/rescue

@@ -920,8 +920,8 @@ export function structuralChallengeSignals(html: string): number {
  * markup, is far past the bound — markers in a long page are a quotation, not the page.
  *
  * 0.9.58 (0.9.57 post-deploy P4): a row MAY carry a host predicate (`hosts`). Such a row fires only
- * when the requested OR the final URL of the page (the optional `urls` context every consumer
- * passes) is on a matching host — NEVER without a URL — and then on its title, or on a row phrase in
+ * when the page's own URL (the optional `urls` context every consumer passes: the FINAL URL when the
+ * fetch disclosed one, else the requested URL — see contextHosts) is on a matching host — NEVER without a URL — and then on its title, or on a row phrase in
  * the visible text of a SHORT page: the host match stands in for the corroborating line, which a
  * vendor's own interstitial (Google's bot check, /sorry/ and consent pages) does not have in a
  * fixed form. A row without `hosts` (Cloudflare) is decided exactly as before, URL or not.
@@ -929,8 +929,8 @@ export function structuralChallengeSignals(html: string): number {
  */
 export interface BlockPageRow {
   vendor: string;
-  /** Optional host predicate (lower-case hostname): the row fires only for a page whose requested or
-   *  final URL is on a host it accepts, and never when no URL is known. */
+  /** Optional host predicate (lower-case hostname): the row fires only for a page whose own URL (the
+   *  final URL when disclosed, else the requested one) is on a host it accepts, never without a URL. */
   hosts?: (hostname: string) => boolean;
   /** Exact block-page <title>s, lower-case, whitespace collapsed. */
   titles: readonly string[];
@@ -943,8 +943,8 @@ export interface BlockPageRow {
   corroborators: readonly RegExp[];
 }
 
-/** The URL(s) a page came from, for the host-predicated rows: the requested URL and, when the fetch
- *  disclosed a redirect, the final one. Either matching the row's host predicate is enough. */
+/** Where a page came from, for the host-predicated rows: the requested URL and, when the fetch
+ *  disclosed it, the final URL. The final URL decides when disclosed (see contextHosts). */
 export interface BlockPageContext {
   url?: string | null;
   finalUrl?: string | null;
@@ -952,6 +952,23 @@ export interface BlockPageContext {
 
 /** Same bound as structuralChallengeSignals' "short body" point: visible text under 1500 chars. */
 const BLOCK_PAGE_MAX_TEXT_CHARS = 1500;
+
+/** Google's /sorry/ page is also served on its IP-version hosts (ipv4.google.com, ipv6.google.com).
+ *  For the /sorry/ row only — isGoogleRedirectHost (wrapper detection, resolver target) stays as is. */
+function isGoogleIpVersionHost(hostname: string): boolean {
+  return /^ipv[46]\.google\.com$/.test(hostname.toLowerCase().replace(/\.$/, ""));
+}
+
+/** A search form on the page (`name=q` input/textarea, or a form posting to /search): Google's home
+ *  and results pages carry one; its bot check does not. Linear: no unbounded run before a literal. */
+const GOOGLE_SEARCH_FORM_RE = /(?:\bname\s*=\s*["']?q\b|\baction\s*=\s*["']?(?:https?:)?(?:\/\/[^\s"'>/]*)?\/search\b)/i;
+
+/** Google's bot-check layout, any language: <title> exactly "Google" and no search form. Reached only
+ *  after the row's phrase prefilter (its wording, or the /goto continuation in its script). */
+function isGoogleBotCheckLayout(html: string): boolean {
+  const title = (firstTitleText(html) ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  return title === "google" && !GOOGLE_SEARCH_FORM_RE.test(html);
+}
 
 /** Google's consent host: consent.google.<cc> (same country-domain class as isGoogleRedirectHost). */
 function isGoogleConsentHost(hostname: string): boolean {
@@ -974,24 +991,28 @@ const BLOCK_PAGE_SIGNATURES: readonly BlockPageRow[] = [
   },
   // Google's bot check, served for a redirect read (/url, /goto) instead of the destination: title
   // "Google", ~107 visible chars. Seen on EC2 (0.9.57 P4, 2026-12-15) and on 2026-11-05 (4/4 fresh
-  // /goto tokens, see google_redirect.ts). Only the German copy has been observed; another language
-  // is a new phrase here once a capture shows it.
+  // /goto tokens, see google_redirect.ts). Its German wording is the only one observed; the
+  // language-independent marker is the /goto continuation its script carries — JS-escaped
+  // (`/goto?url\x3d…`, live 2026-11-05), `\u003d` or plain `=` (the forms google_redirect.ts (c3)
+  // follows) — on a page titled exactly "Google" with no search form (isGoogleBotCheckLayout).
   {
     vendor: "google",
     hosts: isGoogleRedirectHost,
     titles: [],
-    phrases: ["anfrage wird verifiziert"],
-    layoutMarkers: () => false,
+    phrases: ["anfrage wird verifiziert", "/goto?url\\x3d", "/goto?url\\u003d", "/goto?url="],
+    layoutMarkers: isGoogleBotCheckLayout,
     corroborators: [],
   },
-  // Google's /sorry/ "unusual traffic" page (HTTP 429 on www.google.com/sorry/index; a render or
-  // browser tier can still hand it back as a page). Its <title> is the blocked URL, so phrase only.
+  // Google's /sorry/ "unusual traffic" page (HTTP 429 on www.google.com/sorry/index, also on
+  // ipv4./ipv6.google.com; a render or browser tier can still hand it back as a page). Its <title> is
+  // the blocked URL. Language-independent marker: the solveSimpleChallenge( call in its body onload
+  // (the real 2026-12-15 capture); the English sentence is the observed wording.
   {
     vendor: "google",
-    hosts: isGoogleRedirectHost,
+    hosts: (h) => isGoogleRedirectHost(h) || isGoogleIpVersionHost(h),
     titles: [],
-    phrases: ["our systems have detected unusual traffic from your computer network"],
-    layoutMarkers: () => false,
+    phrases: ["our systems have detected unusual traffic from your computer network", "solvesimplechallenge"],
+    layoutMarkers: (html) => /solveSimpleChallenge\s*\(/.test(html),
     corroborators: [],
   },
   // Google's consent wall (consent.google.<cc>, or inline on a Google front-end host). The page
@@ -1015,18 +1036,20 @@ const BLOCK_PAGE_SIGNATURES: readonly BlockPageRow[] = [
 /** Test seam (0.9.58): the table, read-only — for the row invariants test. */
 export const __blockPageSignatures: readonly Readonly<BlockPageRow>[] = BLOCK_PAGE_SIGNATURES;
 
-/** Lower-case hostnames of the context URLs that parse (a malformed URL contributes none). */
+/** The lower-case hostname a host-predicated row judges: the FINAL URL's when the fetch disclosed
+ *  one (the page came from there — a Google wrapper that redirected to a blog serves the blog), else
+ *  the requested URL's (render and browser tiers disclose none). A URL that does not parse counts as
+ *  not disclosed; neither parsing → no host (the rows stay dormant). */
 function contextHosts(urls: BlockPageContext | undefined): string[] {
-  const hosts: string[] = [];
-  for (const u of [urls?.url, urls?.finalUrl]) {
+  for (const u of [urls?.finalUrl, urls?.url]) {
     if (typeof u !== "string" || u === "") continue;
     try {
-      hosts.push(new URL(u).hostname.toLowerCase());
+      return [new URL(u).hostname.toLowerCase()];
     } catch {
-      /* not an absolute URL: no host */
+      /* not an absolute URL: try the next one */
     }
   }
-  return hosts;
+  return [];
 }
 
 /** Per row, one case-insensitive literal alternation of its phrases: the prefilter that lets a page
@@ -1050,7 +1073,8 @@ function visibleBodyText(html: string): string {
 }
 
 /** The block-page row this HTML matches (see BLOCK_PAGE_SIGNATURES), or null. `urls`: the page's
- *  requested / final URL — a host-predicated row is skipped unless one of them is on its host. */
+ *  requested / final URL — a host-predicated row is skipped unless the page's own URL (the final one
+ *  when disclosed, else the requested one) is on its host. */
 export function detectBlockPage(html: string, urls?: BlockPageContext): BlockPageMatch | null {
   if (!html) return null;
   const title = (firstTitleText(html) ?? "").replace(/&amp;/gi, "&").replace(/\s+/g, " ").trim().toLowerCase();

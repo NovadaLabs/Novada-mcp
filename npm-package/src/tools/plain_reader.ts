@@ -422,7 +422,8 @@ function challengeSuspect(html: string): boolean {
 /**
  * Round 7: the definitive challenge check (shared; its <title> regex is quadratic on unclosed
  * tags) reads only the first CLASSIFY_HEAD_CHARS of the body. 0.9.58: `urls` (the requested and
- * the final URL) lets the block-page table's host-predicated rows (Google's interstitials) fire.
+ * the final URL; the final one decides when disclosed) lets the block-page table's host-predicated
+ * rows (Google's interstitials) fire.
  */
 function definitiveChallenge(html: string, urls: BlockPageContext): boolean {
   return detectDefinitiveBotChallenge(html.length > CLASSIFY_HEAD_CHARS ? html.slice(0, CLASSIFY_HEAD_CHARS) : html, urls);

@@ -538,3 +538,169 @@ describe("0958 routeFetch: a wrapper whose static read is a Google interstitial 
     expect(renderPosts()).toHaveLength(0);
   });
 });
+
+// ─── Review follow-up (REVIEW-G M1, L1, L2, L3) ───────────────────────────────────────────────
+
+/**
+ * M1 inputs. The wording of these pages is SYNTHETIC and irrelevant on purpose: each carries none of
+ * the rows' observed wording, so only the language-independent markers can decide — the /goto
+ * continuation (`\x3d` as live on 2026-11-05, `\u003d`, plain `=`: the forms google_redirect.ts (c3)
+ * follows) + title exactly "Google" + no search form, and the /sorry/ page's solveSimpleChallenge(.
+ */
+const EN_BOT_CHECK = P4_HTML.replace('lang="de"', 'lang="en"')
+  .replace("Anfrage wird verifiziert", "Verifying your request")
+  .replace("Du kannst in wenigen Sekunden fortfahren. Aktualisiere diese Seite nicht.", "You can continue in a few seconds. Do not refresh this page.")
+  .replace(">Weiter<", ">Continue<");
+const BOT_CHECK_U003D = `<html><head><title>Google</title></head><body><p>Un momento…</p><script>var c='/goto?url\\u003dSYNTHETIC0958HOP';setTimeout(function(){location.replace(c)},4000);</script></body></html>`;
+const BOT_CHECK_PLAIN_LINK = `<html><head><title>Google</title></head><body><p>…</p><a href="/goto?url=SYNTHETIC0958HOP&amp;ved=1">→</a></body></html>`;
+const NON_EN_SORRY = SORRY_HTML.replace(
+  "Our systems have detected unusual traffic from your computer network.",
+  "Unsere Systeme haben ungewöhnlichen Datenverkehr aus Ihrem Computernetzwerk festgestellt.",
+);
+/** Google's home-page shape: title "Google", short, a search form, and BOTH continuations in a script —
+ *  the search-form exclusion is what keeps it ok (the /goto phrase passes the prefilter). */
+const HOME_SCRIPT = `<script>(function(){var u='/url?sa=t\\x26url\\x3dhttps://www.example.org/';var g='/goto?url\\x3dSYNTHETIC0958HOP';window.__h=[u,g];})();</script>`;
+const HOME_TEXTAREA = `<!doctype html><html><head><title>Google</title></head><body><form action="/search" role="search"><textarea name="q" title="Suche"></textarea><input type="submit" value="Google Suche"></form><a href="https://www.google.com/intl/de/about.html">Über Google</a>${HOME_SCRIPT}</body></html>`;
+const HOME_INPUT_ONLY = `<html><head><title>Google</title></head><body><form><input name=q autocomplete="off"><input type=submit value="Search"></form>${HOME_SCRIPT}</body></html>`;
+const HOME_ACTION_ONLY = `<html><head><title>Google</title></head><body><form action="https://www.google.de/search" method="GET"><input name="oq"><button>Search</button></form>${HOME_SCRIPT}</body></html>`;
+const SERP = `<html><head><title>python - Google Search</title></head><body><form action="/search"><input name="q" value="python"></form><div><a href="/url?q=https://www.python.org/&amp;sa=U">Welcome to Python.org</a><a href="/goto?url=SYNTHETIC0958HOP">More</a></div></body></html>`;
+const REDIRECT_NOTICE = `<html><head><title>Redirect Notice</title></head><body><div><h1>Redirect Notice</h1><p>The page you were on is trying to send you to <a href="/url?q=https://www.python.org/">https://www.python.org/</a>.</p><p>If you do not want to visit that page, you can return to the previous page.</p></div></body></html>`;
+
+describe("0958 M1: Google rows recognise any language by markers that do not depend on wording", () => {
+  it("the synthetic inputs carry none of the rows' observed wording", () => {
+    for (const html of [EN_BOT_CHECK, BOT_CHECK_U003D, BOT_CHECK_PLAIN_LINK]) expect(html.toLowerCase()).not.toContain("anfrage wird verifiziert");
+    expect(NON_EN_SORRY.toLowerCase()).not.toContain("our systems have detected unusual traffic");
+    expect(EN_BOT_CHECK).toContain("/goto?url\\x3d");
+  });
+
+  it.each([
+    ["an English bot check (P4 shape, \\x3d continuation)", EN_BOT_CHECK, WRAPPER],
+    ["a bot check whose continuation is \\u003d-escaped", BOT_CHECK_U003D, GOTO],
+    ["a bot check with a plain /goto?url= link", BOT_CHECK_PLAIN_LINK, WRAPPER],
+    ["the German P4 page (still)", P4_HTML, WRAPPER],
+    ["the minimal (c3) bot check (still)", MINIMAL_BOT_CHECK, GOTO],
+    ["a non-English /sorry/ page (solveSimpleChallenge)", NON_EN_SORRY, SORRY_URL],
+    ["the real English /sorry/ capture (still)", SORRY_HTML, SORRY_URL],
+  ])("positive: %s → google", (_label, html, url) => {
+    expect(detectBlockPage(html, { url })?.vendor).toBe("google");
+  });
+
+  it.each([
+    ["home page: textarea name=q + action=/search, continuations in a script", HOME_TEXTAREA, "https://www.google.com/"],
+    ["home page: input name=q only", HOME_INPUT_ONLY, "https://www.google.de/"],
+    ["home page: form action=https://www.google.de/search only", HOME_ACTION_ONLY, "https://www.google.de/"],
+    ["a results page (SERP) with /url and /goto links", SERP, "https://www.google.com/search?q=python"],
+    ["the Redirect Notice page", REDIRECT_NOTICE, WRAPPER],
+    ["the English bot check on a non-Google host", EN_BOT_CHECK, "https://blog.example.org/x"],
+    ["the plain-link bot check on a non-Google host", BOT_CHECK_PLAIN_LINK, "https://blog.example.org/x"],
+    ["the non-English /sorry/ page on a non-Google host", NON_EN_SORRY, "https://blog.example.org/x"],
+    ["the English bot check with no URL", EN_BOT_CHECK, undefined],
+    ["the non-English /sorry/ page with no URL", NON_EN_SORRY, undefined],
+  ])("mirror: %s → no Google match", (_label, html, url) => {
+    expect(detectBlockPage(html, url === undefined ? undefined : { url })).toBeNull();
+    expect(identifyAntiBot(html, url === undefined ? undefined : { url })).not.toBe("google");
+  });
+
+  it.each([
+    ["English bot check via the wrapper, json", EN_BOT_CHECK, WRAPPER, "json"],
+    ["English bot check via the wrapper, markdown", EN_BOT_CHECK, WRAPPER, "markdown"],
+    ["non-English /sorry/ page, markdown", NON_EN_SORRY, SORRY_URL, "markdown"],
+  ])("novada_extract: %s → status:blocked", async (_label, html, url, format) => {
+    mockedAxios.get.mockResolvedValue(htmlResponse(html) as never);
+    expectGoogleBlock(await novadaExtract({ url, render: "static", format: format as "json" }, API_KEY));
+  });
+
+  it.each([
+    ["the home-page shape", HOME_TEXTAREA, "https://www.google.com/"],
+    ["a results page", SERP, "https://www.google.com/search?q=python"],
+  ])("novada_extract mirror: %s stays unblocked", async (_label, html, url) => {
+    mockedAxios.get.mockResolvedValue(htmlResponse(html) as never);
+    expectNotGoogleBlock(await novadaExtract({ url, render: "static", format: "json" }, API_KEY));
+  });
+});
+
+describe("0958 L1: the final URL decides when disclosed, else the requested URL", () => {
+  const BLOG = "https://blog.example.org/why-google-asks";
+  it.each([
+    ["P7: wrapper requested, final blog, a short page quoting a row phrase", SHORT_ARTICLE_QUOTING, { url: WRAPPER, finalUrl: BLOG }],
+    ["wrapper requested, final blog, a bot-check-shaped page", EN_BOT_CHECK, { url: WRAPPER, finalUrl: BLOG }],
+    ["wrapper requested, final blog, the /sorry/ capture", SORRY_HTML, { url: WRAPPER, finalUrl: BLOG }],
+  ])("not blocked: %s", (_label, html, ctx) => {
+    expect(detectBlockPage(html, ctx)).toBeNull();
+  });
+
+  it.each([
+    ["P4, the static final URL is the wrapper itself", P4_HTML, { url: WRAPPER, finalUrl: WRAPPER }],
+    ["P4 on the render tier (no final URL)", P4_HTML, { url: WRAPPER, finalUrl: null }],
+    ["P4, requested only", P4_HTML, { url: WRAPPER }],
+    ["a non-Google request whose final URL is the consent wall", CONSENT_HTML, { url: "https://go.example.org/r/abc", finalUrl: CONSENT_URL }],
+    ["an unparseable final URL counts as not disclosed (requested decides)", P4_HTML, { url: WRAPPER, finalUrl: "not a url" }],
+  ])("still blocked: %s", (_label, html, ctx) => {
+    expect(detectBlockPage(html, ctx)?.vendor).toBe("google");
+  });
+
+  it("novada_extract P7: the wrapper's static leg discloses a blog final URL → the short quoting page is not blocked", async () => {
+    mockedAxios.get.mockResolvedValue(htmlResponse(SHORT_ARTICLE_QUOTING, BLOG) as never);
+    expectNotGoogleBlock(await novadaExtract({ url: WRAPPER, render: "static", format: "json" }, API_KEY));
+  });
+
+  it("novada_extract mirror: P4 with the static final URL = the wrapper → still blocked", async () => {
+    mockedAxios.get.mockResolvedValue(htmlResponse(P4_HTML, WRAPPER) as never);
+    expectGoogleBlock(await novadaExtract({ url: WRAPPER, render: "static", format: "json" }, API_KEY));
+  });
+});
+
+describe("0958 L3: the /sorry/ row also accepts ipv4./ipv6.google.com (that row only)", () => {
+  const other = "https://example.org/r/1";
+  it.each([
+    ["ipv4.google.com", SORRY_HTML, "https://ipv4.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dx"],
+    ["ipv6.google.com", SORRY_HTML, "https://ipv6.google.com/sorry/index"],
+    ["IPV4.GOOGLE.COM. (case, trailing dot)", SORRY_HTML, "https://IPV4.GOOGLE.COM./sorry/index"],
+    ["ipv6.google.com, non-English /sorry/", NON_EN_SORRY, "https://ipv6.google.com/sorry/index"],
+  ])("positive: final URL on %s → google", (_label, html, finalUrl) => {
+    expect(detectBlockPage(html, { url: other, finalUrl })?.vendor).toBe("google");
+  });
+
+  it.each([
+    ["lookalike ipv4.google.com.evil.example", SORRY_HTML, "https://ipv4.google.com.evil.example/sorry/index"],
+    ["lookalike xipv4.google.com", SORRY_HTML, "https://xipv4.google.com/sorry/index"],
+    ["lookalike ipv5.google.com", SORRY_HTML, "https://ipv5.google.com/sorry/index"],
+    ["the bot-check row is NOT widened: P4 on ipv4.google.com", P4_HTML, "https://ipv4.google.com/goto?url=x"],
+  ])("mirror: %s → no Google match", (_label, html, finalUrl) => {
+    expect(detectBlockPage(html, { url: other, finalUrl })).toBeNull();
+  });
+});
+
+describe("0958 L2: in batch auto mode a block page's entry header says status:blocked", () => {
+  const CF_URL = "https://cf-blocked-review.example/products/x";
+  const CH_URL = "https://challenge-review.example/products/y";
+  const CF_CHALLENGE = fx("0957", "cf-challenge-crunchbase-run1-B4.html");
+  const head = (result: string, url: string) => {
+    const lines = result.split("\n");
+    const i = lines.findIndex((l) => l.startsWith("### [") && l.includes(`: ${url}`));
+    return { header: i === -1 ? "" : lines[i], instruction: i === -1 ? "" : lines[i + 1] };
+  };
+
+  it("fixture sanity: the Cloudflare block is a block page, the challenge is not (but is a bot challenge)", () => {
+    expect(detectBlockPage(CF_BLOCK_G2)?.vendor).toBe("cloudflare");
+    expect(detectBlockPage(CF_CHALLENGE)).toBeNull();
+    expect(detectBotChallenge(CF_CHALLENGE)).toBe(true);
+  });
+
+  it("Cloudflare block → header status:blocked, still escalation_skipped:true + its follow-up; a plain challenge → still status:needs_render", async () => {
+    const bodies: Record<string, string> = { [CF_URL]: CF_BLOCK_G2, [CH_URL]: CF_CHALLENGE, [ARTICLE_URL]: ARTICLE_OK };
+    mockedAxios.get.mockImplementation((async (u: string) => htmlResponse(bodies[String(u)] ?? "<html><body></body></html>")) as never);
+    const result = await novadaExtract({ urls: [CF_URL, CH_URL, ARTICLE_URL] }, API_KEY);
+    const cf = head(result, CF_URL);
+    expect(cf.header).toContain("escalation_skipped:true");
+    expect(cf.instruction).toMatch(/^agent_instruction: status:blocked \| /);
+    expect(cf.instruction).not.toContain("status:needs_render");
+    const ch = head(result, CH_URL);
+    expect(ch.header).toContain("escalation_skipped:true");
+    expect(ch.instruction).toMatch(/^agent_instruction: status:needs_render \| /);
+    // The follow-up list still names both skipped URLs.
+    expect(result).toMatch(/URL\(s\) were not escalated/);
+    expect(result).toMatch(new RegExp(`^  - \\[1/3\\] .*${CF_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m"));
+    expect(result).toMatch(new RegExp(`^  - \\[2/3\\] .*${CH_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m"));
+  });
+});
