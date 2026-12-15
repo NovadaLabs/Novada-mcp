@@ -161,7 +161,8 @@ export async function routeFetch(
   }
   let html = normalizeToString(response.data);
 
-  if (!detectJsHeavyContent(html) && !detectBotChallenge(html)) {
+  // 0.9.58: the URL lets the block-page table's host-predicated rows (Google's interstitials) fire.
+  if (!detectJsHeavyContent(html) && !detectBotChallenge(html, { url })) {
     return { html, mode: "static", cost: "low" };
   }
 
@@ -170,7 +171,7 @@ export async function routeFetch(
     const renderResponse = await fetchWithRender(url, options.apiKey, { country });
     const renderHtml = String(renderResponse.data);
     // If render returned a bot challenge page, escalate to browser or fail
-    if (detectBotChallenge(renderHtml)) {
+    if (detectBotChallenge(renderHtml, { url })) {
       if (isBrowserConfigured()) {
         try {
           const browserHtml = await fetchViaBrowser(url, { timeout, waitForSelector: options.waitForSelector, wait_ms: options.wait_ms });

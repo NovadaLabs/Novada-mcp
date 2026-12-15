@@ -9,6 +9,7 @@ import { makeNovadaError, NovadaErrorCode, redactSecrets, summarizeAggregateErro
 import { getCached, setCached } from "../_core/session-cache.js";
 import type { CacheKeyInput } from "../_core/session-cache.js";
 import { detectBlockPage } from "../utils/http.js";
+import type { BlockPageContext } from "../utils/http.js";
 import type { BlockPageMatch } from "../utils/http.js";
 import { getEffectiveApiKey, getWebUnblockerKey, getBrowserWs, getProxyCredentials } from "../utils/credentials.js";
 import { getRouteHint, recordRouteSuccess } from "../_core/route-memory.js";
@@ -488,12 +489,16 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
               // 0.9.57 (P1-C): a "blocked" entry (buildBlockPageFailure — our own text, none of the
               // page) carries its agent_instruction; lift it to the entry's header line so the
               // 500-char snippet cannot cut it, and add no contradicting generic suggested_fix.
-              const instruction = skip
-                ? skipInstruction(skip)
-                : reason === "ceiling_timeout"
-                  ? buildCeilingInstruction(url, noEscalationBatch)
-                  : reason === "blocked"
-                    ? (/^agent_instruction: (.+)$/m.exec(message)?.[1] ?? null)
+              // 0.9.58 (review L2): blocked wins over a recorded skip — in batch auto mode a block
+              // page also records a skipped escalation, and its header must still say status:blocked
+              // (the entry keeps escalation_skipped:true and its place in the follow-up list).
+              const blockedInstruction = reason === "blocked" ? (/^agent_instruction: (.+)$/m.exec(message)?.[1] ?? null) : null;
+              const instruction = blockedInstruction !== null
+                ? blockedInstruction
+                : skip
+                  ? skipInstruction(skip)
+                  : reason === "ceiling_timeout"
+                    ? buildCeilingInstruction(url, noEscalationBatch)
                     : null;
               return { i, url, content: batchErrorContent(url, message, message, instruction !== null), ok: false, skip, instruction };
             }
@@ -854,25 +859,49 @@ function buildBlockPageFailure(
   usedMode: string,
   ctx: { renderTried: boolean; browserTried: boolean; browserConfigured: boolean; scrapeHint: string | null }
 ): string {
+  const own = blockPageSkipsTierRetry(block) ? BLOCK_PAGE_VENDOR_ADVICE[block.vendor] : undefined;
   const vendorName = block.vendor.charAt(0).toUpperCase() + block.vendor.slice(1);
-  const next = usedMode === "browser" || ctx.browserTried
+  const next = own
+    ? own.next
+    : usedMode === "browser" || ctx.browserTried
     ? `the browser tier (the most capable fetch tier) was blocked too — tell the user the page could not be read; retrying the same URL right away will most likely be blocked again`
     : ctx.browserConfigured
       ? `retry with render="browser" (Browser API, ~$3/GB)${ctx.renderTried ? `; render="render" was already tried on this URL — do not re-send it` : ""}`
       : ctx.renderTried
         ? `render="render" was already tried on this URL — do not re-send it; render="browser" needs NOVADA_BROWSER_WS, otherwise tell the user the page could not be read`
         : `retry with render="render" (Web Unblocker), or render="browser" with NOVADA_BROWSER_WS`;
+  const scrapeHint = own ? null : ctx.scrapeHint;
   return toolFailure(
     [
       `## Extract Failed`,
       `url: ${url}`,
       `mode: ${usedMode} | content_ok:false | blocked:true | anti_bot: ${block.vendor}`,
-      `reason: the site's ${vendorName} protection served a hard-block page instead of the requested page — it is not page content, so none of it is returned`,
+      `reason: ${own ? own.reason : `the site's ${vendorName} protection served a hard-block page instead of the requested page`} — it is not page content, so none of it is returned`,
       ``,
-      `agent_instruction: status:blocked | ${next}${ctx.scrapeHint ? ` | for structured data, try: ${ctx.scrapeHint}` : ""}`,
+      `agent_instruction: status:blocked | ${next}${scrapeHint ? ` | for structured data, try: ${scrapeHint}` : ""}`,
     ].join("\n"),
     "blocked"
   );
+}
+
+/**
+ * 0.9.58 (lane G): a block-page vendor whose page is the vendor's OWN interstitial rather than a
+ * site's protection (Google's bot check, /sorry/ and consent pages, reached through a search
+ * result's redirect_url) gets its own reason and next step instead of the tier-retry advice above:
+ * P4 showed the render tier getting the same page, and an agent that follows redirect_url should
+ * fall back to what it already has. In batch mode the entry's skipped tier switch is therefore not
+ * offered as its follow-up either (blockPageSkipsTierRetry). Extending = a new row.
+ */
+const BLOCK_PAGE_VENDOR_ADVICE: Readonly<Record<string, { reason: string; next: string }>> = {
+  google: {
+    reason: `Google served its own verification, "unusual traffic" or consent page instead of the destination page`,
+    next: `Google served a verification or consent page instead of the destination — use the search result's snippet or another source; do not retry the same redirect in a loop`,
+  },
+};
+
+/** True when a block page's vendor has its own advice (BLOCK_PAGE_VENDOR_ADVICE) — no tier retry is offered. */
+function blockPageSkipsTierRetry(block: BlockPageMatch): boolean {
+  return Object.prototype.hasOwnProperty.call(BLOCK_PAGE_VENDOR_ADVICE, block.vendor);
 }
 
 /** A render-tier error that carries the block page it hit (review A4) — see withBlockPage. */
@@ -1545,6 +1574,11 @@ function formatMarkdownExtract(
  *  itself. A table, not a single site: a new rescue host the backend starts
  *  redirecting to is a new row here, not a new branch. */
 const GENERIC_RESCUE_HOSTS = ["web.archive.org", "archive.ph", "archive.today", "cachedview.nl", "webcache.googleusercontent.com"];
+
+/** The URL a fetch response came from after redirects (follow-redirects' responseUrl), when disclosed. */
+function responseUrlOf(resp: unknown): string | null {
+  return (resp as { request?: { res?: { responseUrl?: string } } } | null)?.request?.res?.responseUrl ?? null;
+}
 
 /**
  * True when the fetch landed somewhere that is clearly NOT the requested resource —
@@ -2517,6 +2551,17 @@ async function extractSingleInner(
   // at all (e.g. a JS-redirect, or a server that 200s a generic page without a 3xx) is
   // a known, documented scope limit — not detected by this check.
   let finalUrl: string | null = null;
+  /** 0.9.58: the URLs this page came from — the requested URL, plus the final one once the static
+   *  leg disclosed it — for the block-page table's host-predicated rows (utils/http.ts). Read at
+   *  each call, so a check after the static leg sees `finalUrl`. */
+  const pageUrls = (): BlockPageContext => ({ url: params.url, finalUrl });
+  /** 0.9.58: true when `h` is a block page whose vendor has its own advice (Google's verification,
+   * "unusual traffic" or consent page — BLOCK_PAGE_VENDOR_ADVICE). Such a page ends escalation: no
+   * browser tier is tried for it, so these pages never run more paid tiers than 0.9.57 did. */
+  const isOwnAdviceBlock = (h: string): boolean => {
+    const b = detectBlockPage(h, pageUrls());
+    return b !== null && blockPageSkipsTierRetry(b);
+  };
   /** Whether anti-bot was resolved via escalation */
   let antiBotResolved = false;
   // clean=true → main-content only; clean=false (default) → full page for maximum coverage.
@@ -2621,11 +2666,11 @@ async function extractSingleInner(
       }
     }
     // F2 / QW-4: Detect bot-challenge pages returned by the Web Unblocker (any size).
-    if (gitbookMdContent === null && typeof html === "string" && detectBotChallenge(html)) {
+    if (gitbookMdContent === null && typeof html === "string" && detectBotChallenge(html, pageUrls())) {
       // 0.9.57 (P1-C): a hard-block page names the vendor seen on it (block-page table) in every
       // failure below. The message keeps its "Render returned a bot challenge page" prefix — the
       // F14 render-already-failed check and getSuggestedFix match on it.
-      const renderBlockPage = detectBlockPage(html);
+      const renderBlockPage = detectBlockPage(html, pageUrls());
       const renderChallengeMessage = `Render returned a bot challenge page${renderBlockPage ? ` (a ${renderBlockPage.vendor} hard-block page — anti_bot: ${renderBlockPage.vendor})` : ""}`;
       // Review A4: a hard-block page on the render tier ends as a "blocked" failure (status:blocked),
       // not a generic status:failed — extractSingle converts the error (single URL and batch alike).
@@ -2635,6 +2680,13 @@ async function extractSingleInner(
       // Record the skipped switch (only when a browser could actually have run) and fail
       // this URL exactly like the no-browser branch below; the batch entry carries the
       // render="browser" follow-up. Single-URL / explicit render: unchanged.
+      // 0.9.58: a Google interstitial (own advice) is final here — no browser try, no batch skip record.
+      const ownAdviceBlock = renderBlockPage !== null && blockPageSkipsTierRetry(renderBlockPage);
+      if (ownAdviceBlock) {
+        throw renderChallengeError(
+          `url:${params.url} render=render returned the ${renderBlockPage.vendor} interstitial page; not escalated to the browser tier`
+        );
+      }
       if (batchNoEscalation && isBrowserConfigured()) {
         recordEscalationSkip("render_bot_challenge");
         throw renderChallengeError(
@@ -2716,7 +2768,7 @@ async function extractSingleInner(
           fetchWithRetry(params.url, { tool: "extract", headers: { "User-Agent": USER_AGENT }, timeout: 3000 })
             .then(resp => {
               const body = typeof resp.data === "string" ? resp.data : null;
-              if (body && !detectBotChallenge(body) && !detectJsHeavyContent(body)) return resp;
+              if (body && !detectBotChallenge(body, { url: params.url, finalUrl: responseUrlOf(resp) }) && !detectJsHeavyContent(body)) return resp;
               // FIX-A polish: a descriptive rejection reason (not a bare sentinel like
               // "not-static") so that if this leg ends up inside an AggregateError's
               // cause list (summarizeAggregateError), the surfaced cause is actionable
@@ -2731,7 +2783,7 @@ async function extractSingleInner(
     // adapter discloses it (axios's Node adapter sets this on every redirected
     // request; absent — e.g. under a mocked transport in tests — leaves it null
     // and the redirect-mismatch check below is simply skipped, never guessed at).
-    finalUrl = (r as unknown as { request?: { res?: { responseUrl?: string } } }).request?.res?.responseUrl ?? null;
+    finalUrl = responseUrlOf(r);
     // B2 round 4 (owner decision, "decide once, where disclosed"): decided HERE, the
     // one place a server-issued redirect is ever disclosed, BEFORE any content-type
     // dispatch or escalation — not re-evaluated later against whatever tier/rescue
@@ -2817,9 +2869,9 @@ async function extractSingleInner(
     // authoritative for known domains and overrides JS-heavy detection heuristics.
     // NOV-GB1: also skip when the GitBook .md fallback already resolved the content —
     // the synthetic HTML wrapper we built is NOT JS-heavy; avoid a false re-escalation.
-    if (renderMode === "auto" && !domainHint && !html.startsWith("pdf_pages:") && !gitbookMdContent && (detectJsHeavyContent(html) || detectBotChallenge(html))) {
+    if (renderMode === "auto" && !domainHint && !html.startsWith("pdf_pages:") && !gitbookMdContent && (detectJsHeavyContent(html) || detectBotChallenge(html, pageUrls()))) {
       // Identify anti-bot provider from the static HTML before escalation
-      detectedAntiBot = identifyAntiBot(html);
+      detectedAntiBot = identifyAntiBot(html, pageUrls());
 
       // Issue #42: batch mode keeps the static result and records why it would have
       // escalated; the static-only continuation below (stillJsHeavy hints, quality
@@ -2835,11 +2887,12 @@ async function extractSingleInner(
       try {
         const renderResponse = await fetchWithRender(params.url, apiKey, { tool: "extract", ...(params.country ? { country: params.country } : {}) });
         const renderHtml = String(renderResponse.data);
-        if (detectBotChallenge(renderHtml)) {
+        if (detectBotChallenge(renderHtml, pageUrls())) {
           // Re-check anti-bot on render result (may differ from static)
-          detectedAntiBot = detectedAntiBot ?? identifyAntiBot(renderHtml);
+          detectedAntiBot = detectedAntiBot ?? identifyAntiBot(renderHtml, pageUrls());
           // Render returned a bot challenge page — escalate to browser if available
-          if (isBrowserConfigured()) {
+          // (0.9.58: never for a Google interstitial — isOwnAdviceBlock)
+          if (isBrowserConfigured() && !isOwnAdviceBlock(renderHtml)) {
             // #1/#12: browser can throw or return an empty challenge stub. Keep the
             // static html (still in `html`) when the browser result isn't better.
             const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
@@ -2895,8 +2948,9 @@ async function extractSingleInner(
           throw new Error(`SSL certificate error for ${params.url}. The site has an invalid/expired certificate. agent_instruction: This is a server-side issue, not fixable by changing render mode.`);
         }
         // render threw — try Browser API if available
+        // (0.9.58: not when the static page is a Google interstitial — isOwnAdviceBlock)
         renderError = err instanceof Error ? err.message : String(err);
-        if (isBrowserConfigured()) {
+        if (isBrowserConfigured() && !isOwnAdviceBlock(html)) {
           // #1/#12: browser can also fail/return empty. Keep the static html (in `html`)
           // when the browser result isn't better, instead of returning near-empty.
           const browserHtml = await fetchBrowserTier(params.url, { waitForSelector: params.wait_for, wait_ms: params.wait_ms }).catch(() => "");
@@ -3018,6 +3072,10 @@ async function extractSingleInner(
             `url:${params.url} direct-fetch and proxy-fetch both rejected`
           );
         }
+        // 0.9.58: a tier that hit a Google interstitial (own advice) ends the walk — the next tier
+        // would be another paid try at the same page; extractSingle turns it into status:blocked.
+        const ownAdviceErr = blockPageErrorOf(err);
+        if (ownAdviceErr && blockPageSkipsTierRetry(ownAdviceErr.blockPage)) throw err;
         tierErrors.push(`${tier}: ${summarizeAggregateError(err)?.causes.join(", ") ?? oneLineErr(err)} (${Date.now() - tierStartMs}ms)`);
         if (!hasNextTier) {
           // Issue #42: batch mode walked only its start tier. If the single-URL auto path
@@ -3102,12 +3160,15 @@ async function extractSingleInner(
   // 0.9.57 (P1-C review A6): a hard-block page is not a win for its tier — pinning it would start
   // every later call on this host at that tier. The verdict is computed ONCE on the ladder's HTML
   // (PDF text and the GitBook .md fallback excluded) and reused by the html/text formats below.
-  const ladderBlockPage = gitbookMdContent === null && !html.startsWith("pdf_pages:") ? detectBlockPage(html) : null;
+  const ladderBlockPage = gitbookMdContent === null && !html.startsWith("pdf_pages:") ? detectBlockPage(html, pageUrls()) : null;
   /** The honest failure for a block page served on this call (see buildBlockPageFailure).
    *  `renderEscalated`: the quality gate's own render escalation ran (declared further down). */
   const blockPageFailure = (block: BlockPageMatch, renderEscalated: boolean): string => {
     let host = "";
     try { host = new URL(params.url).hostname.replace(/^www\./, ""); } catch { /* keep "" */ }
+    // 0.9.58: a vendor interstitial with its own advice (BLOCK_PAGE_VENDOR_ADVICE) offers no tier
+    // switch, so a batch entry does not carry the skipped one as its follow-up (status:blocked leads).
+    if (blockPageSkipsTierRetry(block)) escalationOutcome.escalationSkipped = null;
     return buildBlockPageFailure(params.url, block, usedMode, {
       renderTried: isRenderFailed() || renderEscalated || renderMode === "render" || renderMode === "js" || usedMode === "render",
       browserTried: browserTierTried,
@@ -3300,7 +3361,7 @@ async function extractSingleInner(
         // verified via render. Record it so the honest-failure framing below fires
         // instead of the short-but-complete rescue green-lighting the static shell.
         escalationError = "render escalation returned a non-HTML response";
-      } else if (detectBotChallenge(renderResponse.data)) {
+      } else if (detectBotChallenge(renderResponse.data, pageUrls())) {
         // F14: render responded with a bot-challenge interstitial — same as above:
         // the real page was NOT verified; do not let the static shell read as success.
         escalationError = "render escalation returned a bot-challenge page";
@@ -3344,7 +3405,7 @@ async function extractSingleInner(
           stillJsHeavy = false;
           autoEscalated = true;
           autoEscalatedTo = "render";
-          detectedAntiBot = detectedAntiBot ?? identifyAntiBot(html);
+          detectedAntiBot = detectedAntiBot ?? identifyAntiBot(html, pageUrls());
           antiBotResolved = detectedAntiBot !== null;
         }
       }
@@ -3386,7 +3447,7 @@ async function extractSingleInner(
           stillJsHeavy = false;
           autoEscalated = true;
           autoEscalatedTo = "browser";
-          detectedAntiBot = detectedAntiBot ?? identifyAntiBot(browserHtml);
+          detectedAntiBot = detectedAntiBot ?? identifyAntiBot(browserHtml, pageUrls());
           antiBotResolved = true;
         }
       } catch { /* keep previous result */ }
@@ -3562,11 +3623,11 @@ async function extractSingleInner(
   // HTML this call ended up serving — static, render, browser (the browser tier has no check of its
   // own) or a Wayback capture. isChallengePage below only ever blocked the short-page rescue, which
   // a ~130-word block page never needed: it cleared content_present and came out content_ok:true.
-  const blockPage = gitbookMdContent === null && pdfPages === null ? detectBlockPage(html) : null;
+  const blockPage = gitbookMdContent === null && pdfPages === null ? detectBlockPage(html, pageUrls()) : null;
   const isChallengePage =
     blockPage !== null ||
     detectedAntiBot !== null ||
-    (typeof html === "string" && detectBotChallenge(html)) ||
+    (typeof html === "string" && detectBotChallenge(html, pageUrls())) ||
     boilerplateOnlyPage;
   // F14 (2026-09-10 audit): the render escalation's FETCH itself failed or returned an
   // unverifiable body (thrown 401/5xx, bot-challenge interstitial, non-HTML). Distinct
@@ -4252,6 +4313,8 @@ async function extractSingle(
     // (status:blocked, observed vendor) as the static and browser tiers, not a generic error.
     const blockErr = blockPageErrorOf(err);
     if (blockErr) {
+      // 0.9.58: as in extractSingleInner's blockPageFailure — no skipped tier switch is offered.
+      if (blockPageSkipsTierRetry(blockErr.blockPage) && runOpts) runOpts.outcome.escalationSkipped = null;
       let host = "";
       try { host = new URL(params.url).hostname.replace(/^www\./, ""); } catch { /* keep "" */ }
       return buildBlockPageFailure(params.url, blockErr.blockPage, "render", {
