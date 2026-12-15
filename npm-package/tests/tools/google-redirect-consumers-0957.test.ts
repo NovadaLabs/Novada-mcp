@@ -77,12 +77,14 @@ function looksLikeGoogleWrapper(u: unknown): boolean {
 }
 
 /** The followable redirect an unresolved hk row must carry: the INNER
- *  google.<cc>/url?…&url=CAES… nested in the hkredirect link's q= (computed
- *  independently of the production code). */
+ *  /url?…&url=CAES… nested in the hkredirect link's q=, its path + query
+ *  rebuilt on https://www.google.com (review L1: never the upstream host) —
+ *  computed independently of the production code. */
 function innerOf(hkLink: string): string {
   const inner = new URL(hkLink).searchParams.get("q");
   if (!inner) throw new Error("fixture row is not the hkredirect shape");
-  return new URL(inner).href;
+  const p = new URL(inner);
+  return `https://www.google.com${p.pathname}${p.search}`;
 }
 /** Output with every LABELLED redirect removed — json `redirect_url` values,
  *  markdown `redirect_url: … (Google redirect — …)` lines, research
@@ -100,12 +102,16 @@ const REDIRECT_HINT = "Results without url have redirect_url: a Google redirect 
 type GoogleMode = "unresolvable" | "resolves";
 const destFor = (token: string) => `https://dest.example.org/${token}`;
 
+/** Google as the RESOLVER sees it — its own requests are the only ones made
+ *  with maxRedirects: 0 (utils/google_redirect.ts). Every other GET, including
+ *  novada_extract reading a redirect_url on www.google.com, goes to `other`. */
 function mockGoogle(mode: GoogleMode, other?: (url: string) => unknown) {
-  mockedAxios.get.mockImplementation(async (url: string) => {
-    if (url.startsWith("https://www.google.com/goto?url=") && mode === "resolves") {
+  mockedAxios.get.mockImplementation(async (url: string, config?: { maxRedirects?: number }) => {
+    const resolverCall = url.startsWith("https://www.google.com/") && config?.maxRedirects === 0;
+    if (resolverCall && url.startsWith("https://www.google.com/goto?url=") && mode === "resolves") {
       return { status: 302, headers: { location: destFor(url.slice("https://www.google.com/goto?url=".length)) }, data: "" };
     }
-    if (url.startsWith("https://www.google.com/")) return { status: 200, headers: {}, data: "<html>no destination</html>" };
+    if (resolverCall) return { status: 200, headers: {}, data: "<html>no destination</html>" };
     if (other) return other(url);
     throw new Error(`unexpected axios.get(${url})`);
   });
@@ -242,6 +248,15 @@ describe("0957 novada_search on the real 12-14 wrapper fixtures", () => {
 describe("0957 novada_research on the real 12-14 research fixture (023)", () => {
   const ARTICLE = "<html><body><article><p>Python 3.15 is the latest stable release. Its headline features include lazy imports, a frozendict builtin and a faster interpreter, according to the official release notes.</p></article></body></html>";
   const page = (extra: Record<string, unknown> = {}) => ({ data: ARTICLE, status: 200, headers: { "content-type": "text/html" }, config: {} as never, statusText: "OK", ...extra });
+  // Review L1: a redirect_url is always on https://www.google.com, which
+  // novada_extract reads through its RENDER tier (utils/domains.ts
+  // "google.com": render) — not the static leg the upstream google.com.hk host
+  // got before. What render returns when the redirect lands on the article: a
+  // real page (title + full body; the bare ARTICLE above reads as a bot
+  // challenge to render). Mirror: Google's own bot check.
+  const LANDED_ARTICLE = `<html><head><title>Python 3.15.0 final is here</title></head><body><article>${"<p>Python 3.15 is the latest stable release. Its headline features include lazy imports, a frozendict builtin and a faster interpreter, according to the official release notes.</p>".repeat(12)}</article></body></html>`;
+  const landedPage = (extra: Record<string, unknown> = {}) => ({ ...page(extra), data: LANDED_ARTICLE });
+  const GOOGLE_BOT_CHECK = "<html><head><title></title></head><body><div>Our systems have detected unusual traffic from your computer network.</div></body></html>";
   const QUESTION = "What is the latest stable Python release and what are its headline features?";
 
   /** The Sources table rows of a research report: [title cell, url cell, note]. */
@@ -269,10 +284,11 @@ describe("0957 novada_research on the real 12-14 research fixture (023)", () => 
   }
 
   it("Google unreachable (EC2): no source dropped — 5 of 5 cited; the 3 url-less ones read through their INNER redirect and cited \"via Google redirect\"", async () => {
-    const { rows: fixtureRows, inners, direct } = setup("unresolvable", () => page());
+    const { rows: fixtureRows, inners, direct } = setup("unresolvable", (url) => (looksLikeGoogleWrapper(url) ? landedPage() : page()));
     const out = await novadaResearch({ question: QUESTION, depth: "quick" } as never, API_KEY);
     const table = sourceRows(out);
     expect(out).toContain("**top_sources**: 5");
+    expect(out).toContain("**sources_extracted**: 5 full + 0 snippet-only"); // read, not just cited (0.9.56 parity)
     expect(table).toHaveLength(5);
     expect(table.filter((r) => r.url.startsWith("via Google redirect: ")).map((r) => r.url.slice("via Google redirect: ".length)).sort()).toEqual([...inners].sort());
     for (const r of table.filter((x) => x.url.startsWith("via Google redirect: "))) expect(r.title.startsWith("[")).toBe(false); // never a link target
@@ -281,9 +297,18 @@ describe("0957 novada_research on the real 12-14 research fixture (023)", () => 
     expect(out).not.toMatch(/\]\(https?:\/\/(?:www\.)?google\./);
     expect(out).not.toContain("pref=hkredirect");
     expect(out).toContain("were read through a Google redirect that reaches the page when followed; that link is not the page's address.");
-    // Read through the inner redirect (0.9.56 parity), never through the outer interstitial.
+    for (const r of table.filter((x) => x.url.startsWith("via Google redirect: "))) {
+      expect(r.url.startsWith("via Google redirect: https://www.google.com/url?")).toBe(true); // review L1: canonical, admitted
+    }
+    // novada_extract (not only the resolver) read each source through its
+    // canonical inner redirect (0.9.56 parity) — never through the outer
+    // interstitial, never on the upstream google.com.hk host.
     const fetched = mockedAxios.get.mock.calls.map((c) => String(c[0]));
-    for (const inner of inners) expect(fetched).toContain(inner);
+    const extractFetches = mockedAxios.get.mock.calls
+      .filter((c) => (c[1] as { maxRedirects?: number } | undefined)?.maxRedirects !== 0)
+      .map((c) => String(c[0]));
+    for (const inner of inners) expect(extractFetches).toContain(inner);
+    for (const u of fetched) expect(u.startsWith("https://www.google.com.hk")).toBe(false);
     for (const r of fixtureRows.filter((x) => looksLikeGoogleWrapper(x.link))) expect(fetched).not.toContain(r.link);
   });
 
@@ -302,23 +327,41 @@ describe("0957 novada_research on the real 12-14 research fixture (023)", () => 
     }
   });
 
-  it("a redirect fetch that discloses where it landed (wrong_page final_url) → that destination is cited and read, not the redirect", async () => {
-    const landedFor = new Map<string, string>();
+  it("mirror — the redirect read gets Google's bot check: still 5 of 5 cited; the 3 stay \"via Google redirect\", snippet only — never dropped, never read as the bot-check page", async () => {
+    const { inners } = setup("unresolvable", (url) => (looksLikeGoogleWrapper(url) ? { ...page(), data: GOOGLE_BOT_CHECK } : page()));
+    const out = await novadaResearch({ question: QUESTION, depth: "quick" } as never, API_KEY);
+    const table = sourceRows(out);
+    expect(out).toContain("**top_sources**: 5");
+    expect(out).toContain("**sources_extracted**: 2 full + 3 snippet-only");
+    const viaRedirect = table.filter((r) => r.url.startsWith("via Google redirect: "));
+    expect(viaRedirect.map((r) => r.url.slice("via Google redirect: ".length)).sort()).toEqual([...inners].sort());
+    for (const r of viaRedirect) expect(r.note).toBe("snippet only");
+    expect(out).not.toContain("unusual traffic");
+  });
+
+  it("a redirect read through render discloses no landing: a homepage the transport reports is neither cited nor fetched; the 3 stay \"via Google redirect\"", async () => {
+    // Before review L1 the inner redirect kept its upstream google.com.hk host
+    // and went through extract's static leg, whose wrong_page final_url let
+    // research cite where it landed. On www.google.com extract goes render-
+    // first and render reports no landing, so research's landed-destination
+    // path does not fire here (it is pinned in isolation in
+    // research-redirect-landed-0957.test.ts).
+    const homepageFor = new Map<string, string>();
     const { inners } = setup("unresolvable", (url) => {
       if (looksLikeGoogleWrapper(url)) {
-        if (!landedFor.has(url)) landedFor.set(url, `https://landed${landedFor.size + 1}.example.org/`);
-        return page({ request: { res: { responseUrl: landedFor.get(url) } } }); // the redirect landed on a homepage
+        if (!homepageFor.has(url)) homepageFor.set(url, `https://landed${homepageFor.size + 1}.example.org/`);
+        return landedPage({ request: { res: { responseUrl: homepageFor.get(url) } } });
       }
       return page();
     });
     const out = await novadaResearch({ question: QUESTION, depth: "quick" } as never, API_KEY);
     const table = sourceRows(out);
     expect(table).toHaveLength(5);
-    expect([...landedFor.keys()].sort()).toEqual([...inners].sort());
-    expect(table.map((r) => r.url).filter((u) => /^https:\/\/landed\d\.example\.org\/$/.test(u)).sort()).toEqual([...landedFor.values()].sort());
-    expect(out).not.toContain("via Google redirect");
+    expect([...homepageFor.keys()].sort()).toEqual([...inners].sort());
+    expect(table.filter((r) => r.url.startsWith("via Google redirect: ")).map((r) => r.url.slice("via Google redirect: ".length)).sort()).toEqual([...inners].sort());
+    expect(out).not.toMatch(/landed\d\.example\.org/);
     const fetched = mockedAxios.get.mock.calls.map((c) => String(c[0]));
-    for (const landed of landedFor.values()) expect(fetched).toContain(landed);
+    for (const homepage of homepageFor.values()) expect(fetched).not.toContain(homepage);
   });
 });
 
