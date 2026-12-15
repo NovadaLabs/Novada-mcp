@@ -7,6 +7,7 @@ import { assertUrlSafe, safeLookup } from "./ssrf.js";
 import { currentFetchPolicy, refuseUnderFetchPolicy } from "./fetch-policy.js";
 import { logRequest } from "../_core/request-log.js";
 import { isPdfResponse, hasPdfSignature } from "./pdf.js";
+import { isGoogleRedirectHost } from "./google_redirect.js";
 
 const _sharedHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 10 });
 
@@ -739,8 +740,10 @@ export function hasJsShellMarker(html: string): boolean {
  * structural Cloudflare / DataDome / block-page markers only — no size/shape
  * heuristics (a bare JS-only shell never matches). detectBotChallenge() calls
  * this first, so its own result is unchanged.
+ * `urls` (0.9.58): the requested / final URL of the page, for the block-page table's
+ * host-predicated rows — without it those rows never fire (see BLOCK_PAGE_SIGNATURES).
  */
-export function detectDefinitiveBotChallenge(html: string): boolean {
+export function detectDefinitiveBotChallenge(html: string, urls?: BlockPageContext): boolean {
   if (!html) return false;
   const lower = html.toLowerCase();
 
@@ -834,8 +837,9 @@ export function detectDefinitiveBotChallenge(html: string): boolean {
   // be returned as successful content. (Cloudflare's 1009/1020 "Access denied" pages are a
   // different template and are not in the table yet.) Decided by the ONE block-page table (BLOCK_PAGE_SIGNATURES below):
   // the pre-0.9.57 rule (block phrase + CF error-layout markers) is its `layout` discriminator;
-  // 0.9.57 added the `title` and `short_page` discriminators.
-  if (detectBlockPage(html)) {
+  // 0.9.57 added the `title` and `short_page` discriminators; 0.9.58 the host-predicated rows
+  // (Google's own interstitials), which need the page's URL.
+  if (detectBlockPage(html, urls)) {
     return true;
   }
 
@@ -846,9 +850,10 @@ export function detectDefinitiveBotChallenge(html: string): boolean {
   return false;
 }
 
-export function detectBotChallenge(html: string): boolean {
+/** `urls`: the page's requested / final URL, passed through to detectDefinitiveBotChallenge (0.9.58). */
+export function detectBotChallenge(html: string, urls?: BlockPageContext): boolean {
   if (!html) return false;
-  if (detectDefinitiveBotChallenge(html)) return true;
+  if (detectDefinitiveBotChallenge(html, urls)) return true;
 
   const lower = html.toLowerCase();
   let signals = 0;
@@ -913,22 +918,48 @@ export function structuralChallengeSignals(html: string): number {
  * SHORT = visible text under BLOCK_PAGE_MAX_TEXT_CHARS. A real block page is ~800 visible chars; a
  * 600-word article quoting it, or a GitHub issue / Stack Overflow question pasting its escaped
  * markup, is far past the bound — markers in a long page are a quotation, not the page.
+ *
+ * 0.9.58 (0.9.57 post-deploy P4): a row MAY carry a host predicate (`hosts`). Such a row fires only
+ * when the requested OR the final URL of the page (the optional `urls` context every consumer
+ * passes) is on a matching host — NEVER without a URL — and then on its title, or on a row phrase in
+ * the visible text of a SHORT page: the host match stands in for the corroborating line, which a
+ * vendor's own interstitial (Google's bot check, /sorry/ and consent pages) does not have in a
+ * fixed form. A row without `hosts` (Cloudflare) is decided exactly as before, URL or not.
  * Extending = a new row.
  */
-interface BlockPageRow {
+export interface BlockPageRow {
   vendor: string;
+  /** Optional host predicate (lower-case hostname): the row fires only for a page whose requested or
+   *  final URL is on a host it accepts, and never when no URL is known. */
+  hosts?: (hostname: string) => boolean;
   /** Exact block-page <title>s, lower-case, whitespace collapsed. */
   titles: readonly string[];
   /** Block phrases (lower-case): identify the page only together with `layout` or `short_page`. */
   phrases: readonly string[];
   /** The vendor's error-page layout markers, tested case-insensitively on the raw HTML (no copy). */
   layoutMarkers: (html: string) => boolean;
-  /** The block page's own fixed line(s), tested on the lower-cased visible text (short pages only). */
+  /** The block page's own fixed line(s), tested on the lower-cased visible text (short pages only).
+   *  Required on a row WITHOUT `hosts`; on a host-predicated row the host match corroborates. */
   corroborators: readonly RegExp[];
+}
+
+/** The URL(s) a page came from, for the host-predicated rows: the requested URL and, when the fetch
+ *  disclosed a redirect, the final one. Either matching the row's host predicate is enough. */
+export interface BlockPageContext {
+  url?: string | null;
+  finalUrl?: string | null;
 }
 
 /** Same bound as structuralChallengeSignals' "short body" point: visible text under 1500 chars. */
 const BLOCK_PAGE_MAX_TEXT_CHARS = 1500;
+
+/** Google's consent host: consent.google.<cc> (same country-domain class as isGoogleRedirectHost). */
+function isGoogleConsentHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (!host.startsWith("consent.")) return false;
+  const rest = host.slice("consent.".length);
+  return !rest.startsWith("www.") && isGoogleRedirectHost(rest);
+}
 
 const BLOCK_PAGE_SIGNATURES: readonly BlockPageRow[] = [
   {
@@ -941,7 +972,62 @@ const BLOCK_PAGE_SIGNATURES: readonly BlockPageRow[] = [
     // The footer line "Cloudflare Ray ID: 8f1c2d3e4a5b6c7d" — the ID itself, not the words.
     corroborators: [/cloudflare ray id:?\s*[0-9a-f]{16}\b/],
   },
+  // Google's bot check, served for a redirect read (/url, /goto) instead of the destination: title
+  // "Google", ~107 visible chars. Seen on EC2 (0.9.57 P4, 2026-12-15) and on 2026-11-05 (4/4 fresh
+  // /goto tokens, see google_redirect.ts). Only the German copy has been observed; another language
+  // is a new phrase here once a capture shows it.
+  {
+    vendor: "google",
+    hosts: isGoogleRedirectHost,
+    titles: [],
+    phrases: ["anfrage wird verifiziert"],
+    layoutMarkers: () => false,
+    corroborators: [],
+  },
+  // Google's /sorry/ "unusual traffic" page (HTTP 429 on www.google.com/sorry/index; a render or
+  // browser tier can still hand it back as a page). Its <title> is the blocked URL, so phrase only.
+  {
+    vendor: "google",
+    hosts: isGoogleRedirectHost,
+    titles: [],
+    phrases: ["our systems have detected unusual traffic from your computer network"],
+    layoutMarkers: () => false,
+    corroborators: [],
+  },
+  // Google's consent wall (consent.google.<cc>, or inline on a Google front-end host). The page
+  // carries the cookie text and a language list — usually past the SHORT bound — so its exact title
+  // decides; the phrase covers a short variant.
+  {
+    vendor: "google",
+    hosts: (h) => isGoogleRedirectHost(h) || isGoogleConsentHost(h),
+    titles: [
+      "before you continue to google",
+      "before you continue to google search",
+      "bevor sie zu google weitergehen",
+      "bevor sie zur google suche weitergehen",
+    ],
+    phrases: ["before you continue to google", "bevor sie zu google weitergehen", "bevor sie zur google suche weitergehen"],
+    layoutMarkers: () => false,
+    corroborators: [],
+  },
 ];
+
+/** Test seam (0.9.58): the table, read-only — for the row invariants test. */
+export const __blockPageSignatures: readonly Readonly<BlockPageRow>[] = BLOCK_PAGE_SIGNATURES;
+
+/** Lower-case hostnames of the context URLs that parse (a malformed URL contributes none). */
+function contextHosts(urls: BlockPageContext | undefined): string[] {
+  const hosts: string[] = [];
+  for (const u of [urls?.url, urls?.finalUrl]) {
+    if (typeof u !== "string" || u === "") continue;
+    try {
+      hosts.push(new URL(u).hostname.toLowerCase());
+    } catch {
+      /* not an absolute URL: no host */
+    }
+  }
+  return hosts;
+}
 
 /** Per row, one case-insensitive literal alternation of its phrases: the prefilter that lets a page
  *  with no block phrase (nearly every page) exit without a lower-cased copy or a visible-text scan. */
@@ -963,13 +1049,19 @@ function visibleBodyText(html: string): string {
     .trim();
 }
 
-/** The block-page row this HTML matches (see BLOCK_PAGE_SIGNATURES), or null. */
-export function detectBlockPage(html: string): BlockPageMatch | null {
+/** The block-page row this HTML matches (see BLOCK_PAGE_SIGNATURES), or null. `urls`: the page's
+ *  requested / final URL — a host-predicated row is skipped unless one of them is on its host. */
+export function detectBlockPage(html: string, urls?: BlockPageContext): BlockPageMatch | null {
   if (!html) return null;
   const title = (firstTitleText(html) ?? "").replace(/&amp;/gi, "&").replace(/\s+/g, " ").trim().toLowerCase();
   let visible: string | null = null;
+  let hosts: string[] | null = null;
   for (let i = 0; i < BLOCK_PAGE_SIGNATURES.length; i++) {
     const row = BLOCK_PAGE_SIGNATURES[i];
+    if (row.hosts) {
+      hosts ??= contextHosts(urls);
+      if (!hosts.some(row.hosts)) continue; // no URL, or none on the row's host: the row is dormant
+    }
     if (title && row.titles.includes(title)) return { vendor: row.vendor, matchedBy: "title" };
     if (!BLOCK_PAGE_PHRASE_RES[i].test(html)) continue;
     // Only reached when a block phrase is somewhere in the raw HTML — the visible-text scan is linear.
@@ -978,7 +1070,10 @@ export function detectBlockPage(html: string): BlockPageMatch | null {
     if (visible.length >= BLOCK_PAGE_MAX_TEXT_CHARS) continue;
     const text = visible;
     if (row.layoutMarkers(html)) return { vendor: row.vendor, matchedBy: "layout" };
-    if (row.phrases.some((phrase) => text.includes(phrase)) && row.corroborators.some((re) => re.test(text))) {
+    // The block page's own line corroborates the phrase; a host-predicated row with no such line is
+    // corroborated by the host match above (a row with neither can never match here).
+    const corroborated = row.corroborators.length > 0 ? row.corroborators.some((re) => re.test(text)) : row.hosts !== undefined;
+    if (corroborated && row.phrases.some((phrase) => text.includes(phrase))) {
       return { vendor: row.vendor, matchedBy: "short_page" };
     }
   }
@@ -1075,8 +1170,9 @@ export const __linearScans = { removeBlocks, tagsToSpace, firstTitleText, countO
  * Returns a human-readable provider name, or null if none detected.
  * Unlike detectBotChallenge (boolean gate), this pinpoints the specific provider
  * for diagnostic output and escalation metadata.
+ * `urls` (0.9.58): the page's requested / final URL, for the block-page table's host-predicated rows.
  */
-export function identifyAntiBot(html: string): string | null {
+export function identifyAntiBot(html: string, urls?: BlockPageContext): string | null {
   if (!html) return null;
   const lower = html.toLowerCase();
 
@@ -1087,7 +1183,7 @@ export function identifyAntiBot(html: string): string | null {
 
   // 0.9.57: a hard-block page carries none of the challenge tokens above — the block-page table
   // names its vendor (Cloudflare's "Sorry, you have been blocked" page used to label as null here).
-  const blockPage = detectBlockPage(html);
+  const blockPage = detectBlockPage(html, urls);
   if (blockPage) {
     return blockPage.vendor;
   }

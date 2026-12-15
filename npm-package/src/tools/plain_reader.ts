@@ -19,6 +19,7 @@
  */
 import { AxiosError, type AxiosResponse } from "axios";
 import { fetchWithRetry, detectDefinitiveBotChallenge, structuralChallengeSignals, hasJsShellMarker, isTlsCertificateError } from "../utils/http.js";
+import type { BlockPageContext } from "../utils/http.js";
 import { extractMainContent, extractFullPageContent, extractTitle, extractLinks } from "../utils/html.js";
 import { normalizeUrl, isContentLink } from "../utils/url.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
@@ -420,10 +421,11 @@ function challengeSuspect(html: string): boolean {
 
 /**
  * Round 7: the definitive challenge check (shared; its <title> regex is quadratic on unclosed
- * tags) reads only the first CLASSIFY_HEAD_CHARS of the body.
+ * tags) reads only the first CLASSIFY_HEAD_CHARS of the body. 0.9.58: `urls` (the requested and
+ * the final URL) lets the block-page table's host-predicated rows (Google's interstitials) fire.
  */
-function definitiveChallenge(html: string): boolean {
-  return detectDefinitiveBotChallenge(html.length > CLASSIFY_HEAD_CHARS ? html.slice(0, CLASSIFY_HEAD_CHARS) : html);
+function definitiveChallenge(html: string, urls: BlockPageContext): boolean {
+  return detectDefinitiveBotChallenge(html.length > CLASSIFY_HEAD_CHARS ? html.slice(0, CLASSIFY_HEAD_CHARS) : html, urls);
 }
 
 /**
@@ -433,8 +435,8 @@ function definitiveChallenge(html: string): boolean {
  * suspect page → ambiguous_page (claims neither cause); too few words and not suspect → empty,
  * except a tiny page with some text, which is content (round 6, 4a).
  */
-function htmlPageProblem(html: string, readableWords: number): FailureReason | null {
-  if (definitiveChallenge(html)) return "check_page";
+function htmlPageProblem(html: string, readableWords: number, urls: BlockPageContext): FailureReason | null {
+  if (definitiveChallenge(html, urls)) return "check_page";
   const suspect = challengeSuspect(html);
   if (!suspect && readableWords >= MIN_READABLE_WORDS) return null;
   if (looksLikeJsShell(html)) return "needs_javascript";
@@ -484,7 +486,7 @@ async function readPage(url: string, opts: { tool: string; timeout: number; mode
   }
   const html: string = resp.data;
   const readable = extractMainContent(html, finalUrl, Number.MAX_SAFE_INTEGER);
-  const problem = htmlPageProblem(html, wordCount(readable));
+  const problem = htmlPageProblem(html, wordCount(readable), { url, finalUrl });
   if (problem) throw new PlainReadFailure(problem);
   const content = opts.mode === "html" ? html : opts.mode === "main" ? readable : extractFullPageContent(html, finalUrl);
   return { finalUrl, title: extractTitle(html), content, status: resp.status, kind };
@@ -620,7 +622,7 @@ export async function plainCrawl(params: CrawlParams): Promise<string> {
       visited.add(finalKey);
       const text = extractMainContent(r.html, r.finalUrl, CRAWL_PAGE_CHARS);
       const words = wordCount(text);
-      const problem = htmlPageProblem(r.html, words);
+      const problem = htmlPageProblem(r.html, words, { url: r.item.url, finalUrl: r.finalUrl });
       if (problem) { failures.push(new PlainReadFailure(problem)); continue; }
       pages.push({ url: r.finalUrl, title: extractTitle(r.html), text, depth: r.item.depth, words });
       for (const link of extractLinks(r.html, r.finalUrl)) {
@@ -767,7 +769,7 @@ export async function plainMap(params: MapParams): Promise<string> {
         if (found.size > 0) source = "sitemap";
       }
       if (found.size === 0) {
-        if (definitiveChallenge(rootRead.html)) {
+        if (definitiveChallenge(rootRead.html, { url: params.url, finalUrl: rootRead.finalUrl })) {
           rootFailure = new PlainReadFailure("check_page");
         } else {
           // R5: a suspect root (challengeSuspect) still gives its links; the neutral failure is

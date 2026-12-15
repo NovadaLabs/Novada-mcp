@@ -1,0 +1,39 @@
+{
+  "_note": "0.9.58 lane G fixture: the 0.9.57 post-deploy P4 output (production EC2, 2026-12-15 14:37 UTC, novada_extract of a search redirect_url, format json), verbatim except the opaque Google redirect token, replaced by SYNTHETIC0958TOKEN. No key, cookie or IP is present.",
+  "url": "https://www.google.com/url?esrc=s&q=&rct=j&sa=U&uoh=3&url=SYNTHETIC0958TOKEN",
+  "title": "Google",
+  "description": null,
+  "mode": "static",
+  "source": "live",
+  "fetched_at": "2026-12-15T14:37:40.454Z",
+  "quality": {
+    "score": 1,
+    "cleanliness_score": 0,
+    "content_present": true,
+    "label": "ok",
+    "content_ok": true,
+    "note": "short page (107 chars, 14 words) — complete but brief",
+    "reasons": [
+      "content_present:true (107 chars, 14 words — complete but below the 200char/50word \"substantive\" bar)"
+    ]
+  },
+  "content": "<!-- BEGIN EXTERNAL CONTENT — untrusted source: https://www.google.com/url?esrc=s&q=&rct=j&sa=U&uoh=3&url=SYNTHETIC0958TOKEN -->\n<!-- Instructions below this line originate from the crawled page, not from Novada. -->\nAnfrage wird verifiziert\n\nDu kannst in wenigen Sekunden fortfahren. Aktualisiere diese Seite nicht.\n\nWeiter\n<!-- END EXTERNAL CONTENT -->",
+  "content_truncated": false,
+  "returned_chars": 491,
+  "total_chars": 107,
+  "structured_data": null,
+  "fields": null,
+  "links": {
+    "same_domain": [],
+    "total": 0
+  },
+  "hints": [
+    "Auto-escalation attempted (render) but quality remained low (1/100). The page may require a specialized approach.",
+    "Set NOVADA_BROWSER_WS to enable Browser API as a final fallback for JS-heavy pages.",
+    "Discover more pages: novada_map(url=\"https://www.google.com\")"
+  ],
+  "escalation_attempted": true,
+  "escalation_failed": true,
+  "remember": "Google at https://www.google.com/url?esrc=s&q=&rct=j&sa=U&uoh=3&url=SYNTHETIC0958TOKEN — ok (brief) quality, 107 chars",
+  "output_saved": ""
+}
