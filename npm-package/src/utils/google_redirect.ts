@@ -321,6 +321,51 @@ export function extractGoogleRedirectQuery(raw: string): string | null {
   return query;
 }
 
+// The resolver's own hardcoded origin (see fetchGoogleRedirectPath).
+const GOOGLE_ORIGIN = "https://www.google.com";
+
+/**
+ * 0.9.57 follow-up: the Google redirect an agent can FOLLOW to reach the page
+ * of a row whose destination could not be resolved. It goes into that row's
+ * `redirect_url`, never into its `url` (which only ever holds a verified
+ * destination), and is labelled as a redirect wherever it is rendered.
+ *
+ * Why: production runs on EC2, where Google answers the resolver's own
+ * requests with a bot check (since 2026-11-06: 0/8 and 0/9 resolved), so most
+ * wrapper rows end up url_unavailable there — while the same redirect,
+ * followed through novada_extract's own egress, reaches the page (0.9.56 Q 094
+ * did, via render). Without it the row is honest but useless.
+ *
+ * Shape: for an absolute wrapper, the INNERMOST wrapper `peelGoogleRedirect`
+ * reaches — for the hkredirect form the nested
+ * `google.<cc>/url?esrc=s&…&url=CAES…` (live 2026-12-15: a 302 to the page on
+ * www.google.com and www.google.com.hk), not the outer interstitial; for a
+ * relative `/url?…` or `/goto?url=…`, the request the resolver itself makes,
+ * on its own hardcoded origin. Only a wrapper that carries an opaque `url=`
+ * token qualifies: one that names its next hop in plain text (a destination
+ * that failed validation, or nesting beyond the bound) or carries nothing to
+ * follow returns null.
+ */
+export function followableGoogleRedirect(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_WRAPPER_LENGTH) return null;
+  if (raw.startsWith("/url?") || raw.startsWith("/goto?")) {
+    const query = raw.startsWith("/url?") ? extractGoogleRedirectQuery(raw) : null;
+    if (query !== null) return `${GOOGLE_ORIGIN}/url?${query}`;
+    const token = extractGoogleRedirectToken(raw);
+    return token === null ? null : `${GOOGLE_ORIGIN}/goto?url=${token}`;
+  }
+  if (!isGoogleRedirectWrapperUrl(raw)) return null;
+  const { wrapper } = peelGoogleRedirect(raw);
+  let parsed: URL;
+  try {
+    parsed = new URL(wrapper);
+  } catch {
+    return null;
+  }
+  if (plainNextHop(parsed) !== null || extractGoogleRedirectToken(parsed.href) === null) return null;
+  return parsed.href;
+}
+
 /**
  * Best-effort extraction of a DIFFERENT embedded `/goto?url=<token>` reference
  * from an interstitial page body (see (c3) in the module doc) — the degraded
@@ -396,7 +441,7 @@ function extractRedirectUrlFromHtml(html: string): string | null {
  *  not be a Google search front-end host on any country domain (loop guard —
  *  the same class rule as wrapper detection), and must pass the codebase's
  *  standard SSRF guard. */
-function validateDestination(candidate: string | undefined | null): string | null {
+export function validateDestination(candidate: string | undefined | null): string | null {
   if (typeof candidate !== "string" || candidate.length === 0) return null;
   if (!/^https?:\/\//i.test(candidate)) return null;
   if (!isUrlSafe(candidate)) return null;
@@ -705,9 +750,12 @@ function emptyStats(): ResolveGoogleLinksStats {
 
 /** Produce the RETAINED-BUT-UNRESOLVED shape for an item whose Google
  *  redirect could not be resolved by any path: clears `link`/`url` (so no
- *  relative or Google-redirect path can ever reach an agent) and sets
- *  `url_unavailable: true` so callers can render "title/snippet, no link"
- *  instead of silently treating it the same as a fully populated result. */
+ *  relative or Google-redirect path can ever reach an agent AS the url) and
+ *  sets `url_unavailable: true` so callers can render "title/snippet, no
+ *  link" instead of silently treating it the same as a fully populated
+ *  result. 0.9.57 follow-up: when the wrapper can be followed, the row also
+ *  carries `redirect_url` (see followableGoogleRedirect) — a separate,
+ *  labelled field, never the url. */
 function markUnresolved<T extends SerpLinkCandidate>(item: T): T {
   // Always a copy: sanitizeRecord returns the input itself when there is
   // nothing to remove, and the caller's record must never be mutated.
@@ -715,6 +763,15 @@ function markUnresolved<T extends SerpLinkCandidate>(item: T): T {
   patched.link = "";
   patched.url = "";
   patched.url_unavailable = true;
+  // On a flagged row, redirect_url is ours or absent — never an upstream value.
+  delete patched.redirect_url;
+  for (const field of [item.link, item.url, item.redirect_link]) {
+    const followable = followableGoogleRedirect(field);
+    if (followable !== null) {
+      patched.redirect_url = followable;
+      break;
+    }
+  }
   return patched as T;
 }
 
@@ -798,6 +855,9 @@ function sanitizeRecord<T extends SerpLinkCandidate>(item: T): T {
     // A string top-level link/url was already resolved (or cleared) above; any
     // other value under those keys is walked like the rest of the record.
     if ((key === "link" || key === "url") && typeof v === "string") continue;
+    // 0.9.57 follow-up: a flagged row's own redirect_url (markUnresolved) is
+    // kept — a second pass over an already-resolved batch must not strip it.
+    if (key === "redirect_url" && (item as Record<string, unknown>).url_unavailable === true && followableGoogleRedirect(v) === v) continue;
     const replacement = key === "redirect_link" ? null : secondaryLinkReplacement(v);
     if (replacement !== undefined) {
       out ??= { ...(item as Record<string, unknown>) };
@@ -825,7 +885,10 @@ function sanitizeRecord<T extends SerpLinkCandidate>(item: T): T {
  * No returned record carries `redirect_link` or any other Google redirect
  * wrapper below its top-level link/url (see `sanitizeRecord`) — removed here
  * once for every caller (novada_search/research/verify/ai_monitor and
- * novada_scrape_google alike) rather than by each caller remembering to.
+ * novada_scrape_google alike) rather than by each caller remembering to. The
+ * one exception is an unresolved row's own `redirect_url` (0.9.57 follow-up,
+ * see markUnresolved): a followable Google redirect in its own field, next to
+ * `url: ""` + `url_unavailable: true`.
  *
  * 2026-11-04 follow-up: a record whose link/url could NOT be resolved
  * (timeout, Google 4xx/5xx/degraded-200, budget exhausted) is RETAINED — see

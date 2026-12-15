@@ -47,6 +47,16 @@ afterEach(() => {
 
 const WRAPPER_IN_TEXT = /https?:\/\/(?:www\.)?google\.(?:com|[a-z]{2}|(?:com|co)\.[a-z]{2})\/(?:url|goto)\b/gi;
 
+/** Follow-up (2026-12-15): an unresolved row carries the INNER redirect of its
+ *  hkredirect link in `redirect_url` (computed here independently). */
+function innerOf(hkLink: string): string {
+  const inner = new URL(hkLink).searchParams.get("q");
+  if (!inner) throw new Error("fixture row is not the hkredirect shape");
+  return new URL(inner).href;
+}
+const withoutRedirectUrlValues = (text: string) => text.replace(/"redirect_url":\s*"[^"]*"/g, "");
+const REDIRECT_HINT_1 = "- 1 result(s) without url have redirect_url: a Google redirect that reaches the page when followed (e.g. novada_extract redirect_url); it is not the destination address.";
+
 type GoogleMode = "unresolvable" | "resolves";
 function mockGoogle(mode: GoogleMode, other: (url: string) => unknown) {
   mockedAxios.get.mockImplementation(async (url: string) => {
@@ -94,7 +104,7 @@ describe("0957 novada_scrape_google web_search flags empty and wrapper links (Q 
       { title: direct.title, position: 3, source: "PostgreSQL", link: direct.link, description: direct.description },
     ], "unresolvable");
     const out = await novadaScrapeGoogle(validateScrapeGoogleParams({ operation: "web_search", params: { q: "best open source vector database", country: "us" }, format: "json" }), API_KEY);
-    expect(out.match(WRAPPER_IN_TEXT)).toBeNull();
+    expect(withoutRedirectUrlValues(out).match(WRAPPER_IN_TEXT)).toBeNull(); // a wrapper only as redirect_url
     const recs = jsonRecords(out);
     expect(recs).toHaveLength(3);
     expect(recs[0]).toMatchObject({ link: "", url_unavailable: true, url_unavailable_reason: "no_link" });
@@ -104,6 +114,30 @@ describe("0957 novada_scrape_google web_search flags empty and wrapper links (Q 
     expect(recs[2].url_unavailable).toBeUndefined();
     expect(out).toContain("1 result(s) kept without a link: their Google redirect link could not be resolved");
     expect(out).toMatch(/1 result\(s\) have no link: upstream returned none/);
+    // Follow-up: the wrapper row carries its inner redirect; the others none.
+    expect(recs[1].redirect_url).toBe(innerOf(hk.link));
+    expect(recs[0].redirect_url).toBeUndefined();
+    expect(recs[2].redirect_url).toBeUndefined();
+    expect(out).toContain(REDIRECT_HINT_1);
+    expect(out).not.toContain("Table cells are cut"); // json carries it in full
+  });
+
+  it("markdown: the wrapper row's link cell stays empty; redirect_url is its own labelled column; the hint says where the full value is", async () => {
+    mockScrapeGoogle([
+      { title: hk.title, position: 1, link: hk.link, description: hk.description },
+      { title: direct.title, position: 2, link: direct.link, description: direct.description },
+    ], "unresolvable");
+    const out = await novadaScrapeGoogle(validateScrapeGoogleParams({ operation: "web_search", params: { q: "EU AI Act enforcement", country: "us" } }), API_KEY);
+    const header = out.split("\n").find((l) => l.startsWith("| ") && l.includes(" link "));
+    expect(header).toBeDefined();
+    const cols = (header as string).slice(2, -2).split(" | ");
+    expect(cols).toContain("redirect_url");
+    const hkRow = out.split("\n").find((l) => l.startsWith("| ") && l.includes(hk.title.slice(0, 20)));
+    expect(hkRow).toBeDefined();
+    const cells = (hkRow as string).slice(2, -2).split(" | ");
+    expect(cells[cols.indexOf("link")]).toBe("");
+    expect(cells[cols.indexOf("redirect_url")].startsWith(innerOf(hk.link).slice(0, 40))).toBe(true);
+    expect(out).toContain(`${REDIRECT_HINT_1} Table cells are cut at 80 characters — format='json' carries the full redirect_url.`);
   });
 
   it("markdown: the empty-link row is flagged too (never a silent empty link)", async () => {
@@ -122,6 +156,8 @@ describe("0957 novada_scrape_google web_search flags empty and wrapper links (Q 
     const recs = jsonRecords(out);
     expect(String(recs[0].link).startsWith("https://dest.example.org/")).toBe(true);
     expect(recs[0].url_unavailable).toBeUndefined();
+    expect(recs[0].redirect_url).toBeUndefined(); // mirror: resolved → no redirect_url
+    expect(out).not.toContain("have redirect_url");
   });
 
   it("mirror: records whose links are all direct are byte-identical and carry no new hint", async () => {
@@ -134,6 +170,7 @@ describe("0957 novada_scrape_google web_search flags empty and wrapper links (Q 
     expect(jsonRecords(out)).toEqual(recs0);
     expect(out).not.toContain("have no link");
     expect(out).not.toContain("kept without a link");
+    expect(out).not.toContain("redirect_url");
   });
 
   it("records of a non-SERP shape (no link field at all) are not flagged", async () => {

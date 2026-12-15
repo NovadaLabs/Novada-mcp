@@ -13,6 +13,15 @@
  * All network is mocked: the Scraper API submit returns the fixture rows, and
  * Google's own /goto and /url endpoints answer without a destination (the
  * production condition behind url_unavailable) unless a test says otherwise.
+ *
+ * Follow-up (orchestrator 2026-12-15): on production (EC2) Google bot-checks
+ * the resolver, so most of these rows stay url_unavailable there. Such a row
+ * now also carries `redirect_url` — the INNER google.<cc>/url?…&url=CAES…
+ * redirect that reaches the page when followed — in its own, labelled field;
+ * `url` stays null. novada_research reads a url-less source through it (0.9.56
+ * parity) and cites it as "via Google redirect: …" unless the fetch discloses
+ * the page it landed on. A wrapper may therefore appear in output ONLY as a
+ * labelled redirect, never as a url or link target.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import axios from "axios";
@@ -67,6 +76,27 @@ function looksLikeGoogleWrapper(u: unknown): boolean {
   }
 }
 
+/** The followable redirect an unresolved hk row must carry: the INNER
+ *  google.<cc>/url?…&url=CAES… nested in the hkredirect link's q= (computed
+ *  independently of the production code). */
+function innerOf(hkLink: string): string {
+  const inner = new URL(hkLink).searchParams.get("q");
+  if (!inner) throw new Error("fixture row is not the hkredirect shape");
+  return new URL(inner).href;
+}
+/** Output with every LABELLED redirect removed — json `redirect_url` values,
+ *  markdown `redirect_url: … (Google redirect — …)` lines, research
+ *  `via Google redirect: …` citations and `… (Google redirect)` hints. What
+ *  remains must contain no Google wrapper at all. */
+function withoutLabelledRedirects(text: string): string {
+  return text
+    .replace(/^redirect_url: \S+ \(Google redirect — [^\n]*\)$/gm, "")
+    .replace(/"redirect_url":\s*"[^"]*"/g, "")
+    .replace(/via Google redirect: \S+/g, "")
+    .replace(/\S+ \(Google redirect\)/g, "");
+}
+const REDIRECT_HINT = "Results without url have redirect_url: a Google redirect that reaches the page when followed (e.g. novada_extract redirect_url); it is not the destination address.";
+
 type GoogleMode = "unresolvable" | "resolves";
 const destFor = (token: string) => `https://dest.example.org/${token}`;
 
@@ -107,7 +137,7 @@ async function searchJson(name: string) {
 // ─── novada_search ─────────────────────────────────────────────────────────
 
 describe("0957 novada_search on the real 12-14 wrapper fixtures", () => {
-  it.each(SEARCH_SAMPLES)("%s (json), Google unresolvable → 0 unflagged google /url|/goto urls; every row kept + flagged; goto_links_unresolved = rows", async (name) => {
+  it.each(SEARCH_SAMPLES)("%s (json), Google unresolvable → 0 unflagged google /url|/goto urls; every row kept + flagged; the inner redirect only in redirect_url", async (name) => {
     mockGoogle("unresolvable");
     const { rows, parsed } = await searchJson(name);
     expect(rows.every((r) => looksLikeGoogleWrapper(r.link))).toBe(true); // before: 0.9.56 printed these as urls
@@ -120,16 +150,27 @@ describe("0957 novada_search on the real 12-14 wrapper fixtures", () => {
       expect(r.url_unavailable).toBe(true);
     }
     expect(parsed.goto_links_unresolved).toBe(rows.length);
-    expect(JSON.stringify(parsed).match(WRAPPER_IN_TEXT)).toBeNull();
+    // Follow-up: each kept row carries its followable INNER redirect in its own
+    // field — never in url, never the outer hkredirect interstitial.
+    expect(parsed.results.map((r) => r.redirect_url).sort()).toEqual(rows.map((r) => innerOf(r.link)).sort());
+    for (const r of parsed.results) expect(String(r.redirect_url)).not.toContain("pref=hkredirect");
+    expect(withoutLabelledRedirects(JSON.stringify(parsed)).match(WRAPPER_IN_TEXT)).toBeNull();
+    expect(parsed.agent_instruction).toContain(REDIRECT_HINT);
+    expect(parsed.agent_instruction).toMatch(/results\[\d+\]\.redirect_url/);
   });
 
-  it.each(SEARCH_SAMPLES)("%s (markdown), Google unresolvable → no wrapper anywhere in the text, every row says url: unavailable", async (name) => {
+  it.each(SEARCH_SAMPLES)("%s (markdown), Google unresolvable → every row says url: unavailable; a wrapper only on its labelled redirect_url line", async (name) => {
     mockGoogle("unresolvable");
     const s = sample(name);
     mockSearchUpstream(s.rows);
     const md = await novadaSearch({ query: q("EU AI Act enforcement"), engine: "google", num: s.rows.length, country: "", language: "" } as never, API_KEY);
-    expect(md.match(WRAPPER_IN_TEXT)).toBeNull();
+    expect(withoutLabelledRedirects(md).match(WRAPPER_IN_TEXT)).toBeNull();
+    expect(md).not.toMatch(/\]\(https?:\/\/(?:www\.)?google\./); // never a link target
     expect(md.split("\n").filter((l) => l.startsWith("url: unavailable")).length).toBe(s.rows.length);
+    const redirectLines = md.split("\n").filter((l) => l.startsWith("redirect_url: "));
+    expect(redirectLines.map((l) => l.split(" ")[1]).sort()).toEqual(s.rows.map((r) => innerOf(r.link)).sort());
+    for (const l of redirectLines) expect(l).toMatch(/\(Google redirect — reaches the page when followed, e\.g\. novada_extract; not the destination address\)$/);
+    expect(md).toContain(`- ${REDIRECT_HINT}`);
     expect(md).toContain(`goto_links_unresolved:${s.rows.length}`);
   });
 
@@ -140,16 +181,23 @@ describe("0957 novada_search on the real 12-14 wrapper fixtures", () => {
     for (const r of parsed.results) {
       expect(String(r.url).startsWith("https://dest.example.org/")).toBe(true);
       expect(r.url_unavailable).toBeUndefined();
+      expect(r.redirect_url).toBeUndefined(); // mirror: resolved → no redirect_url
     }
     expect(parsed.goto_links_unresolved).toBeUndefined();
+    expect(JSON.stringify(parsed).match(WRAPPER_IN_TEXT)).toBeNull();
+    expect(parsed.agent_instruction).not.toContain("redirect_url");
   });
 
   it.each(["q008_direct", "q069_direct"])("mirror %s: direct result urls are byte-identical, unflagged, zero Google calls", async (name) => {
     mockGoogle("unresolvable");
     const { rows, parsed } = await searchJson(name);
     expect(parsed.results.map((r) => r.url).sort()).toEqual(rows.map((r) => r.link).sort());
-    for (const r of parsed.results) expect(r.url_unavailable).toBeUndefined();
+    for (const r of parsed.results) {
+      expect(r.url_unavailable).toBeUndefined();
+      expect(r.redirect_url).toBeUndefined();
+    }
     expect(parsed.goto_links_unresolved).toBeUndefined();
+    expect(parsed.agent_instruction).not.toContain("redirect_url");
     expect(mockedAxios.get).not.toHaveBeenCalled();
     expect(parsed.agent_instruction).toContain("Call novada_extract with results[0].url to read the full page.");
   });
@@ -172,33 +220,105 @@ describe("0957 novada_search on the real 12-14 wrapper fixtures", () => {
     const { parsed } = await searchJson("q089");
     expect(parsed.agent_instruction).not.toContain("results[0].url");
     expect(parsed.agent_instruction).toMatch(/no result has a usable url/i);
+    // Follow-up: … and points at a followable redirect_url instead.
+    expect(parsed.agent_instruction).toMatch(/novada_extract with results\[\d+\]\.redirect_url/);
+  });
+
+  it("3d mirror: rows upstream sent with no link (nothing to follow) keep the retry wording, no redirect_url", async () => {
+    mockGoogle("unresolvable");
+    mockSearchUpstream([
+      { title: "EU AI Act enforcement news", link: "", description: "EU AI Act enforcement" },
+      { title: "EU AI Act enforcement timeline", link: "", description: "EU AI Act enforcement" },
+    ]);
+    const parsed = JSON.parse(await novadaSearch({ query: q("EU AI Act enforcement"), engine: "google", num: 2, country: "", language: "", format: "json" } as never, API_KEY)) as { results: Array<Record<string, unknown>>; agent_instruction: string };
+    for (const r of parsed.results) expect(r.redirect_url).toBeUndefined();
+    expect(parsed.agent_instruction).toContain("retry the search before calling novada_extract");
+    expect(parsed.agent_instruction).not.toContain("redirect_url");
   });
 });
 
 // ─── novada_research citations ─────────────────────────────────────────────
 
 describe("0957 novada_research on the real 12-14 research fixture (023)", () => {
-  it("cites 0 google wrappers; direct sources are still cited verbatim", async () => {
+  const ARTICLE = "<html><body><article><p>Python 3.15 is the latest stable release. Its headline features include lazy imports, a frozendict builtin and a faster interpreter, according to the official release notes.</p></article></body></html>";
+  const page = (extra: Record<string, unknown> = {}) => ({ data: ARTICLE, status: 200, headers: { "content-type": "text/html" }, config: {} as never, statusText: "OK", ...extra });
+  const QUESTION = "What is the latest stable Python release and what are its headline features?";
+
+  /** The Sources table rows of a research report: [title cell, url cell, note]. */
+  function sourceRows(out: string): Array<{ title: string; url: string; note: string }> {
+    const start = out.indexOf("| # | Title | URL | Notes |");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const rowsOut: Array<{ title: string; url: string; note: string }> = [];
+    for (const l of out.slice(start).split("\n").slice(2)) {
+      if (!l.startsWith("| ")) break;
+      const cells = l.slice(2, -2).split(" | ");
+      rowsOut.push({ title: cells[1], url: cells[2], note: cells[3] });
+    }
+    return rowsOut;
+  }
+
+  function setup(mode: GoogleMode, other: (url: string) => unknown) {
     const s = sample("q023_research");
-    const direct = s.rows.filter((r) => !looksLikeGoogleWrapper(r.link)).map((r) => r.link);
-    expect(direct.length).toBeGreaterThan(0);
-    expect(s.rows.some((r) => looksLikeGoogleWrapper(r.link))).toBe(true); // before: 0.9.56 cited these
     mockSearchUpstream(s.rows.map((r) => ({ title: r.title, link: r.link, description: r.description || `${r.title} — Python release notes and headline features.` })));
-    mockGoogle("unresolvable", () => ({
-      data: "<html><body><article><p>Python 3.15 is the latest stable release. Its headline features include lazy imports, a frozendict builtin and a faster interpreter, according to the official release notes.</p></article></body></html>",
-      status: 200,
-      headers: { "content-type": "text/html" },
-      config: {} as never,
-      statusText: "OK",
-    }));
-    const out = await novadaResearch({ question: "What is the latest stable Python release and what are its headline features?", depth: "quick" } as never, API_KEY);
+    mockGoogle(mode, other);
+    const wrappers = s.rows.filter((r) => looksLikeGoogleWrapper(r.link));
+    const direct = s.rows.filter((r) => !looksLikeGoogleWrapper(r.link)).map((r) => r.link);
+    expect(wrappers).toHaveLength(3); // 0.9.56 cited these 3 (as their wrapper) + 2 direct = 5 sources
+    expect(direct).toHaveLength(2);
+    return { rows: s.rows, inners: wrappers.map((r) => innerOf(r.link)), direct };
+  }
+
+  it("Google unreachable (EC2): no source dropped — 5 of 5 cited; the 3 url-less ones read through their INNER redirect and cited \"via Google redirect\"", async () => {
+    const { rows: fixtureRows, inners, direct } = setup("unresolvable", () => page());
+    const out = await novadaResearch({ question: QUESTION, depth: "quick" } as never, API_KEY);
+    const table = sourceRows(out);
+    expect(out).toContain("**top_sources**: 5");
+    expect(table).toHaveLength(5);
+    expect(table.filter((r) => r.url.startsWith("via Google redirect: ")).map((r) => r.url.slice("via Google redirect: ".length)).sort()).toEqual([...inners].sort());
+    for (const r of table.filter((x) => x.url.startsWith("via Google redirect: "))) expect(r.title.startsWith("[")).toBe(false); // never a link target
+    for (const u of direct) expect(table.map((r) => r.url)).toContain(u);
+    expect(withoutLabelledRedirects(out).match(WRAPPER_IN_TEXT)).toBeNull();
+    expect(out).not.toMatch(/\]\(https?:\/\/(?:www\.)?google\./);
+    expect(out).not.toContain("pref=hkredirect");
+    expect(out).toContain("were read through a Google redirect that reaches the page when followed; that link is not the page's address.");
+    // Read through the inner redirect (0.9.56 parity), never through the outer interstitial.
+    const fetched = mockedAxios.get.mock.calls.map((c) => String(c[0]));
+    for (const inner of inners) expect(fetched).toContain(inner);
+    for (const r of fixtureRows.filter((x) => looksLikeGoogleWrapper(x.link))) expect(fetched).not.toContain(r.link);
+  });
+
+  it("mirror — Google resolvable: 5 of 5 cited at their real destinations; no redirect cited or fetched", async () => {
+    const { direct } = setup("resolves", () => page());
+    const out = await novadaResearch({ question: QUESTION, depth: "quick" } as never, API_KEY);
+    const table = sourceRows(out);
+    expect(table).toHaveLength(5);
+    expect(table.filter((r) => r.url.startsWith("https://dest.example.org/"))).toHaveLength(3);
+    for (const u of direct) expect(table.map((r) => r.url)).toContain(u);
+    expect(out).not.toContain("via Google redirect");
     expect(out.match(WRAPPER_IN_TEXT)).toBeNull();
-    for (const u of direct) expect(out).toContain(u);
-    // No extraction was ever attempted on a wrapper either.
     for (const c of mockedAxios.get.mock.calls) {
       const u = String(c[0]);
       if (!u.startsWith("https://www.google.com/")) expect(looksLikeGoogleWrapper(u)).toBe(false);
     }
+  });
+
+  it("a redirect fetch that discloses where it landed (wrong_page final_url) → that destination is cited and read, not the redirect", async () => {
+    const landedFor = new Map<string, string>();
+    const { inners } = setup("unresolvable", (url) => {
+      if (looksLikeGoogleWrapper(url)) {
+        if (!landedFor.has(url)) landedFor.set(url, `https://landed${landedFor.size + 1}.example.org/`);
+        return page({ request: { res: { responseUrl: landedFor.get(url) } } }); // the redirect landed on a homepage
+      }
+      return page();
+    });
+    const out = await novadaResearch({ question: QUESTION, depth: "quick" } as never, API_KEY);
+    const table = sourceRows(out);
+    expect(table).toHaveLength(5);
+    expect([...landedFor.keys()].sort()).toEqual([...inners].sort());
+    expect(table.map((r) => r.url).filter((u) => /^https:\/\/landed\d\.example\.org\/$/.test(u)).sort()).toEqual([...landedFor.values()].sort());
+    expect(out).not.toContain("via Google redirect");
+    const fetched = mockedAxios.get.mock.calls.map((c) => String(c[0]));
+    for (const landed of landedFor.values()) expect(fetched).toContain(landed);
   });
 });
 
@@ -210,9 +330,13 @@ describe("0957 novada_ai_monitor on the real 12-14 ai_monitor fixture (027)", ()
     mockSearchUpstream(s.rows);
     mockGoogle("unresolvable");
     const out = await novadaAiMonitor({ brand: "Cursor", models: ["claude"] }, API_KEY);
-    expect(out.match(WRAPPER_IN_TEXT)).toBeNull();
+    expect(withoutLabelledRedirects(out).match(WRAPPER_IN_TEXT)).toBeNull();
     expect(out).toMatch(/^source: unavailable \(.*url_unavailable.*\)$/m);
     expect(out).toContain("### claude — "); // the mention itself is still reported
+    // Follow-up: the followable inner redirect, labelled, never as the source.
+    expect(out).toContain(`\nredirect_url: ${innerOf(s.rows[0].link)} (Google redirect — reaches the page when followed, e.g. novada_extract; not the source address)\n`);
+    expect(out).not.toMatch(/^source: https?:\/\/(?:www\.)?google\./m);
+    expect(out).toContain("- Mentions without a source url have redirect_url: a Google redirect that reaches the page when followed (e.g. novada_extract redirect_url); it is not the destination address.");
   });
 
   it("a resolvable wrapper becomes the real source url", async () => {
@@ -222,6 +346,7 @@ describe("0957 novada_ai_monitor on the real 12-14 ai_monitor fixture (027)", ()
     const out = await novadaAiMonitor({ brand: "Cursor", models: ["claude"] }, API_KEY);
     expect(out.match(WRAPPER_IN_TEXT)).toBeNull();
     expect(out).toMatch(/^source: https:\/\/dest\.example\.org\/\S+$/m);
+    expect(out).not.toContain("redirect_url"); // mirror: resolved → no redirect_url
   });
 
   it("mirror: a direct source url is printed byte-identical, no unavailable flag", async () => {
@@ -231,6 +356,7 @@ describe("0957 novada_ai_monitor on the real 12-14 ai_monitor fixture (027)", ()
     const out = await novadaAiMonitor({ brand: "Cursor", models: ["claude"] }, API_KEY);
     expect(out).toContain(`source: ${row.link}\n`);
     expect(out).not.toContain("source: unavailable");
+    expect(out).not.toContain("redirect_url");
     expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 });

@@ -99,7 +99,11 @@ describe("novada_search — Google goto-link resolution", () => {
     expect(resolvable.url).toBe("https://resolvable.example.com/");
     expect(unresolvable.url_unavailable).toBe(true);
     expect(unresolvable.url ?? "").toBe("");
-    expect(JSON.stringify(parsed)).not.toContain("/goto?url=");
+    // 0.9.57 follow-up (2026-12-15): the unresolved row carries its followable
+    // Google redirect in redirect_url (absolute, labelled) — nowhere else.
+    expect(unresolvable.redirect_url).toBe("https://www.google.com/goto?url=TOKBAD");
+    expect(resolvable.redirect_url).toBeUndefined();
+    expect(JSON.stringify(parsed).replace(/"redirect_url":"[^"]*"/g, "")).not.toContain("/goto?url=");
     expect(parsed.goto_links_unresolved).toBe(1);
     expect(parsed.url_resolution_warning).toBeUndefined(); // not ALL unresolvable
   });
@@ -110,7 +114,10 @@ describe("novada_search — Google goto-link resolution", () => {
       {},
     );
     const result = await novadaSearch({ query: "test query drop markdown", engine: "google", num: 10, country: "", language: "" }, API_KEY);
-    expect(result).not.toContain("/goto?url=");
+    // 0.9.57 follow-up (2026-12-15): the unresolved row carries its followable
+    // Google redirect in redirect_url (absolute, labelled) — nowhere else.
+    expect(result).toContain("redirect_url: https://www.google.com/goto?url=TOKBAD2 (Google redirect — ");
+    expect(result.replace(/^redirect_url: .*$/gm, "")).not.toContain("/goto?url=");
     expect(result).toContain("goto_links_unresolved:1");
     expect(result).toContain("## 1. Unresolvable");
     expect(result).toContain("url: unavailable");
@@ -128,7 +135,10 @@ describe("novada_search — Google goto-link resolution", () => {
     expect(parsed.results[0].url_unavailable).toBe(true);
     expect(parsed.goto_links_unresolved).toBe(1);
     expect(parsed.url_resolution_warning).toMatch(/could not be resolved to a real URL/);
-    expect(JSON.stringify(parsed)).not.toContain("/goto?url=");
+    // 0.9.57 follow-up (2026-12-15): the unresolved row carries its followable
+    // Google redirect in redirect_url (absolute, labelled) — nowhere else.
+    expect(parsed.results[0].redirect_url).toBe("https://www.google.com/goto?url=TOKBAD3");
+    expect(JSON.stringify(parsed).replace(/"redirect_url":"[^"]*"/g, "")).not.toContain("/goto?url=");
   });
 });
 

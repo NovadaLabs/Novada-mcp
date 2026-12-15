@@ -2514,6 +2514,10 @@ export async function novadaScrape(params: ScrapeEngineParams, apiKey: string): 
     });
   }
 
+  const redirectRecords = rawRecords.slice(0, effectiveLimit).filter(
+    (r) => r.url_unavailable === true && typeof r.redirect_url === "string" && r.redirect_url !== "",
+  ).length;
+
   const records = rawRecords.slice(0, effectiveLimit).map(r => flattenRecord(r)) as Record<string, unknown>[];
 
   // Identity oracle (TOW2-305): never surface a DIFFERENT YouTube video than requested as
@@ -2614,6 +2618,11 @@ export async function novadaScrape(params: ScrapeEngineParams, apiKey: string): 
       : null,
     noLinkRecords > 0
       ? `- ${noLinkRecords} result(s) have no link: upstream returned none for them (url_unavailable_reason: no_link; title/snippet still included).`
+      : null,
+    // 0.9.57 follow-up: the followable Google redirect of an unresolved row.
+    redirectRecords > 0
+      ? `- ${redirectRecords} result(s) without url have redirect_url: a Google redirect that reaches the page when followed (e.g. novada_extract redirect_url); it is not the destination address.` +
+        (format === undefined || format === "markdown" ? ` Table cells are cut at 80 characters — format='json' carries the full redirect_url.` : "")
       : null,
   ].filter((line): line is string => line !== null).join("\n") || null;
 
