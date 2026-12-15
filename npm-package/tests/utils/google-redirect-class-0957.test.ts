@@ -58,7 +58,7 @@ const fixture = JSON.parse(
 ) as { samples: Record<string, { rows: FixtureRow[] }> };
 const rows = (name: string): FixtureRow[] => structuredClone(fixture.samples[name].rows);
 
-const TOKEN = "CAESmwEBxCJF1-1oBoRWp4PXRm_zppict2tzgeWT7FRTjvow5SQ40E5Doa0W6xzJRXRyKmTvN5mHLf2X8teQ";
+const TOKEN = "CAESmwEBxCJF1-1oBoRWp4PXRm_zppict2tzgeWT7FRTjvow5SQ40E5Doa0W6xzJRXRyKmTvN5mHLf2X8teQ"; // gitleaks:allow — Google SERP redirect token from a public results fixture, not a credential
 
 /** Google's own /goto and /url endpoints answer with no destination — the
  *  production condition behind `url_unavailable`. Anything else is a test bug. */

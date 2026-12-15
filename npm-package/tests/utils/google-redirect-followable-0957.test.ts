@@ -57,7 +57,7 @@ const fixture = JSON.parse(
 ) as { samples: Record<string, { rows: FixtureRow[] }> };
 const rows = (name: string): FixtureRow[] => structuredClone(fixture.samples[name].rows);
 
-const TOKEN = "CAESmwEBxCJF1-1oBoRWp4PXRm_zppict2tzgeWT7FRTjvow5SQ40E5Doa0W6xzJRXRyKmTvN5mHLf2X8teQ";
+const TOKEN = "CAESmwEBxCJF1-1oBoRWp4PXRm_zppict2tzgeWT7FRTjvow5SQ40E5Doa0W6xzJRXRyKmTvN5mHLf2X8teQ"; // gitleaks:allow — Google SERP redirect token from a public results fixture, not a credential
 
 /** A wrapper rebuilt on the resolver's hardcoded origin (review L1): only its
  *  path and query survive — computed here, independently of the production code. */
@@ -239,7 +239,7 @@ describe("0957 follow-up: unresolved rows carry redirect_url, resolved rows neve
 
 // ─── independent review (2026-12-15): M1 and L1 ────────────────────────────
 
-const M1_TOKEN = "CAEScAHEIkXXcrT_F8BVxLnRyZtclx1r6o7RkV1B";
+const M1_TOKEN = "CAEScAHEIkXXcrT_F8BVxLnRyZtclx1r6o7RkV1B"; // gitleaks:allow — Google SERP redirect token from a public results fixture, not a credential
 // The real nested shape (fixture 0957) with Google's search-query slot q= filled.
 const M1 = `https://www.google.com.hk/url?esrc=s&q=https://docs.python.org/3/&rct=j&sa=U&uoh=3&url=${M1_TOKEN}`;
 const M1_CANONICAL = `https://www.google.com/url?esrc=s&q=https://docs.python.org/3/&rct=j&sa=U&uoh=3&url=${M1_TOKEN}`;

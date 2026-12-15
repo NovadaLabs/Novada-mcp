@@ -35,7 +35,7 @@ import * as utilsMod from "../../src/utils/index.js";
 
 const mockedAxios = vi.mocked(axios);
 const API_KEY = "test-key-0957-lane-y";
-const TOKEN = "CAESXAHEIkXXZEth_JDpWbm0b5fPBkTjJ6cRD3mt_CIqixDTWOEWeq6JOlIPu";
+const TOKEN = "CAESXAHEIkXXZEth_JDpWbm0b5fPBkTjJ6cRD3mt_CIqixDTWOEWeq6JOlIPu"; // gitleaks:allow — Google SERP redirect token from a public results fixture, not a credential
 const GOOGLE_PIN = DOMAIN_REGISTRY["google.com"];
 
 // ─── the wrapper class, generated ───────────────────────────────────────────
