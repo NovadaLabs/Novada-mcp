@@ -18,6 +18,10 @@ interface BrandMention {
   key_claims: string[];
   competitor_mentions: string[];
   source_url: string | null;
+  /** 0.9.57: the top result exists but has no usable url (its Google redirect
+   *  could not be resolved, or upstream sent no link) — flagged, never shown
+   *  as a wrapper and never silently dropped. Value = the reason rendered. */
+  source_url_unavailable?: string;
   snippet: string;
   /** M6: set when the underlying search failed for an auth reason (invalid key) —
    *  distinct from a transient timeout/service issue. */
@@ -154,6 +158,16 @@ export async function novadaAiMonitor(params: AiMonitorParams, apiKey: string): 
           const sentiment = classifySentiment(fullText, brand);
           const claims = extractClaims(fullText, brand);
           const competitors = extractCompetitorMentions(fullText, brand);
+          // 0.9.57: resolveSearchResults keeps a result whose Google redirect
+          // could not be resolved (or that upstream sent without a link) with
+          // url "" and url_unavailable:true — say so instead of omitting the
+          // source line (same contract and wording as novada_search).
+          const flagged = results[0] as NovadaSearchResult & { url_unavailable?: boolean; url_unavailable_reason?: string };
+          const sourceUnavailable = !topUrl
+            ? (flagged.url_unavailable_reason === "no_link"
+              ? "upstream returned no link for this result"
+              : "Google's redirect link could not be resolved")
+            : undefined;
 
           return {
             model: task.model,
@@ -162,6 +176,7 @@ export async function novadaAiMonitor(params: AiMonitorParams, apiKey: string): 
             key_claims: claims,
             competitor_mentions: competitors,
             source_url: topUrl || null,
+            ...(sourceUnavailable ? { source_url_unavailable: sourceUnavailable } : {}),
             snippet: (results[0].description || results[0].snippet || "").slice(0, 200),
           };
         })(),
@@ -248,6 +263,7 @@ export async function novadaAiMonitor(params: AiMonitorParams, apiKey: string): 
       lines.push(`### ${m.model} — ${m.sentiment}`);
       lines.push(`query: ${m.query_used}`);
       if (m.source_url) lines.push(`source: ${m.source_url}`);
+      else if (m.source_url_unavailable) lines.push(`source: unavailable (url_unavailable — ${m.source_url_unavailable})`);
       // G-2: `snippet`/`key_claims` are fetched SERP text only when sentiment !==
       // "not_found" — that value also doubles as OUR OWN synthetic message ("No
       // results found for this query.", "Search failed: invalid or missing API

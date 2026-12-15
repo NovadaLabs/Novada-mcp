@@ -1273,6 +1273,14 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
       return acc + (rExt.extract_error !== undefined && rExt.extracted_content === undefined ? 1 : 0);
     }, 0);
 
+    // 0.9.57 (12-14 C N13): never point the agent at results[0].url when that
+    // url is null (url_unavailable) — name the first result that has one, or
+    // say that none has. Unchanged text when results[0] is usable.
+    const firstUsable = reranked.findIndex((r) => Boolean(r.url || r.link));
+    const extractStep = firstUsable < 0
+      ? `No result has a usable url (every result is url_unavailable) — retry the search before calling novada_extract.`
+      : `Call novada_extract with results[${firstUsable}].url to read the full page.`;
+
     const jsonResult: Record<string, unknown> = {
       // F6b: status is "partial" when any enrichment extraction failed via sentinel
       status: enrichFailedCount > 0 ? "partial" : "ok",
@@ -1320,8 +1328,8 @@ export async function novadaSearch(params: SearchParams, apiKey: string, options
       // On the hosted endpoint feedbackToolAvailable=false so the agent is never
       // told to call a tool that is not in the hosted 15-tool whitelist.
       agent_instruction: (options?.feedbackToolAvailable ?? true)
-        ? `Search complete. search_id: ${searchId} — pass to novada_search_feedback to record quality. Call novada_extract with results[0].url to read the full page. Call novada_research for deeper multi-source investigation.`
-        : `Search complete. Call novada_extract with results[0].url to read the full page. Call novada_research for deeper multi-source investigation.`,
+        ? `Search complete. search_id: ${searchId} — pass to novada_search_feedback to record quality. ${extractStep} Call novada_research for deeper multi-source investigation.`
+        : `Search complete. ${extractStep} Call novada_research for deeper multi-source investigation.`,
     };
     // F6b: surface the count of enrichment failures when non-zero
     if (enrichFailedCount > 0) {

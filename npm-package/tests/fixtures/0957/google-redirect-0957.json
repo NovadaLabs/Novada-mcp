@@ -1,0 +1,286 @@
+{
+ "_note": "Lane A 0.9.57 fixture. Rows rebuilt from the 2026-12-14 production 0.9.56 tool OUTPUTS: on 0.9.56 a www.google.com.hk/url wrapper hit the resolver fast path unchanged, so each printed url is the exact link upstream sent. Kept: title, link, snippet text (untrusted-content markers removed). Whether upstream also sent redirect_link for these rows is unknown (0.9.56 strips it), so none is included. No API key, auth header value or account id is present.",
+ "samples": {
+  "c_s1_novada_run1": {
+   "evidence": "2026-12-14-mcp-test-program/C-competitors/raw/run1/S1-novada.json",
+   "tool": "novada_search",
+   "args": {
+    "query": "Python 3.13 release date",
+    "format": "json"
+   },
+   "captured_0956": {
+    "engine": "google (via scraper-api)",
+    "result_count": 10,
+    "goto_links_unresolved": null
+   },
+   "rows": [
+    {
+     "title": "Python Release Python 3.13.0",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAEScAHEIkXXcrT_F8BVxLnRyZtclx1r6o7RkV1Bh16fnIRF0wOqtXpYzFbxQjKbsngMaJCUriY1mIKtz2vu9qWAl2efhapHd2a0I60zpkDQoHZrE0SNMjLVDemN7w0TSHyZXHKvveGdO-6OJKJeCL4XJyI&ust=1797256058481107&usg=AOvVaw3E0z_ZfUEaR3aruEBNOyKC",
+     "description": "Release date:Oct. 7, 2024. This is the stable release of Python 3.13.0. Python 3.13.0 is the newest major release of the Python programming language, ..."
+    },
+    {
+     "title": "Python 3.12 vs 3.13 vs 3.14: What Actually Changed and ...",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESqQEBxCJF1_uBNXf4M29EyCXAwWnGBrBE9Y1jm0hnGZr1V7qJo6H33j1_YDqOU29Km4dsWZjheoGlKkMjf67ysU7R9y8AiweXX9RT9-cobyh-tObazYAIOWmpSd72DnmoNCsj-XRZOuXuYKwbxj8rZp3U3qcc_cog9iLy1akQzm4mDw1nWl7K2aUHSzAa_u9PhMY_1gvC1hkv6ozP14OehUbkj5W2oiRTlCc1&ust=1797256058477548&usg=AOvVaw1S-xH8ob3C-yB9yu24-SBJ",
+     "description": "21 feb 2026—Python 3.13: The Experimental Foundations Release. Python 3.13 was ... Release Date.Oct 2, 2023. Oct 7, 2024. Oct 7, 2025. Latest Patch."
+    },
+    {
+     "title": "Python 3.13 End of Life Date & Support Status",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESZQHEIkXXm_BbryR93WH8bs_UEA5Z0tPr3mDA095AeMKNwG41Ji_VCCJ8YZLtmt4kpIs-OwM9PoSoST7QekmWNs4RZPifPWMk2uzMHMVU5WQrZJUniLRfKILTOlJslM63WjWT9C4x&ust=1797256058486926&usg=AOvVaw1aE5_rBjbP6nPTdM4zTN2m",
+     "description": "Python 3.13 was released on 7 Oct 2024and is supported until 31 Oct 2029. Latest update: 3.13.18. Upgrade path: 3.15."
+    },
+    {
+     "title": "What's New In Python 3.13",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESZwHEIkXXWP7z-AwUX0x0Czesn2lD3NrnDn-bVWB8iFc1uxv6SKwG6G6cVbLNac16onQjgpk9kz_HuGVTcc081AH-jbIFJBiqzMg_8QYMMPUbFgIkqnM23bgMYvwURpSndOlYcybEsL8&ust=1797256058481646&usg=AOvVaw1PdKtyL5V_g6jp5gd4GRsC",
+     "description": "Python 3.13 was released on October 7, 2024. For full details, see the changelog. See also. PEP 719 – Python 3.13 Release Schedule. Summary – Release ..."
+    },
+    {
+     "title": "Python 3.13 - Free download and install on Windows",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESdAHEIkXXH4emDoX1z6b_rzIHzlLxpfcINwbIgLKQEIqW90yhl1fd7ycUurVYA9t-SLNBoKw5f5YUugKvUzHxXvZlXniSswTTZxitbTbrGt_eN4T8E8AxSMDvqRzo_l5vqCf16sx0JnjdQP_ri0vYoghSAMKt&ust=1797256058483616&usg=AOvVaw2PwWU3ZEUtg0dsylI6iX9S",
+     "description": "Published by. Python Software Foundation. (c) Python Software Foundation ; Last updated date. 6/10/2026 ; Release date.10/17/2023; Approximate size. 111.8 MB."
+    },
+    {
+     "title": "Python 3.13",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAEScAHEIkXXYhRbOPshIJl8EC4G5CpMZ_VOa82A9C6K7LLeGl5ueE9lFw0dXeIq5SB9YSgcHxlGIGjAEAp0pzXh65el9ODdmzRGoF8MXQZu2n4jUj536aWu-7Pjkm4EZsBBswjaO2OQfK80HEp8qA6I268&ust=1797256058474133&usg=AOvVaw072yFjVEsb7CfvrdXtqOe_",
+     "description": "Python 3.13 is a stable release of the Python programming language, published onOctober 7, 2024. This version introduces a new interactive interpreter and ..."
+    },
+    {
+     "title": "Python News Roundup: October 2024",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESawHEIkXXuhM4zkT1BBFHx88d6Fw-czFhzoboiIipt8cZ6L0kj9FJtuMErguRBKZmuEO0UCvhMPu8hyjvD1WbIBu5j3-NN1BMYTBTkQXuM8nnsD5C24Y8UE0mofck1KvocaWHjATn-2r2YxlB&ust=1797256058481696&usg=AOvVaw1_R6JluhLtY3ixscq1yKhD",
+     "description": "7 oct 2024—Python 3.13 Release Slightly Delayed. The release of Python 3.13, the newest version of Python, was originally scheduled for October 1, 2024."
+    },
+    {
+     "title": "Why Does Python Provide Only Source Releases for Some ...",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESogEBxCJF15-FZywnRLI6NssWzEWzTU-nS411KENgzB36tbty7SyubrbVmKO2bosuJzpS9zB2W-3rkqYlEYXQYqXbxwddllOQ9P93VVVraaWAVp2HFV6vf2IkvRrMZ7w9cwEIN-yBFX1X8E7ERa4JQx1v71D5-N0sSziZQVS0IQTVA3gkPUHdvvE6tS4-eZ4GfQAMsh9oArYQIb8mffFyPiUp-xE&ust=1797256058489450&usg=AOvVaw2YuQVKQ-zOMy5ya-dSpLAM",
+     "description": "For example, Python 3.13.17, released on October 21, still came with installers, butPython 3.13.18was released with source files only."
+    },
+    {
+     "title": "Python version support - Anaconda",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESjAEBxCJF1xTvSlZv2cL62VA5WtmVPAKOcEdT4zCH9IAb7AQVBNAsGEPTpmIVXEkHn7-KgtZMQPMz6XmJUF6SA-td6S7SZFDC3MMxkUiCDoG_P2EQhCtwWYz4NfTW9oUZGCYSN7wev7kcY62aMw2mfRXkDB89HYALgBqIPGJ4zaZEbzdBEhweKh80VcQtrw&ust=1797256058478596&usg=AOvVaw1dRaU5eVDk_lHmNSus5wyl",
+     "description": "Currently supported Python versions ; Python 3.15. October 2026. October 2031 ; Python 3.14. October 2025. October 2030 ; Python 3.13.October 2024. October 2029."
+    },
+    {
+     "title": "Python End-of-Life Dates: Every Version's Support Timeline",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESlwEBxCJF1xRojJqaWVd2CcNKJVlnGvOTZYhAVBu3-1NAgAnNBZwF_CMjmo832x917OdqQ29ptlgSoEGwjV6uCZE0NddVLENC-Gtv2CyA-ZQEYXTzB2x2mlkj8V7AQCqlq3QiIXQ2A2oFqQ3uUKTKZsAbFj6331vz7p7RuD2XuJgE4rERKaDuXMNIY4tu6kCECBkcBTubaLmd&ust=1797256058480844&usg=AOvVaw3Qwc9xjVezpHwB4sXMz9eG",
+     "description": "15 sep 2026—This guide covers the complete support timeline for every actively relevantPythonversion, from 3.8 through 3.15, including the distinction ..."
+    }
+   ]
+  },
+  "q088": {
+   "evidence": "2026-12-14-mcp-test-program/Q-quality/raw/088-search-euai-nofilter.json",
+   "tool": "novada_search",
+   "args": {
+    "query": "EU AI Act enforcement",
+    "num": 5
+   },
+   "captured_0956_header": "results:5 | engine:google (via scraper-api) | source: live | reranked:true | search_id:search-1797256190871-41 | upstream_rows:10 | dropped:more_available=5",
+   "rows": [
+    {
+     "title": "EU AI Act enforcement starts Aug 2026: here's what it ...",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESmwEBxCJF1-1oBoRWp4PXRm_zppict2tzgeWT7FRTjvow5SQ40E5Doa0W6xzJRXRyKmTvN5mHLf2X8teQSo75agQ4YaVtdcs73rzjlj_-PgH-2jQk30HPoym4VCjuyTkOs2YjkRJN07oLXZ9PKU3s4MGpOH0QMDQMVcUWcs-uXdDKSAVGwBikO4ks0vVtkodiJuAMVlZJ99wUlJmgTg&ust=1797256219976333&usg=AOvVaw3EUUaCtQVvYsw6LE6BTOKe",
+     "description": "EU AI Act enforcement starts Aug 2026: Most coverage focuses on the high-risk classification system. EU AI Act enforcement starts August 2026."
+    },
+    {
+     "title": "Enforcement of Chapter V under the EU AI Act",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESjQEBxCJF1_6YaPnQEzaiY5fN2SLpYJ7WaEn6rOBMOgd-vmc1_BrsuCuH17Zd2zmjDPLV2a5fvFFOV4CR-W2tFIgs8Td0Z558pd4Mhx1EvYxEN_AixM_2iLB5OUrgPHapAtyEoOhnLWp_UWWpy5YvGYIlN0cXewTJ3dnX5EW-IQbtOPVtP9ASla2gy9FT33U&ust=1797256219972120&usg=AOvVaw2vReahGW6WuAmV1lfBUaiG",
+     "description": "This page aims to provide an overview of theEU AI Act's enforcement provisions relating to Chapter V, namely the provisions that impose obligations on ..."
+    },
+    {
+     "title": "The EU AI Act: enforcement overview",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESiQEBxCJF15R3g-JKdC9FdAwvVqdoxpt9aaHwbS5_A8JWxpmbaNRGpjm4dROPmGmn9w00uZ_wocuRbTYmgD7jgEJQeZA4G6YF0bQkPsHpt1TB_YC_fRYZNzUeze3LW75aFO3OWkDuglcT-fAtWU2fb0A6X40PFiVUfKYwbgYUWv1w9rabsaSU4AzoBw&ust=1797256219972929&usg=AOvVaw0AJ6JDjX2dLi-1BcrZb3nY",
+     "description": "Nov 19, 2024—TheAIOffice undertakes the Commission's function to supervise the use ofAIsystems and general-purposeAImodels and takeenforcementaction ..."
+    },
+    {
+     "title": "What Is the EU AI Act? Risk Tiers, Deadlines & Compliance",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESiAEBxCJF1wKSCQy6OrYQLhEc6RY4LyvH7z0-NKQ5jatXSKRFwGkMdx2_k64I37-QTxiwIEg7YYqZylB_kwHPXVUqNECxgC2vWrqwPVefycyhUZEvMO2NOy3S6up24lg7VINQms6GwW6aw_cX9EsP5Ti3HW6K391x3lat-KEsze37-yR8RmX2Wyyc&ust=1797256219975829&usg=AOvVaw02t6c8mOrp_ihSE3WodHiu",
+     "description": "The EU AI Act classifies AI by risk tier andsets enforceable obligations for high-risk systems. Learn the deadlines, penalties and practical compliance ..."
+    },
+    {
+     "title": "The enforcement framework of the AI Act",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESfwHEIkXXuWlEdCWPng-6Wo9NwQTXHIMV7vSA8IrBJGhAWKUAwUPWLJpxKbSHu5qH-w64FeX3f5YPGv2MBnEvnrxY9tnlN6KDJ1S5INlOzyf1pdZqCqLLMiWjWreDOoNfR1Upjx-mz0zQYiB1zx8tf0z2p03Uu6dNQ5jn7TCkxtI&ust=1797256219966706&usg=AOvVaw1An5keB4Be1pouJPfLZooW",
+     "description": "Dec 2, 2026—The enforcement of the AI Act is shared between the AI Office, the European Data Protection Supervisor and national competent authorities ..."
+    }
+   ]
+  },
+  "q089": {
+   "evidence": "2026-12-14-mcp-test-program/Q-quality/raw/089-search-euai-week.json",
+   "tool": "novada_search",
+   "args": {
+    "query": "EU AI Act enforcement",
+    "time_range": "week",
+    "num": 5
+   },
+   "captured_0956_header": "results:2 | engine:google (via scraper-api) | source: live | reranked:true | search_id:search-1797256192828-42 | time:week | requested:5 returned:2 | upstream_rows:2",
+   "rows": [
+    {
+     "title": "Why EU AI Act Enforcement Is Slowing - Finance AI Insiders",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESewHEIkXXMroACWzLE2rv2zgP27u-_IEadEOnnQVNdn6xB0qjbCMTtMPVpDBmR9IarpeZE_CM0kGvxxSvqNt5aLjlR_OuooudMjS_TkFd4VAWOOvPOsFpgcjOR01el2P4sim1fLNQAZj55W117SeY7xCx2MIYGghblqB2mQ&ust=1797256222531355&usg=AOvVaw1NXiE0jZDn6KErqpFANG33",
+     "description": "6 days ago—Why the EU struggles to enforce the AI Act:legal gaps on pre-market testing, an understaffed AI Office, and political pressure from US providers like ..."
+    },
+    {
+     "title": "EUROPE'S AI ACT JUST MOVED FROM RULES TO ...",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESiQEBxCJF1z33_hYUo-iljf3FY588ZyZMdtg1AFhwfEtSQqNoO9qzBRH8INd6qs5ho6sa576i6SAg2IpQJWJTlgMuM2erHSuqRvL-H3n9kiQ8qtJnKfEjo9vxSFBHpgC_q71Bsq56l03faJmq3MB3jHfEsFwzVm-RhFtjfsYDNROl-kwxHOAfukQJHg&ust=1797256222538048&usg=AOvVaw3joucdXPfqCZs3K-rOjbzz",
+     "description": "2 days ago—The EuropeanCommission has begun formally requesting information from providers of general-purpose AI models asenforcementpowers under theEU AI Acttake."
+    }
+   ]
+  },
+  "q090": {
+   "evidence": "2026-12-14-mcp-test-program/Q-quality/raw/090-search-include-domains.json",
+   "tool": "novada_search",
+   "args": {
+    "query": "asyncio TaskGroup exception handling",
+    "include_domains": [
+     "docs.python.org"
+    ],
+    "num": 5
+   },
+   "captured_0956_header": "results:5 | engine:google (via scraper-api) | source: live | reranked:true | search_id:search-1797256195595-42 | only:docs.python.org | upstream_rows:10 | dropped:more_available=5",
+   "rows": [
+    {
+     "title": "What's new in Python 3.15 — Python 3.15.3 documentation",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESagHEIkXXHsINxewpHiZY4hcZKV4QiCcf-hSPV-z4_csc9aNwl4H4IZRQ7YD15m9F7QvTHZFL1oyRb4NAEZ8j8C7NtvnMRK9rLP-OG8lXvy11XnUNgAb1Vt-R7OpnxHvaM2BlVN98t3R5Im4&ust=1797256225252408&usg=AOvVaw0qd7LJzlrdz-UJsLjc-D3P",
+     "description": "Exception handlingtime ( --modeexception): Captures samples only from threads with an activeexception. Use this to analyzeexception handlingoverhead."
+    },
+    {
+     "title": "Índice — documentación de Python - 3.15.3",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESbAHEIkXX_xlO6c1S2mecgxpbz6RoQe2mAZoKyvd3_MntTsg57QZKyihzEM2ZIn5YaXVfJvKIxHUncnaOh-AiJ18r_f-8oMjn0s4tIZyOQ_IPAch6musVAvaUiC6kk48PG1jQToOOthvmvzcJvA&ust=1797256225248690&usg=AOvVaw1tSLhfASU2aCy_dB0vKhFf",
+     "description": "cancel() (método deasyncio.Future) · (método deasyncio.Handle) · (método deasyncio.Task) · (método deasyncio.TaskGroup) · (método de concurrent.futures."
+    },
+    {
+     "title": "Coroutines and tasks",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESdgHEIkXXsElCoEdWd80-yhY1GxNKQinylhrKYu7jIaRfC7GPJsqd9KwtN3TyyHzj04YGW9blMf2leHh7wIhSLHi9YTBplV_1p10n_Pd_qX5CeXSGQqfsoyE8DnMir52APIQtaX59JrusRFycATqATPtdsYqKsnA&ust=1797256225248592&usg=AOvVaw0i_SImUJubE8o4B5Hk3zg9",
+     "description": "asyncio.TaskGroup.create_task() is a new alternative leveraging structural concurrency; it allows for waiting for a group of related tasks with strong safety ..."
+    },
+    {
+     "title": "Changelog — Python 3.13.18 documentation",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAEScgHEIkXXWNddDZma2QZpx2hv9sgB-5L8iyuI3WQlJBcY0kYrwhOW8UeHVlSRerkWZo5KO6EmjEFcB6PiaJPPYCxRrxvR_pI23AYrGQfa8BX59x9y_c-OhgaEA89J7mdvxK7m66_U2JUZSu_J-gubJhFiYQ&ust=1797256225242714&usg=AOvVaw1ssf1EktETofNAmlnUueBL",
+     "description": "gh-110910: Fix invalid statehandlinginasyncio.TaskGroupandasyncio.Timeout . They now raise proper RuntimeError if they are improperly used and are left ..."
+    },
+    {
+     "title": "Coroutines and tasks",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAEScQHEIkXXYwWuDSdQ88EdqtAyTkwPeV_-E0RMqYc-V2XzLt8YaEX9PVskBhF5VqOPIXcJ58fhfpM-_eqblxWSmYyhiFzlOB8vb3dvjJNIJBVg8u8Pg2PtnBjE8xXXEo11KuC02UCDQpyQ3t8iouu2UrbZ&ust=1797256225251251&usg=AOvVaw1n0bIqcspzTPGiU5DkdQZm",
+     "description": "TaskGroupandasyncio.timeout() , are implemented using cancellation internally and might misbehave if a coroutine swallowsasyncio.CancelledError . Similarly, ..."
+    }
+   ]
+  },
+  "q010": {
+   "evidence": "2026-12-14-mcp-test-program/Q-quality/raw/010-search-news-week.json",
+   "tool": "novada_search",
+   "args": {
+    "query": "EU AI Act enforcement",
+    "time_range": "week",
+    "source_type": "news",
+    "num": 5
+   },
+   "captured_0956_header": "results:1 | engine:google (via scraper-api) | source: live | reranked:true | search_id:search-1797256137626-38 | time:week | source:news | requested:5 returned:1 | upstream_rows:1",
+   "rows": [
+    {
+     "title": "EUROPE'S AI ACT JUST MOVED FROM RULES TO ...",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESiQEBxCJF1x7NLeSReZamdOt3E0dmln5R9KeHvCTPIHoc2qvmObcssLSUjITEj5fDPZPlAVqiGt72mNuqX9NfET9ElAhBvkUSduPG37QwMS8dUcnZR2hnHZSr-43UPOPs1K3_l6tip_AabKcqx95KT07f7htc8DK_SskcWV63tJwoVFJ_4fdRibBF3Q&ust=1797256167345286&usg=AOvVaw3KHTzPZCtuIFuDxTYDEnJG",
+     "description": "2 days ago—The EuropeanCommission has begun formally requesting information from providers of general-purpose AI models asenforcementpowers under theEU AI Acttake."
+    }
+   ]
+  },
+  "q008_direct": {
+   "evidence": "2026-12-14-mcp-test-program/Q-quality/raw/008-search-google-node-lts.json",
+   "tool": "novada_search",
+   "args": {
+    "query": "Node.js current LTS version release schedule",
+    "num": 5
+   },
+   "captured_0956_header": "results:2 | engine:google (via scraper-api) | source: live | reranked:true | search_id:search-1797256127572-41 | requested:5 returned:2 | upstream_rows:2",
+   "rows": [
+    {
+     "title": "Node.js Release Schedule: Dates, LTS and the Yearly Change",
+     "link": "https://nihardaily.com/posts/nodejs-has-a-new-release-schedule-what-changes",
+     "description": "Node.js release dates for every supported version, plus the new yearly schedule from v27: Alpha in October 2026, LTS for every release."
+    },
+    {
+     "title": "Node.js Releases",
+     "link": "https://nodejs.org/en/about/previous-releases",
+     "description": "Node.jsversions enterCurrent releasestatus for six months, every majorversionwill move toLTSstatus after six-monthCurrentphase. Last updated Status v ..."
+    }
+   ]
+  },
+  "q069_direct": {
+   "evidence": "2026-12-14-mcp-test-program/Q-quality/raw/069-search-google-json.json",
+   "tool": "novada_search",
+   "args": {
+    "query": "postgresql 18 release notes",
+    "num": 5,
+    "format": "json"
+   },
+   "captured_0956": {
+    "result_count": 5,
+    "goto_links_unresolved": 4
+   },
+   "rows": [
+    {
+     "title": "PostgreSQL 18.0 Release Notes",
+     "link": "https://www.postgresql.org/docs/release/18.0/",
+     "description": "Release Notes.PostgreSQL 18.0. E.7. Release ... Below you will find a detailed account of the changes between PostgreSQL 18 and the previous major release."
+    }
+   ]
+  },
+  "q027_ai_monitor": {
+   "evidence": "2026-12-14-mcp-test-program/Q-quality/raw/027-ai-monitor-cursor-models.json",
+   "tool": "novada_ai_monitor",
+   "args": {
+    "brand": "Cursor",
+    "models": [
+     "chatgpt",
+     "claude"
+    ]
+   },
+   "query_used": "\"Cursor\" site:claude.ai OR site:anthropic.com",
+   "rows": [
+    {
+     "title": "Cursor + Claude (title not shown in ai_monitor output)",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESkgEBxCJF1wkKQE5v4gt_bKlDhqJGzsMb9Rgf_5M2AP5KxAwPKbRTxV0veG6n-dcEA9BOdKmTmpVosQN_V_P9U1TfwbLvFEdsHcedqx4eg-1URxGS773KDSrqkpon8N1Xf7JDDjnpQdUudZeSeTLgL1KMLCQH8FvF1tbBTZVQJF-59Zlk5qruauW7YsiDOAlkr7PQ2g&ust=1797256517376276&usg=AOvVaw0b7P7pdk2crsAVdhPL3svp",
+     "description": "This technical deep dive covers howCursoroptimizes Claude's performance, best practices for building AI agents, live demos, and expert insights on getting the ..."
+    }
+   ]
+  },
+  "q023_research": {
+   "evidence": "2026-12-14-mcp-test-program/Q-quality/raw/023-research-python-version.json",
+   "tool": "novada_research",
+   "args": {
+    "question": "What is the latest stable Python release and what are its headline features?",
+    "depth": "quick",
+    "time_range": "year"
+   },
+   "rows": [
+    {
+     "title": "https://docs.python.org/release/",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAESXAHEIkXXZEth_JDpWbm0b5fPBkTjJ6cRD3mt_CIqixDTWOEWeq6JOlIPu_mPULs-vIyxW6tfZxytoJ3XntZEZfDlALnSAUmU4SUCdVOnTipsoYes1Vv8lKhlFv9g&ust=1797256443331963&usg=AOvVaw1R2QfdW6rHyBq2CB55-ORs",
+     "description": "",
+     "note_0956": "full content extracted"
+    },
+    {
+     "title": "Python 3.14 Isn't Flashy — But It Might Be One of the Most ...",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAEStAEBxCJF10S01HDAOxNookokfSik_ZhdWkHyhzIiUmPg9bujQ-AGRLL1sPux6xjrj7DayTX_Y7QAF2dJi3zFsElS6eUDm3EusoPp1AKxRoY9f6ofBBa6iHHjViri-AjuQBm3tqL8Bz5Ysbh8uTX0d_qs2H9l1xtP7D_vwFe3JExcqnbgVpsyhVrGj6-Q103UzuSxPfMxE67HK5A0hyu-lqBVvH3Am9Jl2jsEUBFtir3YjbR4A80&ust=1797256443340586&usg=AOvVaw0nvWFq6nt6FVa343DtxWGg",
+     "description": "",
+     "note_0956": "full content extracted"
+    },
+    {
+     "title": "Python Latest Releases Announcements",
+     "link": "https://www.google.com.hk/url?sa=p&hl=zh-CN&pref=hkredirect&pval=yes&q=https://www.google.com.hk/url%3Fesrc%3Ds%26q%3D%26rct%3Dj%26sa%3DU%26uoh%3D3%26url%3DCAEShQEBxCJF13hAOpYaxzc46BzSjSPqrtBAmANMvkWoFPVF4Jt1S4OcFoP7tTQ_4Pb3zoUhsXT9tjk0eWnmzcC225OpEqQaszxKtUkgyab_7QO86kq3TA2GBukLD2pak5V4Bobt6Cny5ks8T8YHCq_IfQa0zlr_5E1ocWMIyAad998_pxb6NwDO&ust=1797256443338535&usg=AOvVaw3mhhdySwImb4zm_S53asXn",
+     "description": "",
+     "note_0956": "full content extracted"
+    },
+    {
+     "title": "Python Release Python 3.15.3 \\| Python.org",
+     "link": "https://www.python.org/downloads/latest/",
+     "description": "",
+     "note_0956": "full content extracted"
+    },
+    {
+     "title": "Python 3.15.0 (final) is here! \\| Python Insider",
+     "link": "https://blog.python.org/2026/10/python-3150-final-is-here/",
+     "description": "",
+     "note_0956": "full content extracted"
+    }
+   ]
+  }
+ }
+}
