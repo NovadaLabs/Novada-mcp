@@ -20,7 +20,7 @@ Google's own verification, "unusual traffic" and consent pages are no longer ret
     - The verification and `/sorry/` pages are recognised by their structure as well as their wording, so they are caught in any language.
     - The consent page is recognised by its German or English title.
     - A page is judged together with the address it was served from, so a page elsewhere that only quotes these words is unaffected.
-  - **Browser tier:** for these pages the browser tier is not tried in auto mode, nor as a fallback when `render="render"` is requested. `render="browser"` still uses it.
+  - **Browser tier:** with `render="render"`, these pages are no longer retried on the browser tier. `render="browser"` still uses it.
 - **`novada_extract` batch: block pages say `status:blocked` in the entry header in auto mode too.** In 0.9.57 a batch entry in auto mode said `status:needs_render` in its header, and `status:blocked` appeared only in the error text.
 - **`novada_research`: a source is "full" only when the page itself is quoted.**
   - **The problem:** a source was labelled "full content extracted" whenever its extraction did not fail. That happened even when its section showed only the search snippet, for example after a Google verification page or on a page with no relevant passage.
