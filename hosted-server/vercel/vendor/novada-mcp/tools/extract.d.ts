@@ -1,6 +1,26 @@
 import type { CheerioAPI } from "cheerio";
 import type { ExtractParams } from "./types.js";
+import type { BlockPageContext } from "../utils/http.js";
 export { detectJsHeavyContent } from "../utils/index.js";
+/**
+ * Runs `run` (one in-process single-URL novadaExtract call) and returns its value together
+ * with extract's own content_ok verdict for that call. Each call has its own slot, so
+ * concurrent calls never see each other's verdict.
+ *
+ * The verdict is only meaningful for a NON-failure result: check isToolFailure() on the value
+ * first (research does). `contentOk` is null when the call ended before any verdict (a fetch
+ * error, a redirect-away, a ceiling abort). A failure returned AFTER the verdict line (the
+ * boilerplate-stub and block-page failures in the final quality gate) leaves false recorded.
+ * Batch calls (2+ URLs) share one slot and must not be run inside this.
+ */
+export declare function withContentOk<T>(run: () => Promise<T>): Promise<{
+    value: T;
+    contentOk: boolean | null;
+}>;
+/** Records extract's content_ok verdict for the enclosing withContentOk() call; a no-op
+ *  outside one. Called where extract decides content_ok; exported so a test double that
+ *  stands in for novadaExtract can give its verdict the same way. */
+export declare function recordContentOk(contentOk: boolean): void;
 /**
  * Cross-tool hint map: base domain → the best novada_scrape operation for structured data.
  * Used by both the JSON and markdown output paths, and by getSuggestedFix's error-path
@@ -85,6 +105,25 @@ export declare function getScrapeHint(domain: string): string | null;
  * Handles Cloudflare, DataDome, JS-heavy SPAs automatically via auto-escalation.
  */
 export declare function novadaExtract(params: ExtractParams, apiKey?: string): Promise<string>;
+/** The tier whose fetch produced a page's HTML (the Wayback copy is its own fetch). */
+export type PageTier = "static" | "render" | "browser" | "wayback";
+/** The addresses one call's fetches reported (see PAGE_ADDRESS_BY_TIER). */
+export interface FetchAddresses {
+    /** The caller's URL: what the static legs, render and browser requested. */
+    requestedUrl: string;
+    /** The final URL the static leg that produced the HTML (direct or proxy) reported, or null. */
+    staticFinalUrl: string | null;
+    /** The archive.org URL the Wayback fetch requested, and the final URL it reported. */
+    waybackUrl: string | null;
+    waybackFinalUrl: string | null;
+}
+/**
+ * 0.9.58 (REVIEW-r2 M1, class fix): the address that judges a page's HTML for the block-page table's
+ * host-predicated rows (Google's interstitials) — ALWAYS the address of the fetch that produced that
+ * HTML, never another tier's. Render and browser fetch the requested URL afresh, so the static leg's
+ * final URL says nothing about their pages. One row per tier; extending = a new row.
+ */
+export declare const PAGE_ADDRESS_BY_TIER: Readonly<Record<PageTier, (a: FetchAddresses) => BlockPageContext>>;
 /**
  * Derive a suggested_fix hint from a URL + error message.
  *

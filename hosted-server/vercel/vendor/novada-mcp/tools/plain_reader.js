@@ -429,10 +429,12 @@ function challengeSuspect(html) {
 }
 /**
  * Round 7: the definitive challenge check (shared; its <title> regex is quadratic on unclosed
- * tags) reads only the first CLASSIFY_HEAD_CHARS of the body.
+ * tags) reads only the first CLASSIFY_HEAD_CHARS of the body. 0.9.58: `urls` (the requested and
+ * the final URL; the final one decides when disclosed) lets the block-page table's host-predicated
+ * rows (Google's interstitials) fire.
  */
-function definitiveChallenge(html) {
-    return detectDefinitiveBotChallenge(html.length > CLASSIFY_HEAD_CHARS ? html.slice(0, CLASSIFY_HEAD_CHARS) : html);
+function definitiveChallenge(html, urls) {
+    return detectDefinitiveBotChallenge(html.length > CLASSIFY_HEAD_CHARS ? html.slice(0, CLASSIFY_HEAD_CHARS) : html, urls);
 }
 /**
  * R5 — whether an HTML page is something other than the content, decided once for extract and
@@ -441,8 +443,8 @@ function definitiveChallenge(html) {
  * suspect page → ambiguous_page (claims neither cause); too few words and not suspect → empty,
  * except a tiny page with some text, which is content (round 6, 4a).
  */
-function htmlPageProblem(html, readableWords) {
-    if (definitiveChallenge(html))
+function htmlPageProblem(html, readableWords, urls) {
+    if (definitiveChallenge(html, urls))
         return "check_page";
     const suspect = challengeSuspect(html);
     if (!suspect && readableWords >= MIN_READABLE_WORDS)
@@ -489,7 +491,7 @@ async function readPage(url, opts) {
     }
     const html = resp.data;
     const readable = extractMainContent(html, finalUrl, Number.MAX_SAFE_INTEGER);
-    const problem = htmlPageProblem(html, wordCount(readable));
+    const problem = htmlPageProblem(html, wordCount(readable), { url, finalUrl });
     if (problem)
         throw new PlainReadFailure(problem);
     const content = opts.mode === "html" ? html : opts.mode === "main" ? readable : extractFullPageContent(html, finalUrl);
@@ -630,7 +632,7 @@ export async function plainCrawl(params) {
             visited.add(finalKey);
             const text = extractMainContent(r.html, r.finalUrl, CRAWL_PAGE_CHARS);
             const words = wordCount(text);
-            const problem = htmlPageProblem(r.html, words);
+            const problem = htmlPageProblem(r.html, words, { url: r.item.url, finalUrl: r.finalUrl });
             if (problem) {
                 failures.push(new PlainReadFailure(problem));
                 continue;
@@ -788,7 +790,7 @@ export async function plainMap(params) {
                     source = "sitemap";
             }
             if (found.size === 0) {
-                if (definitiveChallenge(rootRead.html)) {
+                if (definitiveChallenge(rootRead.html, { url: params.url, finalUrl: rootRead.finalUrl })) {
                     rootFailure = new PlainReadFailure("check_page");
                 }
                 else {

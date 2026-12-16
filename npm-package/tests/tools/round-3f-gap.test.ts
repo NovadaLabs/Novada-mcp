@@ -21,11 +21,15 @@ import axios from "axios";
 // Mock novadaExtract at the module level.
 // P1 tests use mockImplementation to return real-like content (mimicking successful extraction).
 // P2 tests use mockImplementation to return the "## Extraction Error" sentinel (mimicking timeout).
-vi.mock("../../src/tools/extract.js", () => ({
+// 0.9.58 (F2): the rest of the module stays real — research reads extract's structured
+// content_ok verdict through withContentOk, and a successful double gives it the way extract
+// does (recordContentOk), so research reads these bodies as usable pages.
+vi.mock("../../src/tools/extract.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   novadaExtract: vi.fn(),
 }));
 
-import { novadaExtract } from "../../src/tools/extract.js";
+import { novadaExtract, recordContentOk } from "../../src/tools/extract.js";
 import { novadaResearch } from "../../src/tools/research.js";
 import { toolFailure } from "../../src/_core/errors.js";
 
@@ -46,6 +50,12 @@ const searchEnvelope = (org: { title: string; url: string; description: string }
 /** Simulates novadaExtract returning successful markdown content. */
 const successfulExtract = (content: string): string =>
   `## Extracted Content\nurl: https://example.com | mode: static | quality: high\n---\n\n${content}`;
+
+/** A successful read as extract gives it: the markdown AND its structured content_ok:true verdict. */
+const okExtract = (content: string) => async (): Promise<string> => {
+  recordContentOk(true);
+  return successfulExtract(content);
+};
 
 /**
  * Simulates novadaExtract returning the TOTAL_REQUEST_CEILING sentinel string
@@ -95,7 +105,7 @@ describe("P1: accept-cookies/tracking must not strip substantive GDPR sentences"
         description: "GDPR Article 7 governs how users accept cookies on a per-purpose basis",
       }])
     );
-    mockedNovadaExtract.mockResolvedValueOnce(successfulExtract(gdprContent));
+    mockedNovadaExtract.mockImplementationOnce(okExtract(gdprContent));
 
     const result = await novadaResearch(
       { question: "How does GDPR Article 7 govern how users accept cookies on a per-purpose basis?", depth: "quick" },
@@ -132,7 +142,7 @@ describe("P1: accept-cookies/tracking must not strip substantive GDPR sentences"
         description: "How users accept tracking under IAB TCF and GDPR",
       }])
     );
-    mockedNovadaExtract.mockResolvedValueOnce(successfulExtract(analyticsContent));
+    mockedNovadaExtract.mockImplementationOnce(okExtract(analyticsContent));
 
     const result = await novadaResearch(
       { question: "How does IAB TCF handle accept tracking consent?", depth: "quick" },
@@ -160,7 +170,7 @@ describe("P1: accept-cookies/tracking must not strip substantive GDPR sentences"
       }])
     );
     // Return only the nav cookie chrome as extracted content — no substantive sentences
-    mockedNovadaExtract.mockResolvedValueOnce(successfulExtract(navCookieContent));
+    mockedNovadaExtract.mockImplementationOnce(okExtract(navCookieContent));
 
     const result = await novadaResearch(
       { question: "How does residential proxy rotation work?", depth: "quick" },
@@ -274,8 +284,8 @@ describe("P2: Extraction Error sentinel must be caught before content reaches sy
     // Deliberately contains the literal old sentinel wording ("Extract Failed")
     // mid-sentence, as ordinary page prose — never via toolFailure(). If
     // detection were still text-based this would be misclassified.
-    mockedNovadaExtract.mockResolvedValueOnce(
-      successfulExtract(
+    mockedNovadaExtract.mockImplementationOnce(
+      okExtract(
         "This incident retrospective explains why engineers saw an 'Extract Failed' error code during a production outage that lasted three hours and affected customers across the EU region before the on-call team identified a misconfigured DNS record as the root cause."
       )
     );

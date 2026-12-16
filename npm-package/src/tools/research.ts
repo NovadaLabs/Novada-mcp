@@ -1,7 +1,7 @@
 import { normalizeUrlForResultDedup, decodeBingRedirect } from "../utils/index.js";
 import { saveOutput } from "../utils/output.js";
 import type { ResearchParams, NovadaSearchResult } from "./types.js";
-import { novadaExtract } from "./extract.js";
+import { novadaExtract, withContentOk } from "./extract.js";
 import { submitSearchScrapeTask, resolveSearchResults, boundQuery } from "./search.js";
 import type { ProgressReporter } from "./crawl.js";
 import { makeNovadaError, NovadaError, NovadaErrorCode, redactSecrets, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
@@ -723,32 +723,38 @@ export async function novadaResearch(
 
   // Phase 2: Extract top 5 source URLs for full content (up from 3)
   const topSources = sources.slice(0, 5);
-  const extractedContents: { title: string; url: string; content: string }[] = [];
-  // Track sources where extraction failed — we still use their snippets
-  const extractFailedSources: { title: string; url: string; snippet: string }[] = [];
+  // 0.9.58 (F2): what each top source's ONE extract call gave, in top-source order — the
+  // input of the single per-source state (SourceState, decided in assembleSourceMaterial).
+  const topReads: TopSourceRead[] = [];
   // 0.9.57 follow-up: the citation each top source's extraction ended with.
   const citeOfTop = new Map<ResearchSource, string>();
 
   if (topSources.length > 0) {
     const extractResults = await Promise.allSettled(
-      topSources.map(async (source) => {
+      topSources.map(async (source): Promise<TopSourceRead> => {
         // 0.9.57 follow-up: a source without a url is read THROUGH its Google
         // redirect and cited as such — unless the fetch discloses the page it
         // landed on, which is then cited and read directly.
         let cite = citeOf(source);
+        const base = { title: source.title, snippet: source.snippet };
         try {
-          let rawContent = await novadaExtract(
+          // 0.9.58 (F2): withContentOk returns extract's own content_ok VALUE for this call
+          // (extract.ts recordContentOk) — never re-derived from the `content_ok:` header text,
+          // the same rule as isToolFailure below. Still one novadaExtract call per read.
+          let read = await withContentOk(async () => await novadaExtract(
             { url: source.url || source.redirect_url || "", format: "markdown", query: params.question, render: "auto" },
             apiKey
-          );
+          ));
+          let rawContent = read.value;
           if (!source.url) {
             const landed = landedDestination(rawContent);
             if (landed !== null) {
               cite = landed;
-              rawContent = await novadaExtract(
+              read = await withContentOk(async () => await novadaExtract(
                 { url: landed, format: "markdown", query: params.question, render: "auto" },
                 apiKey
-              );
+              ));
+              rawContent = read.value;
             }
           }
           // Round 6 (review HIGH, class fix): novadaExtract is called in-process here —
@@ -761,7 +767,13 @@ export async function novadaResearch(
           // as source material instead of being skipped (round-3f-gap.test.ts's mock of
           // the bare unmarked string stayed green for a world that no longer exists).
           if (isToolFailure(rawContent)) {
-            return { ok: false as const, title: source.title, url: cite, snippet: source.snippet };
+            return { ...base, url: cite, read: "failed" };
+          }
+          // 0.9.58 (F2): a non-failure that extract did not call usable — content_ok:false (an
+          // archive copy, a thin or block page) or no verdict at all — is not read as the source:
+          // it is cited by its snippet, so nothing can label it "full content extracted".
+          if (read.contentOk !== true) {
+            return { ...base, url: cite, read: "not_ok" };
           }
           const content = stripToolFailureMark(rawContent);
           // Strip all extract-output metadata — only keep the page body content.
@@ -795,29 +807,15 @@ export async function novadaResearch(
           // response — research.ts's own wrap (below, around e.extract) is that
           // one mark; this call keeps the intermediate NLP pipeline unwrapped.
           const unwrappedContent = unwrapUntrusted(cleanContent);
-          return { ok: true as const, title: source.title, url: cite, content: unwrappedContent };
+          return { ...base, url: cite, read: "ok", content: unwrappedContent };
         } catch {
-          return { ok: false as const, title: source.title, url: cite, snippet: source.snippet };
+          return { ...base, url: cite, read: "failed" };
         }
       })
     );
 
     for (const result of extractResults) {
-      if (result.status === "fulfilled" && result.value) {
-        if (result.value.ok) {
-          extractedContents.push({
-            title: result.value.title,
-            url: result.value.url,
-            content: result.value.content,
-          });
-        } else {
-          extractFailedSources.push({
-            title: result.value.title,
-            url: result.value.url,
-            snippet: result.value.snippet ?? "",
-          });
-        }
-      }
+      if (result.status === "fulfilled" && result.value) topReads.push(result.value);
     }
     topSources.forEach((s, i) => {
       const settled = extractResults[i];
@@ -828,14 +826,22 @@ export async function novadaResearch(
   // extraction used (a landed destination, or "via Google redirect: …").
   const citedSources = sources.map((s) => ({ ...s, url: citeOfTop.get(s) ?? citeOf(s) }));
 
+  const topic = params.question ?? "";
+  // Assemble grounded, cited SOURCE MATERIAL (one relevant extract per top source).
+  // No synthesis is claimed — the consuming agent composes the answer from this.
+  // 0.9.58 (F2): this also decides each top source's ONE state (SourceState). The progress
+  // message, the header count, the Sources-table notes, the section tags and the
+  // agent_instruction `sources:` count below all read it; nothing recomputes "full".
+  const { extracts, quality: materialQuality } = assembleSourceMaterial(topic, topReads);
+  const sourceCounts = countSourceStates(extracts);
+
   // NOV-319 phase 3/4: top sources extracted.
   await reportProgress(onProgress, {
     progress: 3,
     total: RESEARCH_PHASES,
-    message: `Extracted ${extractedContents.length} full source(s), ${extractFailedSources.length} snippet-only`,
+    message: `Extracted ${sourceCounts.full} full source(s), ${sourceCounts.snippetOnly} snippet-only`,
   });
 
-  const topic = params.question ?? "";
   const queryValue = params.query ?? params.question ?? "";
   const depthValue = resolvedDepth;
   // F14-3: keep requested depth for provenance (auto → deep/quick is a lossy transform without this)
@@ -896,23 +902,18 @@ export async function novadaResearch(
     message: "Assembling cited source material",
   });
 
-  // Assemble grounded, cited SOURCE MATERIAL (one relevant extract per top source).
-  // No synthesis is claimed — the consuming agent composes the answer from this.
-  const { extracts, quality: materialQuality } = assembleSourceMaterial(topic, extractedContents, extractFailedSources, citedSources);
-
   // Build Key Findings bullets from sources with snippets
   const findingBullets: string[] = citedSources.length > 0
     ? citedSources.map(s => `- **${s.title}** (${s.url})${s.snippet ? ` — ${s.snippet}` : ""}`)
     : [`- No structured findings extracted.`];
 
-  // Build Sources table — include both extracted and snippet-only sources
-  const sourceRows: { label: string; url: string; note: string }[] = [];
-  for (const s of extractedContents) {
-    sourceRows.push({ label: sourceLabel(s.title, s.url), url: s.url, note: "full content extracted" });
-  }
-  for (const s of extractFailedSources) {
-    sourceRows.push({ label: sourceLabel(s.title, s.url), url: s.url, note: "snippet only" });
-  }
+  // Build Sources table — one row per top source, in the material's [n] order; the note is
+  // its state's (0.9.58, F2).
+  const sourceRows: { label: string; url: string; note: string }[] = extracts.map((e) => ({
+    label: sourceLabel(e.title, e.url),
+    url: e.url,
+    note: SOURCE_STATES[e.state].note,
+  }));
 
   // Agent hints. The material above is complete and cited — the consuming agent
   // should compose the answer from it, NOT make follow-up extract calls (that was
@@ -957,8 +958,8 @@ export async function novadaResearch(
     queriesTotal: queries.length,
     generatedQueries: queries,
     failedQueries,
-    sourcesFetchedCount: extractedContents.length,
-    snippetOnlyCount: extractFailedSources.length,
+    sourcesFetchedCount: sourceCounts.full,
+    snippetOnlyCount: sourceCounts.snippetOnly,
     extracts,
     materialQuality,
     findingBullets,
@@ -1128,7 +1129,45 @@ interface SourceExtract {
   title: string;
   url: string;
   extract: string; // multi-sentence relevant material (not a one-line snippet)
-  grounded: boolean; // true = from full-body extraction; false = search snippet
+  state: SourceState; // 0.9.58 (F2): the one per-source state every label and count reads
+}
+
+/** 0.9.58 (F2): what one top source's single extract call gave research. */
+interface TopSourceRead {
+  title: string;
+  url: string;     // the citation (a landed destination, or "via Google redirect: …")
+  snippet: string; // the search snippet
+  /** ok = not a failure AND extract's structured content_ok:true; not_ok = not a failure, but
+   *  content_ok:false (archive copy, thin or block page, empty or stub raw text) or no verdict;
+   *  failed = a toolFailure()-marked result or a throw. */
+  read: "ok" | "not_ok" | "failed";
+  content?: string; // the cleaned page body — only when read === "ok"
+}
+
+/**
+ * 0.9.58 (F2): the ONE per-source state, decided once in assembleSourceMaterial. The header
+ * `sources_extracted` count, the phase-3 progress message, the Sources-table note, the section
+ * tag and agent_instruction `sources:` all read it — before this, the counts and notes used
+ * "extract did not fail" while the section tag used "a passage was selected", and P5 printed
+ * "full content extracted" next to "— snippet". A class table: a new state is a new row.
+ */
+type SourceState = "full" | "page_no_passage" | "not_usable" | "failed";
+const SOURCE_STATES: Record<SourceState, { full: boolean; tag: "extracted" | "snippet"; note: string }> = {
+  // content_ok:true, and its section presents an on-topic passage of the page
+  full: { full: true, tag: "extracted", note: "full content extracted" },
+  // content_ok:true, but the page had no on-topic passage (off-topic body, or an interstitial
+  // served as content) → its section shows the search snippet
+  page_no_passage: { full: false, tag: "snippet", note: "snippet only (fetched page had no relevant passage)" },
+  // not a failure, but content_ok:false or no verdict (archive copy, thin or block page) → snippet
+  not_usable: { full: false, tag: "snippet", note: "snippet only" },
+  // the extract failed (toolFailure marker) or threw → snippet
+  failed: { full: false, tag: "snippet", note: "snippet only" },
+};
+
+/** The `N full + M snippet-only` counts, from the per-source state only. */
+function countSourceStates(extracts: SourceExtract[]): { full: number; snippetOnly: number } {
+  const full = extracts.filter((e) => SOURCE_STATES[e.state].full).length;
+  return { full, snippetOnly: extracts.length - full };
 }
 
 interface ScoredSentence {
@@ -1269,41 +1308,37 @@ function selectExtractForSource(
 }
 
 /**
- * Assemble grounded, cited SOURCE MATERIAL for the question. Returns one extract per
- * top source (from the full extracted body where available, else the search snippet),
- * ordered to match the Sources table, plus a coverage quality flag. NO synthesis is
- * claimed — the consuming agent writes the answer from this material.
+ * Assemble grounded, cited SOURCE MATERIAL for the question, and decide each top source's
+ * ONE state (0.9.58, F2). Returns one extract per top source (an on-topic passage of the page
+ * where the page was read with content_ok:true and has one, else the search snippet), in the
+ * order the Sources table uses, plus a coverage quality flag. NO synthesis is claimed — the
+ * consuming agent writes the answer from this material.
  */
 function assembleSourceMaterial(
   question: string,
-  extracted: { title: string; url: string; content: string }[],
-  failedSources: { title: string; url: string; snippet: string }[],
-  allSources: { title: string; url: string; snippet: string }[],
+  reads: TopSourceRead[],
 ): { extracts: SourceExtract[]; quality: MaterialQuality } {
   const questionKeywords = new Set(
     question.toLowerCase().split(/\W+/).filter(w => w.length > 3 && !STOP_WORDS.has(w))
   );
 
-  // Ordered source list = extracted first, then snippet-only — matches the Sources
-  // table order in the formatter so [n] citations line up.
-  const orderedSources: { title: string; url: string }[] = [
-    ...extracted.map(s => ({ title: s.title, url: s.url })),
-    ...failedSources.map(s => ({ title: s.title, url: s.url })),
-  ];
+  // Order = pages read with content_ok:true first, then the rest (not usable / failed), each
+  // in top-source order. The Sources table is built from this same list, so [n] lines up.
+  const extracted = reads.filter(r => r.read === "ok");
+  const failedSources = reads.filter(r => r.read !== "ok");
 
   // Build the shared corpus (all clean sentences from all extracted bodies) so
   // per-source centrality can reward cross-source consensus.
   const corpus: ScoredSentence[] = [];
   const bodySentences = new Map<string, string[]>();
   for (const src of extracted) {
-    const sents = splitSentences(src.content);
+    const sents = splitSentences(src.content ?? "");
     bodySentences.set(src.url, sents);
     for (const t of sents) corpus.push({ text: t, sourceIdx: 0, source: src.title, tokens: new Set(contentTokens(t)), score: 0 });
   }
 
   const extracts: SourceExtract[] = [];
   let index = 0;
-  let groundedCount = 0;
 
   // On-topic gate: when the question has keywords, an extract that shares NONE of them
   // is off-topic page furniture (marketing/community/nav copy that reads like prose but
@@ -1320,23 +1355,23 @@ function assembleSourceMaterial(
     index++;
     const sents = bodySentences.get(src.url) ?? [];
     const extract = selectExtractForSource(sents, questionKeywords, corpus, 4);
-    const snip = allSources.find(s => s.url === src.url)?.snippet ?? "";
-    const cleanedSnippet = scrubFragmentText(snip);
+    const cleanedSnippet = scrubFragmentText(src.snippet || "");
 
     if (extract && looksLikeProse(extract) && isOnTopic(extract)) {
       // Full-body extract that actually addresses the question.
-      extracts.push({ index, title: src.title, url: src.url, extract, grounded: true });
-      groundedCount++;
+      extracts.push({ index, title: src.title, url: src.url, extract, state: "full" });
     } else if (cleanedSnippet.length >= 20 && isOnTopic(cleanedSnippet)) {
-      // Body was off-topic/debris-only → fall back to the on-topic search snippet.
-      extracts.push({ index, title: src.title, url: src.url, extract: cleanedSnippet, grounded: false });
+      // Body was off-topic/debris-only → fall back to the on-topic search snippet. The page
+      // was read, but what this section presents is the snippet, so the source is not "full".
+      extracts.push({ index, title: src.title, url: src.url, extract: cleanedSnippet, state: "page_no_passage" });
     } else {
       // Neither the body nor the snippet is usable/on-topic for this question.
-      extracts.push({ index, title: src.title, url: src.url, extract: "(no clean, on-topic extract available — see Sources for the full URL)", grounded: false });
+      extracts.push({ index, title: src.title, url: src.url, extract: "(no clean, on-topic extract available — see Sources for the full URL)", state: "page_no_passage" });
     }
   }
 
-  // Snippet-only sources (extraction failed/blocked) → cite their clean, on-topic snippet.
+  // Snippet-only sources (extraction failed, or the page was not usable) → cite their clean,
+  // on-topic snippet.
   for (const src of failedSources) {
     index++;
     const cleaned = scrubFragmentText(src.snippet || "");
@@ -1346,17 +1381,15 @@ function assembleSourceMaterial(
       title: src.title,
       url: src.url,
       extract: usable ? cleaned : "(extraction blocked — no on-topic snippet available; see Sources for the full URL)",
-      grounded: false,
+      state: src.read === "failed" ? "failed" : "not_usable",
     });
   }
 
   // Quality: grounded when ≥1 source gave a real body extract; snippets when we only
   // have snippet-level material; insufficient when nothing usable at all.
   const anyUsable = extracts.some(e => !e.extract.startsWith("("));
-  const quality: MaterialQuality = !anyUsable ? "insufficient" : groundedCount > 0 ? "grounded" : "snippets";
+  const quality: MaterialQuality = !anyUsable ? "insufficient" : countSourceStates(extracts).full > 0 ? "grounded" : "snippets";
 
-  // orderedSources is retained implicitly via extract.index/url — no further use here.
-  void orderedSources;
   return { extracts, quality };
 }
 
@@ -1390,7 +1423,7 @@ function formatResearchOutput(args: {
   if (hasMaterial) {
     for (const e of args.extracts) {
       const label = sourceLabel(e.title, e.url);
-      const tag = e.grounded ? "extracted" : "snippet";
+      const tag = SOURCE_STATES[e.state].tag;
       materialLines.push(`### [${e.index}] ${label} — ${tag}`);
       // G-2: e.extract is fetched-page prose (or a snippet) — wrap it. The
       // "(no clean, on-topic extract available…)" / "(extraction blocked…)"

@@ -52,7 +52,8 @@ const LOGICMONITOR_DEBRIS = `
 `;
 const ABLY_DEBRIS = `<div><img src="https://voltaire.ably.com/static/ably-logo.png" alt="Ably logo"><a href="/pricing">Pricing</a></div>`;
 
-const CLEAN_HTTP3 = `<article><p>The main distinction between HTTP/2 and HTTP/3 lies in their underlying transport protocols. HTTP/2 runs over TCP while HTTP/3 runs over QUIC, which itself runs over UDP. QUIC eliminates head-of-line blocking that affects HTTP/2 over TCP. This makes HTTP/3 more resilient on lossy networks and faster to establish connections.</p></article>`;
+// 0.9.58 (F2): research reads extract's own content_ok verdict; a page under extract's 200-char/50-word bar is content_ok:false (thin) and counts snippet-only, so this readable-article fixture carries one more on-topic sentence.
+const CLEAN_HTTP3 = `<article><p>The main distinction between HTTP/2 and HTTP/3 lies in their underlying transport protocols. HTTP/2 runs over TCP while HTTP/3 runs over QUIC, which itself runs over UDP. QUIC eliminates head-of-line blocking that affects HTTP/2 over TCP. This makes HTTP/3 more resilient on lossy networks and faster to establish connections. HTTP/3 connections also survive a change of network, because QUIC identifies a connection by its ID rather than by its address.</p></article>`;
 
 describe("C-audit R9: research source material is clean, never DOM debris, honestly framed", () => {
   it("output is framed as cited SOURCE MATERIAL, never claims 'synthesized'", async () => {
