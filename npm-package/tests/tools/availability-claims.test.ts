@@ -57,7 +57,7 @@ describe("I1: a flagged tool's description makes no 'verified working' claim", (
       for (const name of FLAGGED) {
         const t = tools.find((x) => x.name === name);
         expect(t, name).toBeDefined();
-        expect(t!.description, name).toMatch(/Temporarily unavailable since \d{4}-\d{2}-\d{2}/);
+        expect(t!.description, name).toMatch(/[Tt]emporarily unavailable (?:since|on) \d{4}-\d{2}-\d{2}/); // active or stale wording (I6)
         expect(t!.description, name).not.toMatch(VERIFIED_CLAIM);
       }
     });
@@ -110,7 +110,7 @@ describe("I1: novada_scrape_yandex's own errors make no 'verified working' claim
     expect(thrown).toBeDefined();
     const text = errorText(thrown);
     expect(text).toContain("serp capture failed");
-    expect(text).toContain("novada_scrape_yandex is flagged temporarily unavailable");
+    expect(text).toMatch(/novada_scrape_yandex (?:is|was) flagged temporarily unavailable/); // active or stale wording (I6)
     expect(text).not.toMatch(VERIFIED_CLAIM);
   });
 

@@ -190,8 +190,12 @@ describe("committed TOOL_AVAILABILITY_FLAGS", () => {
     const flagged = new Map(TOOL_AVAILABILITY_FLAGS.map((f) => [f.tool, f]));
     for (const t of TOOLS) {
       const f = flagged.get(t.name);
-      if (f && availabilityFlagState(f, today) === "active") {
+      const state = f ? availabilityFlagState(f, today) : undefined;
+      if (f && state === "active") {
         expect(t.description.startsWith(`⚠️ Temporarily unavailable since ${f.since}: ${f.reason}.`)).toBe(true);
+        expect(t.description).toContain(`Working alternative: ${f.fallback_tool}`);
+      } else if (f && state === "stale") { // 0.9.59 I6: from day 31 the same row is still shown, worded "stale"
+        expect(t.description.startsWith(`⚠️ Flagged temporarily unavailable on ${f.since}: ${f.reason}. Not re-checked since, so it may work again.`)).toBe(true);
         expect(t.description).toContain(`Working alternative: ${f.fallback_tool}`);
       } else if (!f) {
         expect(t.description).not.toMatch(/temporarily unavailable since|Flagged temporarily unavailable/);
@@ -239,6 +243,11 @@ describe("failure agent_instruction (error path through dispatch)", () => {
   function upstreamDown(): void {
     scrapeStub.fail = () => makeNovadaError(NovadaErrorCode.API_DOWN, "upstream 5xx");
   }
+  /** 0.9.59 I6: committed rows turn "stale" on day 31 (2027-01-21); expect the wording of the row's state today. */
+  const isStale = (f: ToolAvailabilityFlag): boolean => availabilityFlagState(f, utcDateString()) === "stale";
+  const flagLead = (f: ToolAvailabilityFlag): string => (isStale(f)
+    ? `${f.tool} was flagged temporarily unavailable on ${f.since}: ${f.reason}.`
+    : `${f.tool} is flagged temporarily unavailable since ${f.since}: ${f.reason}.`);
 
   it("dispatch(): every committed flagged tool's upstream failure carries its fallback", async () => {
     expect(TOOL_AVAILABILITY_FLAGS.length).toBeGreaterThan(0);
@@ -248,9 +257,9 @@ describe("failure agent_instruction (error path through dispatch)", () => {
       expect(err, f.tool).toBeInstanceOf(NovadaError);
       const ne = err as NovadaError;
       expect(ne.code).toBe(NovadaErrorCode.API_DOWN);
-      expect(ne.agent_instruction).toContain(`${f.tool} is flagged temporarily unavailable since ${f.since}: ${f.reason}.`);
+      expect(ne.agent_instruction).toContain(flagLead(f));
       expect(ne.agent_instruction).toContain(`use ${f.fallback_tool}${f.fallback_hint ? " " + f.fallback_hint : ""} for comparable data.`);
-      expect(ne.toAgentString()).toContain(`flagged temporarily unavailable since ${f.since}`);
+      expect(ne.toAgentString()).toContain(`flagged temporarily unavailable ${isStale(f) ? "on" : "since"} ${f.since}`);
     }
   });
 
@@ -259,7 +268,7 @@ describe("failure agent_instruction (error path through dispatch)", () => {
     const f = TOOL_AVAILABILITY_FLAGS[0];
     const err = (await dispatch(f.tool, { operation: opOf(f.tool), params: {} }, "k", { visibleTools: new Set([f.tool]) })
       .catch((e: unknown) => e)) as NovadaError;
-    expect(err.agent_instruction).toContain("Do not keep retrying it.");
+    expect(err.agent_instruction).toContain(isStale(f) ? "If it keeps failing, stop retrying it." : "Do not keep retrying it.");
     expect(err.agent_instruction).not.toContain("for comparable data");
   });
 

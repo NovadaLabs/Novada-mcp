@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
 import { TOOL_AVAILABILITY_FLAGS } from "../vendor/novada-mcp/data/scraper_catalog.js";
 import { availabilityFlagState, utcDateString } from "../vendor/novada-mcp/_core/description_surface.js";
@@ -77,7 +77,11 @@ test("the pinned 29 names equal the golden tools/list captured from production 0
   assert.deepEqual(golden, [...HOSTED_0958_NAMES].sort());
 });
 
-test("hosted tools/list keeps the 0.9.58 name set and shows each flag", { skip: !existsSync(DIST_SERVER) && "dist/server.mjs missing — run npm run build:server" }, async () => {
+const FAKE_DATE = join(__dirname, "support", "fake-date.mjs");
+const SKIP = !existsSync(DIST_SERVER) && "dist/server.mjs missing — run npm run build:server";
+
+/** Spawn KV stub + built server (optionally with its clock pinned by the fake-date preload), list /mcp, check. */
+async function checkHostedListing({ fakeNow } = {}) {
   const kvPort = await getFreePort();
   const kv = spawn(process.execPath, [KV_STUB], { env: { PATH: process.env.PATH, KV_STUB_PORT: String(kvPort) }, stdio: ["ignore", "pipe", "pipe"] });
   const port = await getFreePort();
@@ -99,6 +103,7 @@ test("hosted tools/list keeps the 0.9.58 name set and shows each flag", { skip: 
         KV_REST_API_TOKEN: "stub",
         CRON_SECRET: "dummy-test-cron-secret-not-real",
         OAUTH_ENC_KEY: Buffer.alloc(32, 9).toString("base64"),
+        ...(fakeNow ? { NODE_OPTIONS: `--import=${pathToFileURL(FAKE_DATE).href}`, FAKE_NOW: fakeNow } : {}),
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -115,23 +120,36 @@ test("hosted tools/list keeps the 0.9.58 name set and shows each flag", { skip: 
 
     assert.deepEqual(tools.map((t) => t.name).sort(), [...HOSTED_0958_NAMES].sort(), "hosted tool name set changed vs 0.9.58");
 
-    const today = utcDateString();
+    const today = fakeNow ? utcDateString(new Date(fakeNow)) : utcDateString();
     const byName = new Map(tools.map((t) => [t.name, t]));
-    const shown = TOOL_AVAILABILITY_FLAGS.filter((f) => availabilityFlagState(f, today) === "active");
-    assert.ok(shown.length > 0, "expected at least one active flag row");
-    for (const f of shown) {
+    // 0.9.59 I6: a row is shown while "active" and, from day 31 after `since`, in the "stale" wording;
+    // each shown row is asserted with the head of its own state, so this holds on any day.
+    const HEAD = {
+      active: (f) => `⚠️ Temporarily unavailable since ${f.since}: ${f.reason}.`,
+      stale: (f) => `⚠️ Flagged temporarily unavailable on ${f.since}: ${f.reason}. Not re-checked since, so it may work again.`,
+    };
+    const shown = TOOL_AVAILABILITY_FLAGS.map((f) => ({ f, state: availabilityFlagState(f, today) })).filter(({ state }) => state in HEAD);
+    assert.ok(shown.length > 0, "expected at least one shown (active or stale) flag row");
+    if (fakeNow) assert.ok(shown.every(({ state }) => state === "stale"), `on ${today} every 2026-12-21 row is stale`);
+    for (const { f, state } of shown) {
       const d = byName.get(f.tool)?.description ?? "";
-      assert.ok(d.startsWith(`⚠️ Temporarily unavailable since ${f.since}: ${f.reason}.`), `${f.tool} description lacks its notice: ${d.slice(0, 160)}`);
+      assert.ok(d.startsWith(HEAD[state](f)), `${f.tool} description lacks its ${state} notice: ${d.slice(0, 160)}`);
       assert.ok(d.includes(`Working alternative: ${f.fallback_tool}`), `${f.tool} description lacks its fallback`);
       assert.ok(byName.has(f.fallback_tool), `${f.tool}'s fallback ${f.fallback_tool} is not listed on /mcp`);
     }
     for (const t of tools) {
       if (!TOOL_AVAILABILITY_FLAGS.some((f) => f.tool === t.name)) {
-        assert.doesNotMatch(t.description, /temporarily unavailable since|\{\{sibling/, `${t.name} carries a notice it should not`);
+        assert.doesNotMatch(t.description, /temporarily unavailable (?:since|on)|\{\{sibling/, `${t.name} carries a notice it should not`);
       }
     }
   } finally {
     server?.kill("SIGTERM");
     kv.kill("SIGTERM");
   }
-});
+}
+
+test("hosted tools/list keeps the 0.9.58 name set and shows each flag", { skip: SKIP }, () => checkHostedListing());
+
+// 0.9.59 I6 (RV-review F2): the same check on the first day the 2026-12-21 rows turn "stale" (day 31),
+// with the server's clock pinned, so the assertion is proven independent of the wall clock.
+test("I6: same name set and every flag still shown with the server clock pinned to 2027-01-21 (stale wording)", { skip: SKIP }, () => checkHostedListing({ fakeNow: "2027-01-21T00:00:00Z" }));
