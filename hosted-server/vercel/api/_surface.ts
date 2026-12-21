@@ -159,8 +159,11 @@ export interface SurfacePolicy {
   directFetch: boolean;
   /** Whether the gateway status footer (billing line) is appended to results. */
   gatewayFooter: boolean;
-  /** 401 MISSING_TOKEN text override (message + agent_instruction); undefined = mcp.ts's default. */
-  missingTokenText?: { message: string; instruction: string };
+  /** 401 MISSING_TOKEN text override (message + agent_instruction); undefined = mcp.ts's default.
+   *  `instruction` receives _oauth.ts KEY_FROM (key type, shape and key page) from mcp.ts, so the
+   *  key-page URL keeps ONE home (0.9.59 I2). This file stays import-free: tests import it as raw
+   *  .ts, where a value import of "./_oauth.js" would not resolve. */
+  missingTokenText?: { message: string; instruction: (keyFrom: string) => string };
   /** Value written to telemetry rows' `surface` column; undefined = the column is not written (rows unchanged). */
   telemetryTag?: string;
 }
@@ -307,7 +310,7 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     gatewayFooter: false,
     missingTokenText: {
       message: "Missing credentials. Sign in with OAuth, or send your Novada API key as an Authorization: Bearer YOUR_KEY header. URL query parameters and path segments are never read as credentials.",
-      instruction: "Complete the OAuth sign-in flow (discovery: /.well-known/oauth-protected-resource/claude/mcp), or add an Authorization: Bearer YOUR_KEY header (get a key at https://novada.com).",
+      instruction: (keyFrom) => `Complete the OAuth sign-in flow (discovery: /.well-known/oauth-protected-resource/claude/mcp), or add an Authorization: Bearer YOUR_KEY header, with YOUR_KEY replaced by your ${keyFrom}.`,
     },
     telemetryTag: "claude",
   },

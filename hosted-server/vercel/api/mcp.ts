@@ -2742,7 +2742,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     // test first if you ever refactor this.
     return jsonError(401, "MISSING_TOKEN",
       missingTokenText?.message ?? "Missing API key. Pass your own Novada API key as an Authorization: Bearer YOUR_KEY header, or sign in via OAuth — the hosted endpoint bills each call to your own Novada balance. URL query parameters and path segments are never read as credentials.",
-      missingTokenText?.instruction ?? `Add an Authorization: Bearer YOUR_KEY header to the request, with YOUR_KEY replaced by your ${KEY_FROM}, or complete the OAuth sign-in flow — discovery metadata is at /.well-known/oauth-authorization-server.`,
+      missingTokenText?.instruction(KEY_FROM) ?? `Add an Authorization: Bearer YOUR_KEY header to the request, with YOUR_KEY replaced by your ${KEY_FROM}, or complete the OAuth sign-in flow — discovery metadata is at /.well-known/oauth-authorization-server.`,
       { "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(url)}"` },
       { reject_reason: "missing" });
   }
@@ -2889,7 +2889,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   if (!apiKey) {
     return jsonError(401, "MISSING_TOKEN",
       missingTokenText?.message ?? "No Novada API key provided. Pass your own key as an Authorization: Bearer YOUR_KEY header — the hosted endpoint bills each call to your own Novada balance and never to a shared account.",
-      missingTokenText?.instruction ?? `Add an Authorization: Bearer YOUR_KEY header to the request, with YOUR_KEY replaced by your ${KEY_FROM}.`,
+      missingTokenText?.instruction(KEY_FROM) ?? `Add an Authorization: Bearer YOUR_KEY header to the request, with YOUR_KEY replaced by your ${KEY_FROM}.`,
       { "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(url)}"` });
   }
 
