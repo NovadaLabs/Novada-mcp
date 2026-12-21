@@ -343,6 +343,13 @@ export const KEY_FROM = `${NOVADA_KEY_SOURCE.keyType} (${NOVADA_KEY_SOURCE.shape
  * credential the user sent — every Novada product key tested is accepted (Lane M D1.1).
  */
 export const KEY_REJECTION_TEXT = {
+  /** 0.9.59 (I3): an Authorization header with a value but no "Bearer " scheme (the bare key,
+   *  "Token <x>", "Basic <x>", "Bearer<key>"). Still MISSING_TOKEN / reject_reason "missing":
+   *  nothing is read from the header and nothing reaches the account API. Never echoes it. */
+  bearer_scheme_missing: {
+    message: `The Authorization header does not start with "Bearer ", so no key was read from it and nothing was sent to Novada. Send your ${KEY_FROM} as "Authorization: Bearer " followed by the key.`,
+    instruction: `Fix the header to "Authorization: Bearer " followed by the user's ${KEY_FROM}: the word Bearer, one space, then the key itself. A bare key, "Token <key>" or "Basic <key>" is not read as a credential.`,
+  },
   /** Well-formed, but the Novada account API refused it. */
   upstream_rejected: {
     message: `The Novada account API did not accept this key (unknown, disabled, or from another account). Use your ${KEY_FROM}, signed in to your own Novada account.`,

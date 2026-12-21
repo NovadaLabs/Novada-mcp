@@ -1334,6 +1334,17 @@ function extractToken(req: Request): { token: string; authMethod: AuthMethod } |
   return null;
 }
 
+/**
+ * 0.9.59 (I3): true when the Authorization header carries a value but no "Bearer " scheme
+ * (the bare key, "Token <x>", "Basic <x>", "Bearer<key>"). extractToken still returns null for
+ * it (MISSING_TOKEN, reject_reason "missing", no upstream call); only the 401 text says the
+ * prefix is missing. "Bearer" alone is a scheme with no key, not a missing prefix.
+ */
+function hasAuthorizationWithoutBearerScheme(req: Request): boolean {
+  const auth = (req.headers.get("authorization") ?? "").trim();
+  return auth.length > 0 && !/^Bearer(?:\s|$)/i.test(auth);
+}
+
 // ─── Two-phase telemetry: CAPTURE (durable, awaited) vs DELIVERY (best-effort, waitUntil) ──
 // Root cause fixed here (2026-08-26): mcp.ts used to wrap BOTH the mcp_events
 // INSERT (emitEvent) and the HQ push (pushToHq) inside waitUntil — a
@@ -2740,9 +2751,11 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     // purpose: oauth.test.mjs T28 counts the literal per site. Consolidating these
     // 401 responses into a shared helper breaks that contract test — update the
     // test first if you ever refactor this.
+    // 0.9.59 (I3): a header without the "Bearer " scheme gets the prefix hint on every surface.
+    const schemeText = hasAuthorizationWithoutBearerScheme(request) ? KEY_REJECTION_TEXT.bearer_scheme_missing : undefined;
     return jsonError(401, "MISSING_TOKEN",
-      missingTokenText?.message ?? "Missing API key. Pass your own Novada API key as an Authorization: Bearer YOUR_KEY header, or sign in via OAuth — the hosted endpoint bills each call to your own Novada balance. URL query parameters and path segments are never read as credentials.",
-      missingTokenText?.instruction(KEY_FROM) ?? `Add an Authorization: Bearer YOUR_KEY header to the request, with YOUR_KEY replaced by your ${KEY_FROM}, or complete the OAuth sign-in flow — discovery metadata is at /.well-known/oauth-authorization-server.`,
+      schemeText?.message ?? missingTokenText?.message ?? "Missing API key. Pass your own Novada API key as an Authorization: Bearer YOUR_KEY header, or sign in via OAuth — the hosted endpoint bills each call to your own Novada balance. URL query parameters and path segments are never read as credentials.",
+      schemeText?.instruction ?? missingTokenText?.instruction(KEY_FROM) ?? `Add an Authorization: Bearer YOUR_KEY header to the request, with YOUR_KEY replaced by your ${KEY_FROM}, or complete the OAuth sign-in flow — discovery metadata is at /.well-known/oauth-authorization-server.`,
       { "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(url)}"` },
       { reject_reason: "missing" });
   }
