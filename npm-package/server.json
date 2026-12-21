@@ -56,23 +56,23 @@
     },
     {
       "name": "novada_scrape_yandex",
-      "description": "⚠️ Temporarily unavailable since 2026-12-21: web_search (yandex_domain 'yandex.ru') failed 5 of 5 live calls with upstream code 10000, serp capture failed. Working alternative: novada_search with engine 'google' or 'duckduckgo'."
+      "description": "Extract structured Yandex web search SERP data via a closed, typed `operation` enum (same engine as novada_scrape, pinned to platform=\"yandex.com\"). Returns the raw organic-results SERP, with TLD/language/time-range controls novada_search does not expose, not a generated answer."
     },
     {
       "name": "novada_scrape_youtube",
-      "description": "⚠️ Temporarily unavailable since 2026-12-21: channel_by_url failed 5 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN). Working alternative: novada_search with a 'site:youtube.com' query (links and snippets only)."
+      "description": "Extract structured YouTube data — video/channel metadata, comments, downloadable video/audio files — via a closed, typed `operation` enum (same engine as novada_scrape, pinned to platform=\"youtube.com\")."
     },
     {
       "name": "novada_scrape_instagram",
-      "description": "⚠️ Temporarily unavailable since 2026-12-21: profile_by_username failed 4 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN). Working alternative: novada_search with a 'site:instagram.com' query (links and snippets only)."
+      "description": "Extract structured Instagram data — profiles, posts, reels, and comments — via a closed, typed `operation` enum (same engine as novada_scrape, pinned to platform=\"instagram.com\")."
     },
     {
       "name": "novada_scrape_facebook",
-      "description": "⚠️ Temporarily unavailable since 2026-12-21: profile_by_url failed 4 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN). Working alternative: novada_search with a 'site:facebook.com' query (links and snippets only)."
+      "description": "Extract structured Facebook data — public profile pages, posts, comments, and events — via a closed, typed `operation` enum (same engine as novada_scrape, pinned to platform=\"facebook.com\")."
     },
     {
       "name": "novada_scrape_tiktok",
-      "description": "⚠️ Temporarily unavailable since 2026-12-21: profile_by_url failed 4 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN). Working alternative: novada_search with a 'site:tiktok.com' query (links and snippets only)."
+      "description": "Extract structured TikTok data — profile info, post/video details, and post lists by profile, hashtag, or search URL — via a closed, typed `operation` enum (same engine as novada_scrape, pinned to platform=\"tiktok.com\")."
     },
     {
       "name": "novada_scrape_x",
@@ -92,7 +92,7 @@
     },
     {
       "name": "novada_scrape_perplexity",
-      "description": "⚠️ Temporarily unavailable since 2026-12-21: answer_by_search_term failed 5 of 5 live calls with upstream code 11007, scene rejected. Working alternative: novada_research for a sourced answer to the same question."
+      "description": "Extract the actual AI-generated answer Perplexity returns for a query — by a Perplexity query URL or a raw search term — via a closed, typed `operation` enum (same engine as novada_scrape, pinned to platform=\"perplexity.ai\"). Scrapes Perplexity's own live-rendered answer page (the model's actual response text) — NOT a web search results list and NOT an indexed-page brand-mention scan."
     },
     {
       "name": "novada_proxy",
