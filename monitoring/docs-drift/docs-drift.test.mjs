@@ -195,3 +195,62 @@ test("I8 mirror: today's 36 live findings render unchanged, except a backtick in
   assert.equal(identical + substituted, 36);
   assert.ok(identical > 0 && substituted > 0, `identical=${identical} substituted=${substituted}`);
 });
+
+// ── 0.9.59 integration fix I14 (RV-review R2-4) ──────────────────────────────────────────
+// Same class as I8, outside the code span: R3 puts a header value taken from the docs page
+// into f.message, and buildMessage wrote f.message as live markdown, so a docs line
+// {"Authorization": "[Fix it](https://example.invalid/p)"} became a live link in the alert.
+// Every finding field written outside the excerpt span is now inert ([ ] become ［ ］, ` becomes ').
+const I14_INERT = (s) => String(s).replace(/`/g, "'").replace(/\[/g, "［").replace(/\]/g, "］");
+
+test("I14: a docs header value with a markdown link renders no live link in the alert (synthetic R3 line, full run)", async () => {
+  const pageBody = [
+    "# Page",
+    "",
+    "```json",
+    '{"Authorization": "[Fix it](https://example.invalid/p)"}',
+    "```",
+    "",
+  ].join("\n");
+  const index = REQUIRED_PAGES.map((p) => `- [x](https://developer.novada.com${p.path}.md)`).join("\n");
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.endsWith("llms.txt")) return new Response(index, { status: 200, headers: { "content-type": "text/markdown" } });
+    return new Response(pageBody, { status: 200, headers: { "content-type": "text/markdown; charset=utf-8" } });
+  };
+  const { report } = await run({ args: { live: true }, fetchImpl, now: NOW });
+  const r3 = report.findings.filter((f) => f.rule === "R3");
+  assert.ok(r3.length > 0, "the synthetic line is an R3 finding");
+  assert.ok(r3[0].message.includes("[Fix it](https://example.invalid/p)"), "the page text reaches f.message (precondition)");
+  const text = buildMessage(report).text;
+  const lines = text.split("\n").filter((l) => l.startsWith("- **R3**"));
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    const outside = line.replace(/ `[^`]*`$/, ""); // everything but the excerpt code span
+    assert.ok(!outside.includes("["), `no '[' outside the code span: ${line}`);
+    assert.ok(!outside.includes("]("), `no '](' outside the code span: ${line}`);
+    assert.ok(!outside.includes("`"), `no backtick outside the code span: ${line}`);
+    assert.ok(outside.includes("［Fix it］(https://example.invalid/p)"), "the text stays readable, inert");
+    assert.match(line, / `[^`]*`$/, "the excerpt is still exactly one code span at the end");
+  }
+});
+
+test("I14 mirror: today's 36 live findings render unchanged apart from the neutralised characters", async () => {
+  const { report } = await run({ args: { snapshot: path.join(HERE, "fixtures", "live-2026-12-21") }, now: NOW });
+  assert.equal(report.findings.length, 36);
+  let changed = 0;
+  for (const f of report.findings) {
+    const rendered = i8Rendered(f);
+    const expected = I8_RULE_LINE({
+      ...f,
+      rule: I14_INERT(f.rule),
+      pagePath: I14_INERT(f.pagePath ?? f.page),
+      message: I14_INERT(f.message),
+      excerpt: f.excerpt == null ? f.excerpt : String(f.excerpt).replace(/`/g, "'"),
+    });
+    assert.equal(rendered, expected);
+    if (I14_INERT(f.message) !== f.message || I14_INERT(f.pagePath ?? f.page) !== (f.pagePath ?? f.page)) changed += 1;
+  }
+  // Report how many lines the neutralisation touched (0 is fine: then the 36 lines are byte-identical to I8's).
+  console.log(`I14 mirror: ${changed} of 36 findings had a neutralised character outside the code span`);
+});

@@ -33,6 +33,15 @@ import { sendDingTalk } from "../dingtalk/send.mjs";
 export const MAX_FINDING_LINES = 20;
 
 /**
+ * 0.9.59 I14 (RV-review R2-4): page-derived text written OUTSIDE a code span in the
+ * DingTalk markdown. Markdown link/image syntax and code-span delimiters are made inert
+ * and stay readable: "[" and "]" become the full-width "［" "］", a backtick becomes "'".
+ */
+export function inertText(text) {
+  return String(text).replace(/`/g, "'").replace(/\[/g, "［").replace(/\]/g, "］");
+}
+
+/**
  * An excerpt is raw docs text. A backtick inside it would close the code span early and let any
  * markdown after it (a link) render live in the alert, so each backtick becomes ' and the excerpt
  * stays inside ONE code span (0.9.59 I8, RV-review F4).
@@ -87,7 +96,10 @@ export function buildMessage(report, { runUrl } = {}) {
     if (couldNotRun) lines.push("", "**有页面没抓到或解析失败（R5）——这些页面本次没有被检查，不能算正常。**");
     lines.push("");
     for (const f of findings.slice(0, MAX_FINDING_LINES)) {
-      lines.push(`- **${f.rule}** ${f.pagePath ?? f.page}${f.line ? `:${f.line}` : ""} — ${f.message}${f.excerpt ? ` ${excerptCodeSpan(f.excerpt)}` : ""}`);
+      // 0.9.59 I14 (RV-review R2-4): every finding field written outside the excerpt's code
+      // span can carry page text (R3 puts a header value into f.message), so it goes through
+      // inertText; the excerpt goes through excerptCodeSpan (I8).
+      lines.push(`- **${inertText(f.rule)}** ${inertText(f.pagePath ?? f.page)}${f.line ? `:${inertText(f.line)}` : ""} — ${inertText(f.message)}${f.excerpt ? ` ${excerptCodeSpan(f.excerpt)}` : ""}`);
     }
     if (findings.length > MAX_FINDING_LINES) lines.push(`- …另有 ${findings.length - MAX_FINDING_LINES} 处，见运行日志/附件`);
   }
