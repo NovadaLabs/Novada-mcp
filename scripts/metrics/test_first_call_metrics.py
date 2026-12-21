@@ -9,6 +9,7 @@ import csv
 import hashlib
 import io
 import os
+import pathlib
 import sys
 import tempfile
 import unittest
@@ -215,6 +216,29 @@ class FirstCallMetricsTest(unittest.TestCase):
             self.assertEqual(outs[0], outs[1])
             self.assertIn('"as_of": "2026-12-21"', outs[0])
 
+
+
+class SelfContainedDefinitionsTest(unittest.TestCase):
+    """0.9.59 I9 (RV-review F5): reports/ is gitignored, so a pointer into it dangles in the public repo."""
+    NEEDLE = "reports/" + "2026-12-21-first-call-success"
+
+    @staticmethod
+    def _one_row():
+        f = Fixture()
+        f.add("A", "12-01", "ok")
+        return f
+
+    def test_module_and_output_cite_no_gitignored_report_path(self):
+        src = pathlib.Path(fcm.__file__).read_text(encoding="utf-8")
+        self.assertNotIn(self.NEEDLE, src)
+        out = FirstCallMetricsTest.run_fixture(self, self._one_row())
+        self.assertNotIn("reports/", out["definitions"])
+
+    def test_mirror_definitions_still_say_where_the_rules_are(self):
+        out = FirstCallMetricsTest.run_fixture(self, self._one_row())
+        self.assertIn("owner-approved 2026-12-21", out["definitions"])
+        for term in ("M1-M3", "module docstring"):
+            self.assertIn(term, out["definitions"])
 
 if __name__ == "__main__":
     unittest.main()

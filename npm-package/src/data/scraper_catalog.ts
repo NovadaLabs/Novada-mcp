@@ -1576,9 +1576,11 @@ export const WORKING_OP_COUNT: number = SCRAPER_CATALOG
 // description, dispatch for the failure agent_instruction).
 //
 // A row is set ONLY from a recorded live check: the standard input failed at
-// least 4 of 5 calls on the hosted endpoint. Evidence for every row:
-// reports/2026-12-21-first-call-success/T-evidence/. Remove the row when a
-// re-check passes. `since` is compared with the current UTC date at runtime:
+// least 4 of 5 calls on the hosted endpoint. Evidence for every row: the
+// 2026-12-21 hosted live check, 5 calls per tool with its fixed standard input
+// (yandex, youtube, perplexity 5/5 failed; instagram, facebook, tiktok 4/5;
+// per-tool counts pinned in tests/tools/tool-availability-flag.test.ts).
+// Remove the row when a re-check passes. `since` is compared with the current UTC date at runtime:
 // a future date is treated as a data error (row ignored), and a row older
 // than AVAILABILITY_FLAG_STALE_AFTER_DAYS is still shown, but worded as
 // "not re-checked since" (see availabilityFlagState).

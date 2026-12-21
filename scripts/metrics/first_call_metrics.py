@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """First-call success metrics M1 / M1a / M1b / M2 / M3 for the hosted MCP endpoint.
 
-Definitions (owner-approved 2026-12-21): reports/2026-12-21-first-call-success/00-interview.md
-sections 一 (terms) and 二 (metrics). This script implements them; it never redefines them.
+Definitions (owner-approved 2026-12-21; the terms and metrics are restated in full below).
+This script implements them; it never redefines them.
 
   call          = export row with event_type == "tool_call"
   key           = token_hash (SHA-256 hex of the presented key, = tokenKvHash in
@@ -287,7 +287,7 @@ def compute(exports_dir: str, internal_path: str, as_of: dt.date,
     return {
         "as_of": as_of.isoformat(),
         "baseline_start": baseline_start.isoformat(),
-        "definitions": "reports/2026-12-21-first-call-success/00-interview.md sections 1-2",
+        "definitions": "owner-approved 2026-12-21; terms and M1-M3 restated in the module docstring of scripts/metrics/first_call_metrics.py",
         "inputs": stats,
         "targets": {k: f"{op} {t}" for k, (op, t) in TARGETS.items()},
         "M1_window": first_call_block(keys, baseline_start, last_day),

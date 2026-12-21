@@ -46,7 +46,7 @@ import {
 import { NovadaError, NovadaErrorCode, makeNovadaError } from "../../src/_core/errors.js";
 
 
-/** The 2026-12-21 hosted live check (reports/2026-12-21-first-call-success/T-evidence/summary.json):
+/** The 2026-12-21 hosted live check (recorded here; the raw run log is internal, not in this repo):
  *  failures out of 5 calls per tool with its fixed standard input. */
 const LIVE_CHECK_2026_12_21: Record<string, number> = {
   novada_scrape: 5, // NOT flagged: generic multi-platform router; only amazon_product_asin was probed (see T-worker.md CHALLENGE)
@@ -276,5 +276,29 @@ describe("failure agent_instruction (error path through dispatch)", () => {
     const err = await dispatch(f.tool, { operation: "definitely_not_an_operation" }, "k").catch((e) => e);
     expect(err).toBeInstanceOf(ZodError);
     expect(scrapeStub.calls).toBe(0);
+  });
+});
+
+// ── 0.9.59 integration fix I9 (RV-review F5) ─────────────────────────────────────────────
+// reports/ is gitignored, so a pointer into it dangles in the public repo. The flag table and this
+// test carry a self-contained summary of the 2026-12-21 live check instead.
+describe("I9: no pointer into the gitignored reports/ folder", () => {
+  const NEEDLE = "reports/" + "2026-12-21-first-call-success";
+  const files = [
+    new URL("../../src/data/scraper_catalog.ts", import.meta.url),
+    new URL("./tool-availability-flag.test.ts", import.meta.url),
+  ];
+
+  it("scraper_catalog.ts and this test cite no path into the gitignored reports/ folder for this release", async () => {
+    const { readFileSync } = await import("node:fs");
+    for (const f of files) expect(readFileSync(f, "utf8").includes(NEEDLE), String(f)).toBe(false);
+  });
+
+  it("mirror: the flag table still states its evidence rule and the dated live check it rests on", async () => {
+    const { readFileSync } = await import("node:fs");
+    const src = readFileSync(files[0], "utf8").replace(/\n\/\/ ?/g, " ");
+    expect(src).toMatch(/failed at least 4 of 5 calls on the hosted endpoint/);
+    expect(src).toMatch(/2026-12-21 hosted live check/);
+    expect(Object.keys(LIVE_CHECK_2026_12_21)).toHaveLength(15);
   });
 });
