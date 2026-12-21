@@ -10,25 +10,26 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [0.9.59] — 2026-12-21
 
-A first call to the hosted endpoint with a missing, placeholder or wrong credential now gets a 401 that says what was wrong and where a Novada API key comes from. Six dedicated scraper tools that failed a live check carry a dated "temporarily unavailable" notice and name a working alternative. Tool names and counts are unchanged.
+A first call to the hosted endpoint with a missing, placeholder or wrong API key now gets a 401 that says what was wrong and where a Novada API key comes from. Six dedicated scraper tools that failed a live check carry a dated "temporarily unavailable" notice and name a working alternative. Tool names and counts are unchanged.
 
 ### Changed
 - **Hosted (`mcp.novada.com`): auth errors on the first call say what was wrong and where the key comes from.**
-  - Every 401 names the credential it expects (a Novada API key, 32 hex characters) and the page it comes from (https://dashboard.novada.com/api-key/). This holds on `/mcp`, `/claude/mcp` and the OAuth consent page, from one constant.
-  - These values are recognised before any upstream check and are never sent to Novada: a documentation placeholder (`YOUR_KEY`, `<api-key>`, `${NOVADA_API_KEY}` and similar), a key wrapped in quotes or angle brackets, a doubled `Bearer`, another provider's key. The error names the problem without echoing the value.
-  - An Authorization header without the `Bearer ` scheme (a bare key, `Token …`, `Basic …`) is told that the prefix is missing. Nothing is sent upstream.
+  - Every 401 for a missing or wrong API key names the credential it expects (a Novada API key, 32 hex characters) and the page it comes from (https://dashboard.novada.com/api-key/); an expired or unknown OAuth token is told to reconnect. This holds on `/mcp` and `/claude/mcp`, from one constant, and the OAuth consent page shows the same texts.
+  - These values are recognised before any upstream check and are never sent to the Novada account API: a documentation placeholder (`YOUR_KEY`, `<api-key>`, `${NOVADA_API_KEY}` and similar), a key wrapped in quotes or angle brackets, a doubled `Bearer`, another provider's key. The error names the problem without echoing anything key-shaped.
+  - An Authorization header without the `Bearer ` scheme (a bare key, `Token …`, `Basic …`) is told that the prefix is missing. Nothing is sent to the Novada account API.
   - An expired or unknown OAuth token, or a refresh token or authorization code sent as the Bearer value, gets "reconnect the connector". It is no longer sent to the account API.
   - The 401 body carries `error.data.reject_reason`: `missing`, `placeholder`, `malformed`, `upstream_rejected` or `oauth_unknown`.
 - **Six dedicated scraper tools carry a dated availability notice (local and hosted).** `novada_scrape_yandex`, `novada_scrape_youtube`, `novada_scrape_instagram`, `novada_scrape_facebook`, `novada_scrape_tiktok` and `novada_scrape_perplexity` failed at least 4 of 5 calls in the 2026-12-21 hosted live check.
   - Their descriptions start with "⚠️ Temporarily unavailable since 2026-12-21: <reason>." They name a working alternative (`novada_search` with a targeted query, or `novada_research` instead of Perplexity) when the surface lists it. After 30 days without a re-check the notice says "Not re-checked since, so it may work again."
-  - When one of them fails, the error's `agent_instruction` adds the same dated notice and the alternative. Caller-input errors are unchanged.
-  - Their descriptions no longer call their operations "verified-working". The `novada_scrape_yandex` errors no longer call `yandex.ru` "verified working".
+  - When one of them throws a Novada error, the error's `agent_instruction` adds the same dated notice and the alternative; while the notice is active it replaces the generic "Retry ONCE" line. Caller-input errors are unchanged.
+  - Their descriptions no longer call their operations "verified-working", and `novada_discover` lists them as "⚠️ flagged since 2026-12-21" instead of "✅ active". The `novada_scrape_yandex` errors no longer call `yandex.ru` "verified working", and only a `yandex.com` request is told to switch to a regional `yandex_domain`.
+  - The MCP Registry listing (`server.json`) carries no notice, so it does not change with the date.
   - The tools stay registered and listed. Hosted `/mcp` lists the same 29 names as 0.9.58, `/claude/mcp` 4, ChatGPT 15.
 
 ### Telemetry (hosted)
 - Auth-rejection rows record `reject_reason`. This needs the `mcp_events.reject_reason` column (`hosted-server/migrations/2026-12-21-mcp-events-reject-reason.sql`), applied before the deploy.
 - `initialize` rows carry the client name and version from the handshake. `tool_call` rows carry a client name derived from the User-Agent: never null, `unknown:<family>` when not recognised.
-- A rejected value that is not a Novada key (placeholder, OAuth-shaped, malformed) stores no HQ-decryptable identity.
+- A rejected placeholder, OAuth-shaped value, another provider's key, or a value that fails the key format check stores no HQ identity; a value wrapped in quotes, brackets or a doubled `Bearer` keeps it, because it may be a real key.
 
 ### Added (repository only, not in the npm package)
 - `monitoring/docs-drift/`: a weekly GitHub Actions check of the developer.novada.com AI/MCP pages against the repo (endpoint, auth form, tool counts). It sends a problems-only DingTalk alert and reports RED "could not run" when a page cannot be checked.
@@ -39,11 +40,16 @@ A first call to the hosted endpoint with a missing, placeholder or wrong credent
 - I2: the `/claude/mcp` missing-credential text names the API-key page.
 - I3: a header without the `Bearer ` scheme is told the prefix is missing.
 - I4: the crash-loop test polls for its log lines instead of sleeping 2.5 s (test only).
-- I5: a malformed credential stores no HQ identity.
+- I5: a value that fails the key format check stores no HQ identity; a value wrapped in quotes, brackets or a doubled `Bearer` keeps it, because it may be a real key.
 - I6: the availability-notice tests hold on any date (test only).
 - I7: `scripts/check-hosted-drift.mjs` and the docs-drift scripts run when invoked through a symlinked path.
 - I8: a docs excerpt stays inside one code span in the DingTalk alert.
 - I9: source comments and the metrics output no longer point into the git-ignored `reports/` folder.
+- I10: the distribution `claims_consistent` check skips the docs-drift page snapshots, which quote the live docs verbatim (repository only).
+- I11: the MCP Registry listing (`server.json`) carries no availability notice, so it no longer changes with the date.
+- I12: `novada_discover` shows a flagged tool as "⚠️ flagged since <date>" ("not re-checked" once stale) instead of "✅ active", without the "verified-working" claim.
+- I13: the code-10000 hint follows the `yandex_domain` sent, so only a `yandex.com` request is told to switch TLD; while a flag is active the generic "Retry ONCE" line is dropped.
+- I14: page text in a docs-drift alert cannot form a link or code span outside the excerpt's code span.
 
 ---
 

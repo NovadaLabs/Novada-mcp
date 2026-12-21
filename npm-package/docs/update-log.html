@@ -84,7 +84,7 @@
       <span class="chip">v0.9.59</span>
     </summary>
     <div class="body">
-      <p class="intro">A first call to the hosted endpoint with a missing, placeholder or wrong credential now gets a 401 that says what was wrong and where a Novada API key comes from. Six dedicated scraper tools that failed a live check carry a dated "temporarily unavailable" notice and name a working alternative. Tool names and counts are unchanged.</p>
+      <p class="intro">A first call to the hosted endpoint with a missing, placeholder or wrong API key now gets a 401 that says what was wrong and where a Novada API key comes from. Six dedicated scraper tools that failed a live check carry a dated "temporarily unavailable" notice and name a working alternative. Tool names and counts are unchanged.</p>
       <div class="sec sec-changed">
       <h4>Changed</h4>
       <ul>
@@ -97,7 +97,7 @@
       <ul>
         <li>Auth-rejection rows record <code>reject_reason</code>. This needs the <code>mcp_events.reject_reason</code> column (<code>hosted-server/migrations/2026-12-21-mcp-events-reject-reason.sql</code>), applied before the deploy.</li>
         <li><code>initialize</code> rows carry the client name and version from the handshake. <code>tool_call</code> rows carry a client name derived from the User-Agent: never null, <code>unknown:&lt;family&gt;</code> when not recognised.</li>
-        <li>A rejected value that is not a Novada key (placeholder, OAuth-shaped, malformed) stores no HQ-decryptable identity.</li>
+        <li>A rejected placeholder, OAuth-shaped value, another provider's key, or a value that fails the key format check stores no HQ identity; a value wrapped in quotes, brackets or a doubled <code>Bearer</code> keeps it, because it may be a real key.</li>
       </ul>
       </div>
       <div class="sec sec-added">
@@ -114,11 +114,16 @@
         <li>I2: the <code>/claude/mcp</code> missing-credential text names the API-key page.</li>
         <li>I3: a header without the <code>Bearer </code> scheme is told the prefix is missing.</li>
         <li>I4: the crash-loop test polls for its log lines instead of sleeping 2.5 s (test only).</li>
-        <li>I5: a malformed credential stores no HQ identity.</li>
+        <li>I5: a value that fails the key format check stores no HQ identity; a value wrapped in quotes, brackets or a doubled <code>Bearer</code> keeps it, because it may be a real key.</li>
         <li>I6: the availability-notice tests hold on any date (test only).</li>
         <li>I7: <code>scripts/check-hosted-drift.mjs</code> and the docs-drift scripts run when invoked through a symlinked path.</li>
         <li>I8: a docs excerpt stays inside one code span in the DingTalk alert.</li>
         <li>I9: source comments and the metrics output no longer point into the git-ignored <code>reports/</code> folder.</li>
+        <li>I10: the distribution <code>claims_consistent</code> check skips the docs-drift page snapshots, which quote the live docs verbatim (repository only).</li>
+        <li>I11: the MCP Registry listing (<code>server.json</code>) carries no availability notice, so it no longer changes with the date.</li>
+        <li>I12: <code>novada_discover</code> shows a flagged tool as "⚠️ flagged since &lt;date&gt;" ("not re-checked" once stale) instead of "✅ active", without the "verified-working" claim.</li>
+        <li>I13: the code-10000 hint follows the <code>yandex_domain</code> sent, so only a <code>yandex.com</code> request is told to switch TLD; while a flag is active the generic "Retry ONCE" line is dropped.</li>
+        <li>I14: page text in a docs-drift alert cannot form a link or code span outside the excerpt's code span.</li>
       </ul>
       </div>
     </div>
