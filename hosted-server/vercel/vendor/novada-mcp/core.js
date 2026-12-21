@@ -660,7 +660,11 @@ const _TITLE_BY_NAME = new Map(TOOL_REGISTRY.map((t) => [t.name, t.title]));
  * surface — add/adjust the `{{sibling:}}` markup once in _TOOL_DEFINITIONS
  * above instead.
  */
-export function buildToolsForSurface(availableForSiblingMentions, runtime) {
+export function buildToolsForSurface(availableForSiblingMentions, runtime, 
+// 0.9.59 I11 (RV-review R2-1): the MCP Registry listing (scripts/gen-server-json.mjs) passes
+// `availabilityFlags: []` so server.json carries no dated notice and never changes with the
+// clock. Omitted = the committed TOOL_AVAILABILITY_FLAGS (every tools/list surface).
+opts = {}) {
     // D4 (2026-12-21): a tool with a TOOL_AVAILABILITY_FLAGS row (data/scraper_catalog.ts)
     // gets its dated "temporarily unavailable" notice here, BEFORE the surface render,
     // so the notice's {{sibling:}} fallback span resolves per surface like any other.
@@ -670,7 +674,7 @@ export function buildToolsForSurface(availableForSiblingMentions, runtime) {
         .filter((t) => REGISTERED_TOOL_NAMES.has(t.name))
         .map((t) => ({
         ...t,
-        description: renderDescriptionForSurface(renderAvailabilityNotice(t.name, t.description, today), availableForSiblingMentions, runtime),
+        description: renderDescriptionForSurface(renderAvailabilityNotice(t.name, t.description, today, opts.availabilityFlags), availableForSiblingMentions, runtime),
         inputSchema: renderInputSchemaForSurface(t.name, t.inputSchema, availableForSiblingMentions, runtime),
         title: _TITLE_BY_NAME.get(t.name) ?? t.name,
     }));

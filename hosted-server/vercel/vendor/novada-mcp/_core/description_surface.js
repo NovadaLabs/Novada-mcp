@@ -152,6 +152,8 @@ function shownAvailabilityFlag(toolName, today, flags) {
  * claim is dropped from that tool's description ("N ... operations"); unflagged tools keep it.
  */
 const VERIFIED_WORKING_CLAIM_RE = /\s?\bverified[- ]working\b/gi;
+/** 0.9.59 I13: the API_DOWN instruction's retry line (errors.ts INSTRUCTIONS), dropped under an active flag. */
+const RETRY_ONCE_LINE_RE = /^Action: Retry ONCE\.[^\n]*\n?/m;
 function fallbackPhrase(flag) {
     return flag.fallback_hint ? `${flag.fallback_tool} ${flag.fallback_hint}` : flag.fallback_tool;
 }
@@ -171,6 +173,29 @@ export function renderAvailabilityNotice(toolName, description, today, flags = T
         : `⚠️ Flagged temporarily unavailable on ${flag.since}: ${flag.reason}. Not re-checked since, so it may work again.`;
     const alt = `{{sibling:${flag.fallback_tool}}} Working alternative: ${fallbackPhrase(flag)}.{{/sibling}}`;
     return `${head}${alt}\n\n${description.replace(VERIFIED_WORKING_CLAIM_RE, "")}`;
+}
+/**
+ * 0.9.59 I12 (RV-review R2-2): the status cell a catalog listing (novada_discover)
+ * shows for a tool with a shown flag: "⚠️ flagged since D" while active,
+ * "⚠️ flagged on D, not re-checked" once stale. Undefined when the tool has no
+ * shown flag (unflagged, future-dated or unparseable row): the caller keeps its own cell.
+ */
+export function availabilityStatusLabel(toolName, today, flags = TOOL_AVAILABILITY_FLAGS) {
+    const shown = shownAvailabilityFlag(toolName, today, flags);
+    if (!shown)
+        return undefined;
+    return shown.state === "active"
+        ? `⚠️ flagged since ${shown.flag.since}`
+        : `⚠️ flagged on ${shown.flag.since}, not re-checked`;
+}
+/**
+ * 0.9.59 I12: the same "verified working" claim removal as renderAvailabilityNotice (I1),
+ * for surfaces that show a description without the notice. Unflagged tools: unchanged.
+ */
+export function stripVerifiedWorkingClaim(toolName, description, today, flags = TOOL_AVAILABILITY_FLAGS) {
+    return shownAvailabilityFlag(toolName, today, flags)
+        ? description.replace(VERIFIED_WORKING_CLAIM_RE, "")
+        : description;
 }
 /**
  * The sentence appended to a flagged tool's failure agent_instruction, or
@@ -202,13 +227,20 @@ export function withAvailabilityFallback(toolName, error, opts = {}) {
         return error;
     if (error.code === NovadaErrorCode.INVALID_PARAMS)
         return error;
-    const extra = availabilityFallbackInstruction(toolName, opts.today ?? utcDateString(), opts.visibleTools, opts.flags);
+    const today = opts.today ?? utcDateString();
+    const extra = availabilityFallbackInstruction(toolName, today, opts.visibleTools, opts.flags);
     if (!extra)
         return error;
+    // 0.9.59 I13 (RV-review R2-3): while the row is active the appended sentence says
+    // "Do not keep retrying it", so the API_DOWN "Action: Retry ONCE. …" line would be a
+    // second, contradicting instruction — drop that one line. A stale row ("may work
+    // again") keeps it.
+    const active = shownAvailabilityFlag(toolName, today, opts.flags ?? TOOL_AVAILABILITY_FLAGS)?.state === "active";
+    const base = active ? error.agent_instruction.replace(RETRY_ONCE_LINE_RE, "") : error.agent_instruction;
     const wrapped = new NovadaError({
         code: error.code,
         message: error.message,
-        agent_instruction: `${error.agent_instruction} ${extra}`,
+        agent_instruction: `${base} ${extra}`,
         retryable: error.retryable,
         detail: error.detail,
         businessCode: error.businessCode,

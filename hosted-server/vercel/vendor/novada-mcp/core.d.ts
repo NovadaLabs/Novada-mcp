@@ -16,7 +16,7 @@
  * surface it; remove a name there to hide it. _TOOL_DEFINITIONS holds the full
  * MCP schema for every dispatchable tool (visible + hidden).
  */
-import { type ServingRuntime } from "./_core/description_surface.js";
+import { renderAvailabilityNotice, type ServingRuntime } from "./_core/description_surface.js";
 import type { ProgressReporter } from "./tools/crawl.js";
 import type { ElicitConfirmFn } from "./tools/static_ip_mgmt.js";
 export declare const DEDICATED_PLATFORM_SLUGS: string[];
@@ -88,7 +88,9 @@ export declare function coerceToolArgs(name: string, args: Record<string, unknow
  * surface — add/adjust the `{{sibling:}}` markup once in _TOOL_DEFINITIONS
  * above instead.
  */
-export declare function buildToolsForSurface(availableForSiblingMentions: ReadonlySet<string>, runtime: ServingRuntime): {
+export declare function buildToolsForSurface(availableForSiblingMentions: ReadonlySet<string>, runtime: ServingRuntime, opts?: {
+    availabilityFlags?: Parameters<typeof renderAvailabilityNotice>[3];
+}): {
     description: string;
     inputSchema: Record<string, unknown>;
     title: string;

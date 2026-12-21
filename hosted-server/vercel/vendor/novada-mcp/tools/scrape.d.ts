@@ -22,6 +22,8 @@ type SubmitOutcome = {
 export interface ScraperSubmitContext {
     scraperName: string;
     scraperId: string;
+    /** 0.9.59 I13: the operation params sent, so a code-10000 hint can follow e.g. yandex_domain. */
+    params?: Readonly<Record<string, unknown>>;
 }
 /**
  * THE single non-2xx scraper response-BODY lookup, shared by

@@ -54,6 +54,18 @@ export declare function availabilityFlagState(flag: Pick<ToolAvailabilityFlag, "
  */
 export declare function renderAvailabilityNotice(toolName: string, description: string, today: string, flags?: readonly ToolAvailabilityFlag[]): string;
 /**
+ * 0.9.59 I12 (RV-review R2-2): the status cell a catalog listing (novada_discover)
+ * shows for a tool with a shown flag: "⚠️ flagged since D" while active,
+ * "⚠️ flagged on D, not re-checked" once stale. Undefined when the tool has no
+ * shown flag (unflagged, future-dated or unparseable row): the caller keeps its own cell.
+ */
+export declare function availabilityStatusLabel(toolName: string, today: string, flags?: readonly ToolAvailabilityFlag[]): string | undefined;
+/**
+ * 0.9.59 I12: the same "verified working" claim removal as renderAvailabilityNotice (I1),
+ * for surfaces that show a description without the notice. Unflagged tools: unchanged.
+ */
+export declare function stripVerifiedWorkingClaim(toolName: string, description: string, today: string, flags?: readonly ToolAvailabilityFlag[]): string;
+/**
  * The sentence appended to a flagged tool's failure agent_instruction, or
  * undefined when the tool has no shown flag. Names the fallback only when it is
  * visible on the calling surface (`visibleTools` undefined = every tool visible,

@@ -203,9 +203,10 @@ export declare const BUSINESS_CODE_MAP: ReadonlyArray<{
 export declare function classifyBusinessCode(code: number, msg?: string): NovadaErrorCode;
 /**
  * Per-platform agent_instruction hint for upstream business code 10000. See the
- * table's doc comment above for the class rule this implements.
+ * table's doc comment above for the class rule this implements; `requestParams`
+ * (the operation params the caller sent) selects a variant row, see SERP_CAPTURE_VARIANT_ROWS.
  */
-export declare function serpCaptureFailedHint(scraperDomain: string): string;
+export declare function serpCaptureFailedHint(scraperDomain: string, requestParams?: Readonly<Record<string, unknown>>): string;
 /**
  * Creates a NovadaError for a specific code with a custom message.
  * Convenience factory used by tools that detect error codes from API response bodies.

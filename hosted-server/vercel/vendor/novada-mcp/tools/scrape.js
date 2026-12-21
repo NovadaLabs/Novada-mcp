@@ -233,7 +233,7 @@ export function scrapeLocalHttpBodyError(error, statusClassified = classifyScrap
     }
     if (STATUS_DECIDED_HTTP.has(error.response?.status ?? 0))
         return null;
-    const fromTable = scraperEnvelopeError(code, upstreamMsg, submitCtx.scraperName, submitCtx.scraperId);
+    const fromTable = scraperEnvelopeError(code, upstreamMsg, submitCtx.scraperName, submitCtx.scraperId, submitCtx.params);
     if (fromTable instanceof NovadaError)
         return fromTable;
     return new NovadaError({
@@ -310,7 +310,7 @@ function classifyScraperHttpError(error, taskId, submitCtx) {
  * thing whatever the HTTP status. Extend by adding a row here, never a second
  * lookup elsewhere.
  */
-function scraperEnvelopeError(code, rawUpstreamMsg, scraper_name, scraper_id) {
+function scraperEnvelopeError(code, rawUpstreamMsg, scraper_name, scraper_id, requestParams) {
     // Round 2 (review F3): THE one place an untrusted upstream msg is capped —
     // every wire shape (HTTP 200, non-2xx submit, poll 11007) passes through here.
     const upstreamMsg = rawUpstreamMsg?.slice(0, MAX_UPSTREAM_MSG_CHARS);
@@ -349,7 +349,7 @@ function scraperEnvelopeError(code, rawUpstreamMsg, scraper_name, scraper_id) {
     // message wins over the plain-Error fallback every unmapped code would
     // otherwise get.
     if (code === 10000) {
-        return makeNovadaError(NovadaErrorCode.API_DOWN, `Scraper error (code 10000): ${sanitizeServerMsg(msg)} — ${serpCaptureFailedHint(scraper_name)}.`, "code 10000", 10000);
+        return makeNovadaError(NovadaErrorCode.API_DOWN, `Scraper error (code 10000): ${sanitizeServerMsg(msg)} — ${serpCaptureFailedHint(scraper_name, requestParams)}.`, "code 10000", 10000);
     }
     // B1 (2026-09-21): classify the envelope code through the ONE shared
     // BUSINESS_CODE_MAP (errors.ts) before falling back to a plain Error.
@@ -444,7 +444,7 @@ timeoutMs = TIMEOUTS.SUBMIT_TIMEOUT_LOCAL) {
     });
     const body = resp.data;
     if (body.code !== 0) {
-        throw scraperEnvelopeError(body.code, body.msg, scraper_name, scraper_id);
+        throw scraperEnvelopeError(body.code, body.msg, scraper_name, scraper_id, params);
     }
     // Real upstream shapes (verified live 2026-07-04 against scraper.novada.com/request):
     //   Normal search : body.data = { code:200, msg:"success", data:{ json:[{spider_code:200, rest:{...}}], task_id:"..." } }
@@ -1926,7 +1926,7 @@ export async function novadaScrape(params, apiKey) {
                     // context lets an envelope body ({code,msg}) be read via the shared
                     // table (0.9.53 lane S) — classified here, OUTSIDE the transient-retry
                     // wrapper, so it never adds a second submit.
-                    throw classifyScraperHttpError(error, undefined, { scraperName: platform, scraperId: operation });
+                    throw classifyScraperHttpError(error, undefined, { scraperName: platform, scraperId: operation, params: opParams });
                 }
                 throw error;
             }
