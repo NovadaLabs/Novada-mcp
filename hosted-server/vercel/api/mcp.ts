@@ -2815,9 +2815,12 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     // A live OAuth sign-in whose linked key is no longer accepted: the user cannot "send a key
     // as the Bearer token" from an OAuth connector — they re-authorize and enter a key there.
     const text = viaOAuth ? KEY_REJECTION_TEXT.oauth_key_rejected : KEY_REJECTION_TEXT[rejectReason];
-    // pre_auth guard-site emit: token is present (even though rejected) — hash/
-    // encrypt it so HQ can still resolve which account attempted the call.
-    await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectReason, rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface });
+    // pre_auth guard-site emit: token is present (even though rejected). Only an
+    // upstream_rejected value is a well-formed Novada key, so only then is it encrypted
+    // for HQ to resolve which account attempted the call; a malformed value (JWT, another
+    // vendor's secret, a short string) is not a Novada key and stores no HQ identity
+    // (0.9.59 I5, RV-review F1 — same rule as the placeholder/prefix rows above).
+    await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectReason, rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface, hqIdentity: rejectReason === "upstream_rejected" });
     return jsonError(401, "INVALID_TOKEN", text.message, text.instruction,
       { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl(url)}"` },
       { reject_reason: rejectReason });

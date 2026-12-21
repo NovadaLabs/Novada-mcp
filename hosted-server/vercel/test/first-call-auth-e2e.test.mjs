@@ -207,8 +207,32 @@ test("C3/C4: malformed (format) key → 401 naming the key type + page, reject_r
   assert.equal(r.json.error.message, KEY_REJECTION_TEXT.malformed.message);
   assert.equal(r.json.error.data.reject_reason, "malformed");
   assert.equal(rows[0].reject_reason, "malformed");
+  assert.equal(rows[0].hq_identity, null, "I5 (RV F1): a value that fails the format check is not a Novada key — nothing HQ-decryptable is stored");
   assertNoKeyMaterial(rows[0], "short-k3y");
 });
+
+// I5 (RV-review F1): values that fail validateToken's format check are not Novada keys (a JWT,
+// a secret with "/" or "+", a 12-char proxy password). They must not be stored as hq_identity
+// (HQ-decryptable). All runtime-generated, obviously fake. Mirror: the upstream_rejected test
+// above still asserts a real-key rejection keeps hq_identity.
+for (const [label, make] of [
+  ["JWT-shaped", () => `${Buffer.from('{"alg":"HS256","typ":"JWT"}').toString("base64url")}.${Buffer.from('{"sub":"fake-test"}').toString("base64url")}.${fakeKey(43)}`],
+  ["slash/plus secret", () => `${fakeKey(20)}/${fakeKey(10)}+${fakeKey(9)}`],
+  ["12-char value", () => fakeKey(12)],
+]) {
+  test(`I5: malformed ${label} → reject_reason malformed, hq_identity null, no upstream call, no key material`, async () => {
+    const value = make();
+    const before = accountCalls();
+    const { r, rows } = await attempt(value, `i5-${label}`);
+    assert.equal(r.status, 401, r.text);
+    assert.equal(accountCalls(), before, "a format failure never reaches the account API");
+    assert.equal(r.json.error.data.reject_reason, "malformed");
+    assert.equal(rows.length, 1, JSON.stringify(rows));
+    assert.equal(rows[0].reject_reason, "malformed");
+    assert.equal(rows[0].hq_identity, null, "not a Novada key: nothing HQ-decryptable is stored");
+    assertNoKeyMaterial(rows[0], value);
+  });
+}
 
 test("C4: missing credential → 401 MISSING_TOKEN, reject_reason missing, instruction names the key page", async () => {
   const { r, rows } = await attempt(null, "missing");
