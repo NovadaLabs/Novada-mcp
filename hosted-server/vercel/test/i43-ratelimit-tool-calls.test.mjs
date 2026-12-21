@@ -402,7 +402,8 @@ test("#43 per-IP rate limit counts tool calls, not protocol overhead (e2e, real 
       // Warm the rejection into the verdict cache from another IP.
       const warm = await post(base, "198.51.100.20", rpc("tools/list"), BAD_KEY);
       assert.equal(warm.status, 401);
-      assert.match((await warm.json()).error.message, /rejected by the Novada account API/, "stub must produce an explicit (cached) rejection");
+      // 0.9.59: the 401 body carries the structured reason (message text is product copy, owned by KEY_REJECTION_TEXT).
+      assert.equal((await warm.json()).error.data.reject_reason, "upstream_rejected", "stub must produce an explicit (cached) rejection");
       const ip = "198.51.100.21";
       const statuses = [];
       for (let i = 0; i < LIMIT * 3; i++) {

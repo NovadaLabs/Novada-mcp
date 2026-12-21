@@ -44,6 +44,24 @@ export type StatusBucket = "success" | "blocked" | "failed" | "pending" | "not_a
 export type RejectionStage = "pre_auth" | "rate_limited" | "tool_filtered" | "dispatched";
 export type AuthMethod = "path" | "query" | "bearer";
 /**
+ * Why a request was refused at the auth gate — written as `reject_reason` on EVERY
+ * MISSING_TOKEN / INVALID_TOKEN row (and only those), 0.9.59:
+ *   missing           — no Authorization: Bearer credential at all
+ *   placeholder       — a documentation placeholder / unexpanded variable / masked key
+ *                       (caught locally by _oauth.ts inspectPresentedCredential, BEFORE
+ *                       any upstream key verification)
+ *   malformed         — not key-shaped (format check, doubled "Bearer", quotes, <…>)
+ *   upstream_rejected — well-formed, but the Novada account API refused it
+ *   oauth_unknown     — OAuth-shaped (nvo_at_/nvo_rt_/nvo_ac_) but not a live access token
+ * SAME five values, in the same order, as the CHECK in
+ * migrations/2026-12-21-mcp-events-reject-reason.sql (a test compares the two).
+ */
+/** clientInfo.version is client-controlled; the initialize row is live since 0.9.59 → cap it like client_name. */
+export const CLIENT_VERSION_MAX_CHARS = 64;
+
+export const AUTH_REJECT_REASONS = ["missing", "placeholder", "malformed", "upstream_rejected", "oauth_unknown"] as const;
+export type AuthRejectReason = (typeof AUTH_REJECT_REASONS)[number];
+/**
  * pending — never yet attempted (or attempted and result unknown).
  * pushed  — delivered to HQ, confirmed (code 0).
  * failed  — a TRANSIENT push failure (network error, HQ 5xx/code 10000) — the
@@ -277,6 +295,12 @@ export interface McpEventRow {
    *  are byte-unchanged. Needs migrations/2026-12-11-mcp-events-surface.sql applied
    *  before deploy (owner gate). */
   surface?: string;
+  /** Auth-gate refusal reason (see AUTH_REJECT_REASONS) — written ONLY on MISSING_TOKEN /
+   *  INVALID_TOKEN rows; absent on every other row, so their inserts are byte-unchanged.
+   *  Needs migrations/2026-12-21-mcp-events-reject-reason.sql applied BEFORE deploy (owner
+   *  gate) — until then PostgREST refuses rows carrying it (fail-open: the 401 is unchanged,
+   *  the rejection row is lost). */
+  reject_reason?: AuthRejectReason;
   /** Kept by design, ALWAYS null (§2.2) — identity resolution is HQ's job, never backfilled here. */
   account_uid: string | null;
   /** Product family, write-time-fixed via the governed TOOL_TO_PRODUCT map — never re-derived downstream. */
@@ -451,12 +475,54 @@ export function extractOperation(args: Record<string, unknown> | null): string |
 // injection risk than UA+IP+ts together.
 const USER_AGENT_MAX_CHARS = 200;
 
-function sanitizeUserAgent(raw: string | null): string | null {
+function sanitizeUserAgent(raw: string | null, maxChars: number = USER_AGENT_MAX_CHARS): string | null {
   if (!raw) return null;
   // eslint-disable-next-line no-control-regex -- deliberately stripping C0/DEL control chars
   const stripped = raw.replace(/[\x00-\x1F\x7F]/g, "").trim();
   if (stripped.length === 0) return null;
-  return stripped.length > USER_AGENT_MAX_CHARS ? stripped.slice(0, USER_AGENT_MAX_CHARS) : stripped;
+  return stripped.length > maxChars ? stripped.slice(0, maxChars) : stripped;
+}
+
+// ─── client_name: ONE User-Agent table (0.9.59) ──────────────────────────────
+// Why a UA table: the hosted endpoint is stateless — a fresh MCP Server per HTTP
+// request — so only the `initialize` request carries clientInfo. A tools/call
+// request carries no client identity except its User-Agent header. Remembering
+// clientInfo per token/session would cost a KV write + a KV read on EVERY tool call
+// (the hot path) and still be wrong when one key is used from two clients at once.
+// So: the initialize row records params.clientInfo exactly (mcp.ts
+// scheduleInitializeEvent); every OTHER row derives client_name here, from the
+// request's own UA — zero I/O, never null. Rows are tried top-down, first match
+// wins. Extending = add a row. A UA no row matches → "unknown:<ua-family>" (first
+// product token, lowercased); no UA at all → "unknown:none".
+// `basis` says where the row's UA string comes from. Rows marked "reported" were
+// NOT observed on this gateway: the 2026-12 mcp_events daily export does not carry
+// the user_agent column, so they are to be calibrated against real user_agent values.
+export const CLIENT_UA_TABLE: ReadonlyArray<{ match: RegExp; client: string; basis: string }> = [
+  { match: /^node$/i, client: "node", basis: "measured 2026-12-21: Node 24 global fetch (undici) sends \"node\"; the TS MCP SDK client sets no UA of its own — TS SDK, mcp-remote, most Node clients" },
+  { match: /^python-httpx2?\//i, client: "python-httpx", basis: "measured 2026-12-21: Python MCP SDK mcp 2.4.0 → httpx2 2.18.1 default \"python-httpx2/2.18.1\"; older SDKs → httpx \"python-httpx/<v>\"" },
+  { match: /^claude-code\//i, client: "claude-code", basis: "reported: Claude Code MCP HTTP client" },
+  { match: /^claude-cli\//i, client: "claude-code", basis: "reported: Claude Code CLI UA \"claude-cli/<v> (external, cli)\"" },
+  { match: /^Claude-User\b/i, client: "claude-ai", basis: "reported: Anthropic user-initiated fetches (claude.ai)" },
+  { match: /^openai-mcp\//i, client: "chatgpt", basis: "reported: ChatGPT connectors" },
+  { match: /^Mozilla\//, client: "browser", basis: "any browser (e.g. MCP Inspector direct mode)" },
+];
+const CLIENT_NAME_MAX_CHARS = 100;
+const UA_FAMILY_MAX_CHARS = 32;
+
+/** Telemetry client_name for a request with this (raw) User-Agent — never null. */
+export function clientNameFromUserAgent(rawUserAgent: string | null): string {
+  const ua = sanitizeUserAgent(rawUserAgent);
+  if (!ua) return "unknown:none";
+  const row = CLIENT_UA_TABLE.find((r) => r.match.test(ua));
+  if (row) return row.client;
+  const family = (ua.split(/[\/\s(;,]/, 1)[0] ?? "").toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, UA_FAMILY_MAX_CHARS);
+  return `unknown:${family || "unparsed"}`;
+}
+
+/** client_name for a row: the caller-supplied name (initialize: params.clientInfo.name)
+ *  when there is one, else the UA table — so no row built below can carry a null. */
+function resolveClientName(clientName: string | null, rawUserAgent: string | null): string {
+  return sanitizeUserAgent(clientName, CLIENT_NAME_MAX_CHARS) ?? clientNameFromUserAgent(rawUserAgent);
 }
 
 // ─── hq_identity: AES-256-GCM(apikey) ─────────────────────────────────────────
@@ -561,8 +627,8 @@ export function buildToolCallEvent(params: {
     request_id: params.request_id,
     token_hash: params.token_hash,
     plan: params.plan,
-    client_name: params.client_name,
-    client_version: params.client_version,
+    client_name: resolveClientName(params.client_name, params.user_agent ?? null),
+    client_version: sanitizeUserAgent(params.client_version, CLIENT_VERSION_MAX_CHARS),
     protocol_version: params.protocol_version,
     tool: cappedTool,
     arg_keys: safeArgKeys(params.args),
@@ -595,8 +661,11 @@ export function buildToolCallEvent(params: {
 }
 
 /**
- * Pure builder for an initialize event row — emitted from server.oninitialized.
- * client_name / client_version are populated from server.getClientVersion();
+ * Pure builder for an initialize event row — emitted (mcp.ts scheduleInitializeEvent)
+ * for the HTTP request that carried the `initialize` REQUEST, after the SDK handled it.
+ * client_name / client_version come from that request's params.clientInfo (read back
+ * via server.getClientVersion() on the SAME stateless Server instance); a missing name
+ * falls back to the UA table, so client_name is never null.
  * protocol_version is unavailable via the SDK public API in stateless mode → null.
  */
 export function buildInitializeEvent(params: {
@@ -618,8 +687,8 @@ export function buildInitializeEvent(params: {
     request_id: params.request_id,
     token_hash: params.token_hash,
     plan: params.plan,
-    client_name: params.client_name,
-    client_version: params.client_version,
+    client_name: resolveClientName(params.client_name, params.user_agent ?? null),
+    client_version: sanitizeUserAgent(params.client_version, CLIENT_VERSION_MAX_CHARS),
     protocol_version: params.protocol_version,
     tool: null,
     arg_keys: null,

@@ -46,6 +46,7 @@ import {
   handleAuthorizePost,
   handleToken,
   resolveAccessToken,
+  KEY_REJECTION_TEXT,
 } from "../api/_oauth.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -484,7 +485,10 @@ test("T16 authorize POST invalid key: 200 re-render with error, no redirect, no 
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("location"), null, "a rejected key must not redirect");
   const html = await res.text();
-  assert.ok(html.includes("That API key was rejected by Novada — check you copied it from your own account."));
+  // 0.9.59: the shared upstream_rejected text (names the key type + page from NOVADA_KEY_SOURCE),
+  // the same text /mcp returns — see first-call-credential-table.test.mjs.
+  assert.ok(html.includes(KEY_REJECTION_TEXT.upstream_rejected.message));
+  assert.ok(html.includes("https://dashboard.novada.com/api-key/"));
   assert.equal([...deps.store.keys()].filter((k) => k.startsWith("oauthcode:")).length, 0,
     "no authorization code may be minted for a rejected key");
 });
