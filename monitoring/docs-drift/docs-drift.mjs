@@ -21,8 +21,8 @@
  *         live truth could not be computed). Never reported as healthy.
  * The report is deterministic: findings sorted by page, line, column, rule.
  */
-import { writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { writeFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createGuardedFetch } from "./fetch-guard.mjs";
 import { loadLive, loadSnapshot, saveSnapshot } from "./source.mjs";
 import { extractPage } from "./extract.mjs";
@@ -208,7 +208,14 @@ async function main() {
   process.exit(report.exitCode);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
+// 0.9.59 (I7, RV-review F3): compare REALPATHS on both sides. argv[1] is not resolved through
+// symlinks (macOS /tmp -> /private/tmp, a symlinked checkout) but import.meta.url is, so a raw
+// compare skipped main() and exited 0 with no output.
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+if (invokedDirectly()) {
   main().catch((err) => {
     console.error(`[docs-drift] FATAL (could not run): ${err?.stack || err}`);
     process.exit(EXIT.COULD_NOT_RUN);

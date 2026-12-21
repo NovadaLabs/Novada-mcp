@@ -26,8 +26,8 @@
  *
  * Exit: 0 sent / stubbed / skipped-green / dry-run · 1 send failed or webhook missing.
  */
-import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { sendDingTalk } from "../dingtalk/send.mjs";
 
 export const MAX_FINDING_LINES = 20;
@@ -144,7 +144,14 @@ async function main() {
   process.exit(res.ok ? 0 : 1);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
+// 0.9.59 (I7, RV-review F3): compare REALPATHS on both sides. argv[1] is not resolved through
+// symlinks (macOS /tmp -> /private/tmp, a symlinked checkout) but import.meta.url is, so a raw
+// compare skipped main() and exited 0 with no output.
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+if (invokedDirectly()) {
   main().catch((err) => {
     console.error(`[docs-drift/notify] FATAL: ${err?.stack || err}`);
     process.exit(1);

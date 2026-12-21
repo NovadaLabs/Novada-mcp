@@ -127,7 +127,7 @@
  * Exit codes: 0 = no drift, 1 = drift detected or manifest/parse error.
  */
 
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -790,6 +790,13 @@ function main() {
 // Run the gate only when executed directly (`node scripts/check-hosted-drift.mjs`).
 // The loaders above are exported for monitoring/docs-drift/surface-counts.mjs,
 // which reads the same registry/surface data instead of keeping its own copy.
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// 0.9.59 (I7, RV-review F3): compare REALPATHS on both sides. argv[1] is not resolved through
+// symlinks (macOS /tmp -> /private/tmp, a symlinked checkout) but import.meta.url is, so a raw
+// compare skipped main() and exited 0 with no output.
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+if (invokedDirectly()) {
   main();
 }
