@@ -119,7 +119,16 @@ export declare function suggestToolName(name: string): string | undefined;
  * Available/alias lists stay DERIVED from the live registry (F-5).
  */
 export declare function makeUnknownToolError(name: string): Error;
-export declare function dispatch(name: string, args: Record<string, unknown>, apiKey?: string, ctx?: {
+/**
+ * Routes one tool call. D4 (2026-12-21): the ONE failure choke point for
+ * TOOL_AVAILABILITY_FLAGS — a flagged tool's thrown NovadaError gets its
+ * agent_instruction extended with the working alternative (only when that
+ * alternative is visible on the calling surface). Everything else, including
+ * every unflagged tool and every successful result, passes through unchanged.
+ */
+export declare function dispatch(name: string, args: Record<string, unknown>, apiKey?: string, ctx?: DispatchContext): Promise<string>;
+type DispatchContext = Parameters<typeof dispatchTool>[3];
+declare function dispatchTool(name: string, args: Record<string, unknown>, apiKey?: string, ctx?: {
     onProgress?: ProgressReporter;
     visibleTools?: ReadonlySet<string>;
     /**
@@ -138,4 +147,5 @@ export declare function dispatch(name: string, args: Record<string, unknown>, ap
      */
     elicitConfirm?: ElicitConfirmFn;
 }): Promise<string>;
+export {};
 //# sourceMappingURL=core.d.ts.map
