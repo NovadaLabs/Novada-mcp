@@ -26,7 +26,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { runChecks, parseClaimsIgnoreMarker, collectUntrackedProseFileWarning } from "../check.mjs";
-import { buildGreenFixture, cloneFixture, cleanupFixture, writeText } from "./fixtures.mjs";
+import { buildGreenFixture, cloneFixture, cleanupFixture, writeText, readJson, writeJson } from "./fixtures.mjs";
 
 const REAL_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -154,6 +154,42 @@ test("channels.json (brief-M M2, real shipped config): distribution/research/** 
   assert.ok(entry, "expected a claim_excludes entry for distribution/research/**");
   assert.equal(typeof entry.reason, "string");
   assert.ok(entry.reason.trim().length > 0, "the exclude's reason must not be empty");
+});
+
+// =========================================================================================
+// 0.9.59 I10 — monitoring/docs-drift/fixtures/** (merged with feat/0959-docs-drift) holds verbatim
+// snapshots of the developer.novada.com AI/MCP pages. Their tool/platform counts are the INPUT the
+// docs-drift monitor checks, not claims about this build, so they are a documented claim_excludes row.
+// =========================================================================================
+
+const DOCS_DRIFT_FIXTURES_GLOB = "monitoring/docs-drift/fixtures/**";
+
+test("channels.json (0.9.59 I10, real shipped config): monitoring/docs-drift/fixtures/** is a claim_excludes entry with a non-empty reason", () => {
+  const channels = JSON.parse(readFileSync(join(REAL_ROOT, "distribution", "channels.json"), "utf8"));
+  const entry = (channels.claim_excludes ?? []).find((e) => e.glob === DOCS_DRIFT_FIXTURES_GLOB);
+  assert.ok(entry, `expected a claim_excludes entry for ${DOCS_DRIFT_FIXTURES_GLOB}`);
+  assert.equal(typeof entry.reason, "string");
+  assert.ok(entry.reason.trim().length > 0, "the exclude's reason must not be empty");
+});
+
+test("0.9.59 I10 mirror: the exclude covers only the fixtures — the same wrong count elsewhere under monitoring/docs-drift still fails (PREDICTED exactly 1 claims_consistent failure)", async () => {
+  const real = JSON.parse(readFileSync(join(REAL_ROOT, "distribution", "channels.json"), "utf8"));
+  const row = (real.claim_excludes ?? []).find((e) => e.glob === DOCS_DRIFT_FIXTURES_GLOB);
+  assert.ok(row, `expected a claim_excludes entry for ${DOCS_DRIFT_FIXTURES_GLOB}`);
+  const root = cloneFixture(GREEN_ROOT);
+  try {
+    const channels = readJson(root, "distribution/channels.json");
+    // the fixture copies the real channels.json; add the row only if that copy predates it
+    if (!(channels.claim_excludes ?? []).some((e) => e.glob === row.glob)) channels.claim_excludes = [...(channels.claim_excludes ?? []), row];
+    writeJson(root, "distribution/channels.json", channels);
+    writeText(root, "monitoring/docs-drift/fixtures/live-x/pages/page.md", "# Page\n\nAll 999 tools in one place.\n");
+    writeText(root, "monitoring/docs-drift/NOTES.md", "# Notes\n\nAll 999 tools in one place.\n");
+    const cc = findResult(await runChecks(root), "claims_consistent");
+    assert.equal(cc.failures.length, 1, JSON.stringify(cc.failures, null, 2));
+    assert.match(cc.failures[0], /monitoring\/docs-drift\/NOTES\.md/);
+  } finally {
+    cleanupFixture(root);
+  }
 });
 
 // =========================================================================================
