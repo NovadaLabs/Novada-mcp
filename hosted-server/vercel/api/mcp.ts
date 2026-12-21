@@ -49,7 +49,7 @@ import {
   resolveSentryEnvironment,
   resolveTelemetryRegion,
 } from "./_telemetry.js";
-import type { RejectionStage, AuthMethod, McpEventRow } from "./_telemetry.js";
+import type { RejectionStage, AuthMethod, McpEventRow, AuthRejectReason } from "./_telemetry.js";
 // HQ log-ingest push (Leo's /mcp/log/create contract) — see ./_hq_push.ts. Fail-safe
 // (no-op without NOVADA_HQ_LOG_URL) and fail-silent (never throws); chained after
 // emitEvent below so our own backup insert is always scheduled regardless of push outcome.
@@ -151,6 +151,10 @@ import {
   lookupClientRedirectUris,
   deriveIssuer,
   isSurfaceOAuthPath,
+  inspectPresentedCredential,
+  isOAuthTokenShape,
+  KEY_REJECTION_TEXT,
+  KEY_FROM,
 } from "./_oauth.js";
 import {
   SURFACE_POLICIES,
@@ -1396,27 +1400,37 @@ async function captureEvent(row: McpEventRow): Promise<void> {
  * response path. This function must be AT LEAST as fail-open as the code it
  * replaced, never less.
  */
+/** 0.9.59: an auth-gate rejection row MUST say why (reject_reason) — the type makes a
+ *  new MISSING_TOKEN / INVALID_TOKEN call site without one a compile error. Every other
+ *  guard outcome (GATEWAY_RATE_LIMITED) carries none, so its row is byte-unchanged. */
+type GuardRejectionOutcome =
+  | { outcome: "MISSING_TOKEN" | "INVALID_TOKEN"; rejectReason: AuthRejectReason }
+  | { outcome: "GATEWAY_RATE_LIMITED"; rejectReason?: never };
+
 async function emitGuardRejection(params: {
   requestId: string;
   token: string | null;
-  outcome: string;
   rejectionStage: RejectionStage;
   authMethod: AuthMethod | null;
   userAgent: string | null;
   /** Telemetry tag of the surface PATH the request came in on (e.g. /claude/mcp → "claude").
    *  Absent on every other path, so their rejection rows are byte-unchanged (verify R2-F6). */
   surface?: string;
-}): Promise<void> {
+  /** 0.9.59: false → hq_identity/key_version stay null. For values that are NOT a Novada key
+   *  (placeholders, another provider's key, OAuth tokens): HQ can decrypt hq_identity, so it
+   *  must never carry somebody else's secret or a possibly-live refresh token. token_hash stays. */
+  hqIdentity?: boolean;
+} & GuardRejectionOutcome): Promise<void> {
   try {
     const tokenHash = params.token ? await tokenKvHash(params.token) : null;
-    const hq = params.token
+    const hq = params.token && params.hqIdentity !== false
       ? await encryptHqIdentity(params.token)
       : { hq_identity: null, key_version: null };
     const row = buildToolCallEvent({
       request_id: params.requestId,
       token_hash: tokenHash,
       plan: null,
-      client_name: null,
+      client_name: null,   // → the User-Agent table inside buildToolCallEvent (never null on the row)
       client_version: null,
       protocol_version: null,
       tool: null,
@@ -1435,6 +1449,7 @@ async function emitGuardRejection(params: {
       key_version: hq.key_version,
     });
     if (params.surface) row.surface = params.surface;
+    if (params.rejectReason) row.reject_reason = params.rejectReason;
     await captureEvent(row);
   } catch (err) {
     // Fail-open, matching the original code's whole-chain `.catch(() => {})`
@@ -1750,41 +1765,14 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: visibleTools }));
 
   // ── Telemetry: initialize event ───────────────────────────────────────────
-  // oninitialized fires when the `initialized` NOTIFICATION arrives.
-  // In stateless HTTP mode (sessionIdGenerator: undefined) the initialize
-  // REQUEST and the initialized NOTIFICATION are TWO separate HTTP requests —
-  // each creates a completely fresh server instance. `_clientVersion` is set
-  // inside _oninitialize (on the first request) but that server is discarded;
-  // the second request creates a brand-new server where `_clientVersion` is
-  // still undefined. Therefore server.getClientVersion() always returns
-  // undefined when oninitialized fires in stateless mode. The null-coalescing
-  // below already handles this correctly — this comment documents the why.
-  // protocol_version is not exposed via the SDK public API post-negotiation.
-  server.oninitialized = () => {
-    const cv = server.getClientVersion();
-    // hq_identity needs a FRESH nonce per row (never reused across rows, even for
-    // the same apiKey) — encryptHqIdentity is async, so it's chained here rather
-    // than passed in as an already-computed value, same pattern as scheduleToolEvent below.
-    const promise = encryptHqIdentity(apiKey).then((hq) => {
-      const initRow = buildInitializeEvent({
-        request_id: ctx.requestId,
-        token_hash: ctx.tokenHash,
-        plan: null,   // plan not resolved at initialize time
-        client_name: cv?.name ?? null,
-        client_version: cv?.version != null ? String(cv.version) : null,
-        protocol_version: null,   // not accessible via SDK public API post-negotiation
-        server_version: process.env.NOVADA_SERVER_VERSION ?? null,
-        region: resolveTelemetryRegion(process.env),
-        auth_method: ctx.authMethod,
-        user_agent: ctx.userAgent,
-        hq_identity: hq.hq_identity,
-        key_version: hq.key_version,
-      });
-      if (policy.telemetryTag) initRow.surface = policy.telemetryTag;
-      return emitEvent(initRow);
-    }).catch(() => { /* fail-open */ });
-    try { waitUntil(promise); } catch { /* outside Vercel context */ }
-  };
+  // 0.9.59: written by scheduleInitializeEvent (below buildServer), called from
+  // fetchHandler AFTER the transport handled the request — NOT from
+  // server.oninitialized. Root cause of client_name being null on 100% of rows:
+  // in stateless HTTP mode (sessionIdGenerator: undefined) the initialize REQUEST
+  // and the initialized NOTIFICATION are TWO separate HTTP requests, each with a
+  // fresh Server. The SDK sets clientInfo (_clientVersion) on the first one;
+  // oninitialized fires on the second, whose getClientVersion() is undefined —
+  // so the old row always carried client_name: null.
 
   // V-F1 (verify 2026-12-11): on a direct-fetch surface the WHOLE handler — every gateway-side
   // pre-dispatch hook as well as the dispatch — runs inside the vendored fetch policy, so a product-
@@ -1851,7 +1839,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
           // plan/paid-tier distinction were removed entirely — "no cap
           // applies" to every call, so there is nothing to report here).
           plan: null,
-          client_name: null,   // stateless: new server per request, getClientVersion() is not set for tool calls
+          client_name: null,   // tools/call carries no clientInfo (stateless) → the User-Agent table inside buildToolCallEvent
           client_version: null,
           protocol_version: null,
           tool: name,
@@ -2324,6 +2312,46 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
   return server;
 }
 
+/**
+ * 0.9.59: the initialize telemetry row, written for the HTTP request that CARRIED the
+ * `initialize` request. fetchHandler calls this after the transport has handled the
+ * request; the SDK's _oninitialize stored params.clientInfo on THIS (per-request) Server,
+ * so getClientVersion() is defined iff this request was a successful initialize — every
+ * other request (tools/call, tools/list, notifications/initialized, …) writes no
+ * initialize row. One row per handshake, carrying the client's own name/version.
+ * Never throws; best-effort DELIVERY timing exactly as before (waitUntil, not awaited).
+ */
+function scheduleInitializeEvent(server: Server, apiKey: string, ctx: { tokenHash: string; requestId: string; authMethod: AuthMethod | null; userAgent: string | null; surface: HostedSurface }): void {
+  try {
+    const cv = server.getClientVersion();
+    if (!cv) return;
+    const telemetryTag = SURFACE_POLICIES[ctx.surface].telemetryTag;
+    // hq_identity needs a FRESH nonce per row (never reused across rows, even for
+    // the same apiKey) — encryptHqIdentity is async, so it's chained here.
+    const promise = encryptHqIdentity(apiKey).then((hq) => {
+      const initRow = buildInitializeEvent({
+        request_id: ctx.requestId,
+        token_hash: ctx.tokenHash,
+        plan: null,   // plan not resolved at initialize time
+        client_name: typeof cv.name === "string" ? cv.name : null,   // null → UA table (builder)
+        client_version: cv.version != null ? String(cv.version) : null,
+        protocol_version: null,   // not accessible via SDK public API post-negotiation
+        server_version: process.env.NOVADA_SERVER_VERSION ?? null,
+        region: resolveTelemetryRegion(process.env),
+        auth_method: ctx.authMethod,
+        user_agent: ctx.userAgent,
+        hq_identity: hq.hq_identity,
+        key_version: hq.key_version,
+      });
+      if (telemetryTag) initRow.surface = telemetryTag;
+      return emitEvent(initRow);
+    }).catch(() => { /* fail-open */ });
+    try { waitUntil(promise); } catch { /* outside Vercel context */ }
+  } catch {
+    /* fail-open — telemetry must never change the response */
+  }
+}
+
 // ─── HTTP entrypoint ─────────────────────────────────────────────────────────
 /**
  * RFC 9728 §5.1: every 401 on the protected /mcp resource must point OAuth-aware
@@ -2707,15 +2735,30 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   if (!token) {
     // pre_auth guard-site emit: no token at all → no tokenHash/hq_identity possible
     // (nothing to hash or encrypt) — emitGuardRejection handles that null case.
-    await emitGuardRejection({ requestId, token: null, outcome: "MISSING_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface });
+    await emitGuardRejection({ requestId, token: null, outcome: "MISSING_TOKEN", rejectReason: "missing", rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface });
     // The RFC 9728 challenge header below is written INLINE at each 401 site on
     // purpose: oauth.test.mjs T28 counts the literal per site. Consolidating these
     // 401 responses into a shared helper breaks that contract test — update the
     // test first if you ever refactor this.
     return jsonError(401, "MISSING_TOKEN",
       missingTokenText?.message ?? "Missing API key. Pass your own Novada API key as an Authorization: Bearer YOUR_KEY header, or sign in via OAuth — the hosted endpoint bills each call to your own Novada balance. URL query parameters and path segments are never read as credentials.",
-      missingTokenText?.instruction ?? "Add an Authorization: Bearer YOUR_KEY header to the request (get a key at https://novada.com), or complete the OAuth sign-in flow — discovery metadata is at /.well-known/oauth-authorization-server.",
-      { "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(url)}"` });
+      missingTokenText?.instruction ?? `Add an Authorization: Bearer YOUR_KEY header to the request, with YOUR_KEY replaced by your ${KEY_FROM}, or complete the OAuth sign-in flow — discovery metadata is at /.well-known/oauth-authorization-server.`,
+      { "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(url)}"` },
+      { reject_reason: "missing" });
+  }
+
+  // 0.9.59: documentation placeholders (YOUR_API_KEY, <NOVADA_API_KEY>, runs of x …),
+  // unexpanded variables (${NOVADA_API_KEY}, ${env:…}, ${input:…}, "undefined"), masked
+  // keys and wrappers ("Bearer Bearer …", quotes, <…>) are recognised HERE — locally,
+  // after the pre-auth gate (so these rows stay bounded per IP) and BEFORE validateToken,
+  // so the account API is never asked about a value that cannot be a key. Same table and
+  // texts as the consent page (_oauth.ts inspectPresentedCredential).
+  const presented = inspectPresentedCredential(token);
+  if (presented) {
+    await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectReason: presented.reason, rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface, hqIdentity: presented.mayCarryNovadaKey });
+    return jsonError(401, "INVALID_TOKEN", presented.message, presented.instruction,
+      { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl(url)}"` },
+      { reject_reason: presented.reason });
   }
 
   // OAuth access tokens (nvo_at_*, minted by POST /token) are opaque handles —
@@ -2726,15 +2769,22 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // "default"; an OAuth token maps through the client it was issued to.
   let surface: HostedSurface = pathSurface ?? "default";
   // (The nvo_at_ record itself was resolved above, ahead of the pre-auth gate.)
-  if (token.startsWith("nvo_at_")) {
+  // 0.9.59: EVERY token with this server's OAuth shape (nvo_at_ / nvo_rt_ / nvo_ac_) takes
+  // this branch. Only a live access token resolves; anything else of that shape (expired or
+  // unknown access token, a refresh token or code sent as Bearer) is oauth_unknown → "reconnect
+  // the connector" — never the key format check / account API, and never "paste a key".
+  // Shape alone decides (isOAuthTokenShape): no extra KV round-trip.
+  const viaOAuth = isOAuthTokenShape(token);
+  if (viaOAuth) {
     const oauthDeps = buildOAuthDeps(env);
     const record = oauthRecord;
     if (!record) {
-      await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface });
+      await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectReason: "oauth_unknown", rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface, hqIdentity: false });
       return jsonError(401, "INVALID_TOKEN",
-        "This OAuth access token is expired, revoked, or unknown.",
-        "Refresh via grant_type=refresh_token, or restart the OAuth flow at /.well-known/oauth-authorization-server.",
-        { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl(url)}"` });
+        KEY_REJECTION_TEXT.oauth_unknown.message,
+        KEY_REJECTION_TEXT.oauth_unknown.instruction,
+        { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl(url)}"` },
+        { reject_reason: "oauth_unknown" });
     }
     if (!pathSurface) surface = await resolveClientSurface(record.clientId, (clientId) => lookupClientRedirectUris(clientId, oauthDeps));
     const resolved = record.apiKey;
@@ -2744,18 +2794,20 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   const info = await validateToken(token, env);
   if (!info.valid) {
     // `verified` distinguishes a real upstream rejection (key is well-formed but
-    // Novada doesn't recognize it — e.g. wrong account, disabled key) from a
-    // bare format failure (too short / bad charset), so the agent gets an
-    // accurate diagnosis instead of always being told "check the format".
-    const message = info.verified
-      ? "Your API key is not a valid or active Novada API key. It was rejected by the Novada account API — verify you copied the correct key from your OWN Novada account."
-      : "Invalid API key format. Use your own Novada API key (16+ chars, from your Novada account) as the Bearer token.";
+    // Novada doesn't recognize it — e.g. wrong account, disabled key, a credential
+    // that is not a Novada API key) from a bare format failure (too short / bad
+    // charset), so the agent gets an accurate diagnosis. Texts + key source: ONE
+    // row in _oauth.ts (KEY_REJECTION_TEXT / KEY_FROM ← NOVADA_KEY_SOURCE), shared with the consent page.
+    const rejectReason = info.verified ? ("upstream_rejected" as const) : ("malformed" as const);
+    // A live OAuth sign-in whose linked key is no longer accepted: the user cannot "send a key
+    // as the Bearer token" from an OAuth connector — they re-authorize and enter a key there.
+    const text = viaOAuth ? KEY_REJECTION_TEXT.oauth_key_rejected : KEY_REJECTION_TEXT[rejectReason];
     // pre_auth guard-site emit: token is present (even though rejected) — hash/
     // encrypt it so HQ can still resolve which account attempted the call.
-    await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface });
-    return jsonError(401, "INVALID_TOKEN", message,
-      "Check your key at https://dashboard.novada.com/api-key/ — make sure it belongs to YOUR account, not a different one. Get a Novada API key at https://novada.com if you don't have one.",
-      { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl(url)}"` });
+    await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectReason, rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface });
+    return jsonError(401, "INVALID_TOKEN", text.message, text.instruction,
+      { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl(url)}"` },
+      { reject_reason: rejectReason });
   }
 
   // Per-IP rate limit — slow down abusive loops from an authenticated key.
@@ -2837,7 +2889,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   if (!apiKey) {
     return jsonError(401, "MISSING_TOKEN",
       missingTokenText?.message ?? "No Novada API key provided. Pass your own key as an Authorization: Bearer YOUR_KEY header — the hosted endpoint bills each call to your own Novada balance and never to a shared account.",
-      missingTokenText?.instruction ?? "Add an Authorization: Bearer YOUR_KEY header to the request. Get a Novada API key at https://novada.com — then use it as the Bearer token.",
+      missingTokenText?.instruction ?? `Add an Authorization: Bearer YOUR_KEY header to the request, with YOUR_KEY replaced by your ${KEY_FROM}.`,
       { "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(url)}"` });
   }
 
@@ -2871,6 +2923,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
       // SDK types are Node-first; pass through with a cast.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       await (transport as any).handleRequest(nodeCtx.req, nodeCtx.res, nodeCtx.parsedBody);
+      scheduleInitializeEvent(server, apiKey, { tokenHash, requestId, authMethod, userAgent, surface });
       // Sentinel — nodeHandler checks res.headersSent and skips sendWebRes.
       return new Response(null, { status: 200, headers: { "x-handled-by": "mcp-transport" } });
     }
@@ -2878,6 +2931,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     // Theoretical Fetch-API path (Edge runtime). Unused while we're on Node.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const response: Response = await (transport as any).handleRequest(request);
+    scheduleInitializeEvent(server, apiKey, { tokenHash, requestId, authMethod, userAgent, surface });
     const headers = new Headers(response.headers);
     headers.set("access-control-allow-origin", "*");
     headers.set("access-control-expose-headers", "mcp-session-id");
