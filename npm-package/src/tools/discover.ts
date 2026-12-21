@@ -12,6 +12,7 @@ import {
   type ToolCategory,
 } from "./registry.js";
 import { VERSION } from "../config.js";
+import { availabilityStatusLabel, stripVerifiedWorkingClaim, utcDateString } from "../_core/description_surface.js";
 
 /**
  * Tools the hosted endpoint never lists. MIRRORS HOSTED_HIDDEN in
@@ -181,11 +182,19 @@ export async function novadaDiscover(
     grouped.set(entry.category, existing);
   }
 
+  // 0.9.59 I12 (RV-review R2-2): the status cell and description read the
+  // availability flag table, like every other surface that shows a tool.
+  const today = utcDateString();
+  const flaggedCount = entries.filter(
+    (t) => t.status === "active" && availabilityStatusLabel(t.name, today) !== undefined,
+  ).length;
   const lines: string[] = [
     "## Novada MCP — Tool Catalog",
     "",
     `> ${category ? `Showing tools in category: **${category}**` : "All tools listed below, grouped by category."}`,
-    "> Status: ✅ active = available now  |  🔜 todo = planned, not yet available",
+    flaggedCount > 0
+      ? "> Status: ✅ active = available now  |  ⚠️ flagged = a recent live check failed, see the tool's description for the working alternative  |  🔜 todo = planned, not yet available"
+      : "> Status: ✅ active = available now  |  🔜 todo = planned, not yet available",
     // Same NOVADA_SERVER_VERSION invariant as setup.ts: hosted injects HOSTED_VERSION here.
     `> server_version: ${process.env.NOVADA_SERVER_VERSION ?? VERSION}`,
     "",
@@ -194,7 +203,7 @@ export async function novadaDiscover(
   const activeCount = entries.filter((t) => t.status === "active").length;
   const todoCount = entries.filter((t) => t.status === "todo").length;
   lines.push(
-    `**${activeCount} active** | ${todoCount} planned | ${entries.length} total`
+    `**${activeCount} active**${flaggedCount > 0 ? ` (${flaggedCount} flagged)` : ""} | ${todoCount} planned | ${entries.length} total`
   );
   lines.push("");
 
@@ -208,12 +217,15 @@ export async function novadaDiscover(
     lines.push("|------|-------------|--------|------|--------|");
 
     for (const tool of tools) {
-      const statusIcon = tool.status === "active" ? "✅ active" : "🔜 todo";
+      const statusIcon = tool.status === "active"
+        ? (availabilityStatusLabel(tool.name, today) ?? "✅ active")
+        : "🔜 todo";
+      const description = stripVerifiedWorkingClaim(tool.name, tool.description, today);
       // Truncate description to keep table readable
       const desc =
-        tool.description.length > 100
-          ? tool.description.slice(0, 97) + "..."
-          : tool.description;
+        description.length > 100
+          ? description.slice(0, 97) + "..."
+          : description;
       // C-7/G-10 fix: surface which ledger funds this tool, and be explicit
       // that per-call monetary cost is NOT known rather than silently omitting
       // a cost column — "unset" would only ever appear if a registry row shipped

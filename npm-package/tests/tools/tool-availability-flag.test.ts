@@ -311,3 +311,49 @@ describe("I9: no pointer into the gitignored reports/ folder", () => {
     expect(Object.keys(LIVE_CHECK_2026_12_21)).toHaveLength(15);
   });
 });
+
+// ── 0.9.59 integration fix I12 (RV-review R2-2) ──────────────────────────────────────────
+// Class rule: every surface that shows a tool's status or description reads the flag table.
+// novada_discover listed the six flagged tools as "✅ active" with the "verified-working" claim.
+describe("I12: novada_discover reads the flag table (status cell, no 'verified working' claim)", () => {
+  async function discoverRows(): Promise<string[]> {
+    const { novadaDiscover } = await import("../../src/tools/discover.js");
+    const out = await novadaDiscover({} as never);
+    return String(out).split("\n").filter((l) => l.startsWith("| `novada_"));
+  }
+  const rowOf = (rows: string[], name: string) => rows.find((l) => l.startsWith(`| \`${name}\` |`));
+
+  it("every committed flagged tool shows its dated flag status instead of ✅ active, with no 'verified working' claim", async () => {
+    const rows = await discoverRows();
+    expect(TOOL_AVAILABILITY_FLAGS.length).toBeGreaterThan(0);
+    for (const f of TOOL_AVAILABILITY_FLAGS) {
+      const row = rowOf(rows, f.tool);
+      expect(row, f.tool).toBeDefined();
+      const label = availabilityFlagState(f, utcDateString()) === "stale" ? `⚠️ flagged on ${f.since}, not re-checked` : `⚠️ flagged since ${f.since}`;
+      expect(row!.endsWith(`| ${label} |`), `${f.tool}: ${row}`).toBe(true);
+      expect(row!).not.toContain("✅ active");
+      expect(row!).not.toMatch(/verified[- ]wo/i);
+    }
+  });
+
+  it("mirror: an unflagged tool's row is unchanged (✅ active, the registry description as before)", async () => {
+    const rows = await discoverRows();
+    const { TOOL_REGISTRY } = await import("../../src/tools/index.js");
+    const meta = TOOL_REGISTRY.find((t: { name: string }) => t.name === "novada_scrape_amazon")!;
+    const desc = meta.description.length > 100 ? meta.description.slice(0, 97) + "..." : meta.description;
+    const row = rowOf(rows, "novada_scrape_amazon")!;
+    expect(row).toContain(`| ${desc} |`);
+    expect(row.endsWith("| ✅ active |")).toBe(true);
+  });
+
+  it("the status label follows the row state: active, stale; a future-dated or unparseable row shows none", async () => {
+    const ds = (await import("../../src/_core/description_surface.js")) as Record<string, unknown>;
+    const label = ds.availabilityStatusLabel as (tool: string, today: string, flags: readonly ToolAvailabilityFlag[]) => string | undefined;
+    expect(typeof label).toBe("function");
+    expect(label("novada_scrape_bing", "2026-12-21", [ROW])).toBe("⚠️ flagged since 2026-12-21");
+    expect(label("novada_scrape_bing", "2027-01-21", [ROW])).toBe("⚠️ flagged on 2026-12-21, not re-checked");
+    expect(label("novada_scrape_bing", "2026-12-21", [{ ...ROW, since: "2026-12-25" }])).toBeUndefined();
+    expect(label("novada_scrape_bing", "2026-12-21", [{ ...ROW, since: "2026-13-40" }])).toBeUndefined();
+    expect(label("novada_scrape_google", "2026-12-21", [ROW])).toBeUndefined();
+  });
+});
