@@ -53,7 +53,9 @@ async function getFreePort() {
   });
 }
 
-function waitForLog(child, pattern, timeoutMs = 10000) {
+// 0.9.59 (I4, tickets-0959 T9, hosted #261): start-up deadline 10 s -> 30 s; a loaded VM took
+// longer than 10 s to print "listening on". Only the start-up wait; no behaviour bound changed.
+function waitForLog(child, pattern, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
     let out = "";
     const onData = (chunk) => {

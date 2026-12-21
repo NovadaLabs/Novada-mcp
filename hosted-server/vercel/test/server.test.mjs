@@ -53,7 +53,9 @@ function baseEnv(extra = {}) {
   };
 }
 
-function waitForListening(child, timeoutMs = 8000) {
+// 0.9.59 (I4, tickets-0959 T9, hosted #342): start-up deadline 8 s -> 30 s (loaded VM). Only the
+// "listening on" wait; the drain/exit bounds asserted by the tests (2 s, 5 s) are unchanged.
+function waitForListening(child, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
     let out = "";
     const onData = (chunk) => {
