@@ -26,6 +26,8 @@
 // names (novada_wallet_balance, novada_unblock, etc.) — those must never
 // appear in a model-facing description on EITHER surface at all (removed at
 // the source instead; see novada_account's description + its own comment).
+import { NovadaError, NovadaErrorCode } from "./errors.js";
+import { TOOL_AVAILABILITY_FLAGS, AVAILABILITY_FLAG_STALE_AFTER_DAYS, AVAILABILITY_FLAG_MIN_FAILURES_OF_5, } from "../data/scraper_catalog.js";
 const SIBLING_SPAN_RE = /\{\{sibling:(novada_[a-z_]+)\}\}([\s\S]*?)\{\{\/sibling\}\}/g;
 const RUNTIME_SPAN_RE = /\{\{(local|hosted)\}\}([\s\S]*?)\{\{\/\1\}\}/g;
 /**
@@ -100,5 +102,148 @@ export function renderDescriptionForSurface(description, availableToolNames, run
  *  names a tool absent from that surface's own list. */
 export function extractToolNameTokens(text) {
     return [...text.matchAll(/\bnovada_[a-z_]+\b/g)].map((m) => m[0]);
+}
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 86_400_000;
+/** UTC calendar date (YYYY-MM-DD) of `now`. */
+export function utcDateString(now = new Date()) {
+    return now.toISOString().slice(0, 10);
+}
+/** Whole UTC day number of a strict YYYY-MM-DD date; null when malformed or not a real date (e.g. 2026-02-30). */
+function utcDayNumber(date) {
+    if (!ISO_DATE_RE.test(date))
+        return null;
+    const ms = Date.parse(`${date}T00:00:00Z`);
+    if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== date)
+        return null;
+    return ms / DAY_MS;
+}
+/**
+ * How a flag row reads on `today` (YYYY-MM-DD, UTC):
+ *   stale   — older than AVAILABILITY_FLAG_STALE_AFTER_DAYS: still shown, worded "not re-checked since";
+ *   active  — dated today or up to that many days ago: shown as "temporarily unavailable";
+ *   future  — dated after today: a data error, never shown;
+ *   invalid — `since` or `today` is not a real YYYY-MM-DD date: never shown.
+ */
+export function availabilityFlagState(flag, today) {
+    const since = utcDayNumber(flag.since);
+    const now = utcDayNumber(today);
+    if (since === null || now === null)
+        return "invalid";
+    const ageDays = now - since;
+    // Highest threshold first.
+    return ageDays > AVAILABILITY_FLAG_STALE_AFTER_DAYS
+        ? "stale"
+        : ageDays >= 0
+            ? "active"
+            : "future";
+}
+/** The row for `toolName` when it is shown on `today` (active or stale); undefined otherwise. */
+function shownAvailabilityFlag(toolName, today, flags) {
+    const flag = flags.find((f) => f.tool === toolName);
+    if (!flag)
+        return undefined;
+    const state = availabilityFlagState(flag, today);
+    return state === "active" || state === "stale" ? { flag, state } : undefined;
+}
+function fallbackPhrase(flag) {
+    return flag.fallback_hint ? `${flag.fallback_tool} ${flag.fallback_hint}` : flag.fallback_tool;
+}
+/**
+ * Prefix `description` with the tool's availability notice, when it has a shown
+ * flag. The fallback mention is a `{{sibling:<fallback>}}` span, so
+ * renderDescriptionForSurface (always applied after this) drops it on any
+ * surface that does not list the fallback tool. Unflagged tools: unchanged.
+ */
+export function renderAvailabilityNotice(toolName, description, today, flags = TOOL_AVAILABILITY_FLAGS) {
+    const shown = shownAvailabilityFlag(toolName, today, flags);
+    if (!shown)
+        return description;
+    const { flag, state } = shown;
+    const head = state === "active"
+        ? `⚠️ Temporarily unavailable since ${flag.since}: ${flag.reason}.`
+        : `⚠️ Flagged temporarily unavailable on ${flag.since}: ${flag.reason}. Not re-checked since, so it may work again.`;
+    const alt = `{{sibling:${flag.fallback_tool}}} Working alternative: ${fallbackPhrase(flag)}.{{/sibling}}`;
+    return `${head}${alt}\n\n${description}`;
+}
+/**
+ * The sentence appended to a flagged tool's failure agent_instruction, or
+ * undefined when the tool has no shown flag. Names the fallback only when it is
+ * visible on the calling surface (`visibleTools` undefined = every tool visible,
+ * as on local stdio).
+ */
+export function availabilityFallbackInstruction(toolName, today, visibleTools, flags = TOOL_AVAILABILITY_FLAGS) {
+    const shown = shownAvailabilityFlag(toolName, today, flags);
+    if (!shown)
+        return undefined;
+    const { flag, state } = shown;
+    const fallbackVisible = !visibleTools || visibleTools.has(flag.fallback_tool);
+    const use = fallbackVisible ? ` use ${fallbackPhrase(flag)} for comparable data` : "";
+    return state === "active"
+        ? `${toolName} is flagged temporarily unavailable since ${flag.since}: ${flag.reason}. Do not keep retrying it${use ? ";" + use : ""}.`
+        : `${toolName} was flagged temporarily unavailable on ${flag.since}: ${flag.reason}. It has not been re-checked since. If it keeps failing,${use || " stop retrying it"}.`;
+}
+/**
+ * Failure path of a flagged tool: returns a copy of `error` whose
+ * agent_instruction ends with availabilityFallbackInstruction's sentence.
+ * Returned unchanged: non-NovadaError errors (ZodError and plain errors keep
+ * their own formatting at the stdio/hosted choke points), INVALID_PARAMS (the
+ * caller's input is wrong — switching tools would not help), and every
+ * unflagged tool.
+ */
+export function withAvailabilityFallback(toolName, error, opts = {}) {
+    if (!(error instanceof NovadaError))
+        return error;
+    if (error.code === NovadaErrorCode.INVALID_PARAMS)
+        return error;
+    const extra = availabilityFallbackInstruction(toolName, opts.today ?? utcDateString(), opts.visibleTools, opts.flags);
+    if (!extra)
+        return error;
+    const wrapped = new NovadaError({
+        code: error.code,
+        message: error.message,
+        agent_instruction: `${error.agent_instruction} ${extra}`,
+        retryable: error.retryable,
+        detail: error.detail,
+        businessCode: error.businessCode,
+    });
+    wrapped.stack = error.stack;
+    return wrapped;
+}
+/**
+ * Data checks for the flag table (used by tests): every row names a registered
+ * tool once, carries a real, non-future date, a reason and a failure count at
+ * or above the 4-of-5 threshold, and points at a registered fallback that is
+ * neither itself nor flagged.
+ */
+export function validateAvailabilityFlags(flags, registeredToolNames, today) {
+    const problems = [];
+    const flagged = new Set();
+    for (const f of flags) {
+        if (!registeredToolNames.has(f.tool))
+            problems.push(`${f.tool}: not a registered tool`);
+        if (flagged.has(f.tool))
+            problems.push(`${f.tool}: more than one row`);
+        flagged.add(f.tool);
+        const state = availabilityFlagState(f, today);
+        if (state === "invalid")
+            problems.push(`${f.tool}: since "${f.since}" is not a real YYYY-MM-DD date`);
+        if (state === "future")
+            problems.push(`${f.tool}: since ${f.since} is after today ${today}`);
+        if (!f.reason.trim())
+            problems.push(`${f.tool}: empty reason`);
+        if (!Number.isInteger(f.failures_of_5) || f.failures_of_5 > 5 || f.failures_of_5 < AVAILABILITY_FLAG_MIN_FAILURES_OF_5) {
+            problems.push(`${f.tool}: failures_of_5=${f.failures_of_5} is below the ${AVAILABILITY_FLAG_MIN_FAILURES_OF_5}-of-5 threshold (or not 0-5)`);
+        }
+        if (!registeredToolNames.has(f.fallback_tool))
+            problems.push(`${f.tool}: fallback ${f.fallback_tool} is not a registered tool`);
+        if (f.fallback_tool === f.tool)
+            problems.push(`${f.tool}: fallback is the tool itself`);
+    }
+    for (const f of flags) {
+        if (flagged.has(f.fallback_tool))
+            problems.push(`${f.tool}: fallback ${f.fallback_tool} is itself flagged`);
+    }
+    return problems;
 }
 //# sourceMappingURL=description_surface.js.map

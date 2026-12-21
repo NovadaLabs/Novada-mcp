@@ -61,4 +61,23 @@ export declare const WORKING_PLATFORM_NAMES: string[];
  *  from CATALOG_OP_COUNT (includes backend_broken ops, which are still
  *  reachable but documented/warned as broken, not genuinely "supported"). */
 export declare const WORKING_OP_COUNT: number;
+export interface ToolAvailabilityFlag {
+    /** Registered MCP tool name, e.g. "novada_scrape_yandex". */
+    tool: string;
+    /** UTC date (YYYY-MM-DD) of the live check that set the flag. */
+    since: string;
+    /** Failed calls out of the 5 standard-input calls of that live check (>= AVAILABILITY_FLAG_MIN_FAILURES_OF_5). */
+    failures_of_5: number;
+    /** One evidence-based clause: which operation, how many failures, which error. */
+    reason: string;
+    /** A tool listed on the same surfaces that returns comparable data. Never itself flagged. */
+    fallback_tool: string;
+    /** Optional short how-to for the fallback, e.g. 'with engine="yandex"'. */
+    fallback_hint?: string;
+}
+/** A tool is flagged only when its standard input failed at least this many of 5 live calls. */
+export declare const AVAILABILITY_FLAG_MIN_FAILURES_OF_5 = 4;
+/** Days after `since` at which a flag is worded as possibly outdated. */
+export declare const AVAILABILITY_FLAG_STALE_AFTER_DAYS = 30;
+export declare const TOOL_AVAILABILITY_FLAGS: readonly ToolAvailabilityFlag[];
 //# sourceMappingURL=scraper_catalog.d.ts.map
