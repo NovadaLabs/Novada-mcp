@@ -1074,10 +1074,33 @@ const DEFAULT_SERP_CAPTURE_FAILED_HINT =
   "retry once; if it persists, try a different country/region param for this platform, or try novada_extract as an alternative";
 
 /**
- * Per-platform agent_instruction hint for upstream business code 10000. See the
- * table's doc comment above for the class rule this implements.
+ * 0.9.59 I13 (RV-review R2-3): a row that is about ONE regional variant of a
+ * platform (yandex.com's row tells the caller to move off "yandex.com") applies
+ * only when the request names that variant — or names none, keeping the
+ * pre-0.9.59 behaviour for callers without the param (novada_search sends no
+ * yandex_domain). A request whose param names another variant (yandex.ru,
+ * yandex.com.tr, …) gets `otherVariant`, which states what failed and leaves the
+ * next step to the agent_instruction (API_DOWN's retry line, or the availability
+ * flag's fallback sentence). Extend with a row, never an `if` at a call site.
  */
-export function serpCaptureFailedHint(scraperDomain: string): string {
+const SERP_CAPTURE_VARIANT_ROWS: Readonly<Record<string, { param: string; otherVariant: string }>> = {
+  "yandex.com": {
+    param: "yandex_domain",
+    otherVariant: "Yandex returned no results page for the yandex_domain in this request; this is an upstream capture failure, not a bad query",
+  },
+};
+
+/**
+ * Per-platform agent_instruction hint for upstream business code 10000. See the
+ * table's doc comment above for the class rule this implements; `requestParams`
+ * (the operation params the caller sent) selects a variant row, see SERP_CAPTURE_VARIANT_ROWS.
+ */
+export function serpCaptureFailedHint(scraperDomain: string, requestParams?: Readonly<Record<string, unknown>>): string {
+  const variantRow = SERP_CAPTURE_VARIANT_ROWS[scraperDomain];
+  const sent = variantRow ? requestParams?.[variantRow.param] : undefined;
+  if (variantRow && typeof sent === "string" && sent.trim().toLowerCase() !== scraperDomain) {
+    return variantRow.otherVariant;
+  }
   return SERP_CAPTURE_FAILED_HINTS[scraperDomain] ?? DEFAULT_SERP_CAPTURE_FAILED_HINT;
 }
 

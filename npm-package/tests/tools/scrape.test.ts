@@ -546,7 +546,7 @@ describe("novadaScrape — error handling", () => {
   // against both a search-engine domain (yandex.com) and a non-search-engine one
   // (amazon.com) through the SAME code path.
   describe("Round 3 item 3 — code 10000 ('serp capture failed') per-platform classification", () => {
-    it("yandex.com (via novada_scrape's generic dispatch) gets the yandex-specific regional-domain hint", async () => {
+    it("yandex.com (via novada_scrape's generic dispatch) gets the capture-failure hint (no TLD switch when a regional yandex_domain is set)", async () => {
       // Round 4 (F7): yandex_domain="yandex.com" is now preflight-rejected as a
       // KNOWN-broken value (data/known_broken_param_values.ts), a separate, earlier
       // check than this test's target (code-10000 classification for a live upstream
@@ -567,7 +567,10 @@ describe("novadaScrape — error handling", () => {
       const err = thrown as NovadaError;
       expect(err.code).toBe(NovadaErrorCode.API_DOWN);
       expect(err.message).toContain("serp capture failed");
-      expect(err.message).toContain("yandex.ru");
+      // 0.9.59 I13 (RV-review R2-3): the hint follows the yandex_domain sent (params reach the
+      // hint through the generic dispatch). Only a yandex.com request is told to switch TLD.
+      expect(err.message).toContain("upstream capture failure, not a bad query");
+      expect(err.message).not.toContain('instead of "yandex.com"');
       expect(err.retryable).toBe(true);
     });
 

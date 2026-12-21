@@ -137,3 +137,85 @@ describe("I1: novada_scrape_yandex's own errors make no 'verified working' claim
     expect(text).not.toContain("flagged temporarily unavailable");
   });
 });
+
+// ── 0.9.59 integration fix I13 (RV-review R2-3) ──────────────────────────────────────────
+// A failed yandex.ru call was told (1) to switch to yandex.ru/yandex.com.tr "instead of
+// yandex.com", (2) to "Retry ONCE", (3) "Do not keep retrying it": three instructions, the
+// first not about what the caller sent. The hint now follows params.yandex_domain, and
+// while the flag row is active the API_DOWN "Retry ONCE" line is dropped.
+describe("I13: the code-10000 hint follows the yandex_domain the caller sent; no 'Retry ONCE' under an active flag", () => {
+  const RETRY_ONCE = /Action: Retry ONCE\./;
+  const TLD_SWITCH = /instead of "yandex\.com"|retry with a regional yandex_domain/;
+
+  async function yandexError(params: Record<string, unknown>): Promise<string> {
+    mockedAxios.post.mockResolvedValue(axiosOk({ code: 10000, data: null, msg: "serp capture failed" }));
+    let thrown: unknown;
+    try {
+      await dispatch("novada_scrape_yandex", { operation: "web_search", params }, "fake-test-key-not-real");
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeDefined();
+    return errorText(thrown);
+  }
+
+  for (const domain of ["yandex.ru", "yandex.com.tr"]) {
+    it(`${domain}: no 'switch TLD' suggestion; one consistent instruction under the flag`, async () => {
+      const text = await yandexError({ q: "test", yandex_domain: domain });
+      expect(text).toContain("serp capture failed");
+      expect(text).not.toMatch(TLD_SWITCH);
+      const state = availabilityFlagState(TOOL_AVAILABILITY_FLAGS.find((f) => f.tool === "novada_scrape_yandex")!, TODAY);
+      if (state === "active") {
+        expect(text).not.toMatch(RETRY_ONCE);
+        expect(text).toContain("Do not keep retrying it");
+      } else {
+        expect(state).toBe("stale"); // stale: "may work again", so one retry stays
+        expect(text).toMatch(RETRY_ONCE);
+      }
+    });
+  }
+
+  it("mirror: a yandex.com call (and a call that names no yandex_domain) still gets the TLD suggestion", () => {
+    expect(serpCaptureFailedHint("yandex.com", { q: "x", yandex_domain: "yandex.com" })).toMatch(TLD_SWITCH);
+    expect(serpCaptureFailedHint("yandex.com", { q: "x" })).toMatch(TLD_SWITCH);
+    expect(serpCaptureFailedHint("yandex.com")).toMatch(TLD_SWITCH);
+  });
+
+  it("unit: a regional yandex_domain selects the platform's other-variant text (no TLD switch, no retry advice of its own)", () => {
+    for (const d of ["yandex.ru", "yandex.com.tr", " YANDEX.RU "]) {
+      const hint = serpCaptureFailedHint("yandex.com", { yandex_domain: d });
+      expect(hint).not.toMatch(TLD_SWITCH);
+      expect(hint).not.toMatch(/retry/i);
+    }
+    expect(serpCaptureFailedHint("yandex.com", { yandex_domain: " Yandex.com " })).toMatch(TLD_SWITCH);
+    expect(serpCaptureFailedHint("yandex.com", { yandex_domain: 42 })).toMatch(TLD_SWITCH); // not a string: platform row
+    expect(serpCaptureFailedHint("google.com", { yandex_domain: "yandex.ru" })).toBe(serpCaptureFailedHint("google.com"));
+  });
+
+  it("mirror: novada_search engine=yandex (no yandex_domain param) keeps the yandex.com row", async () => {
+    mockedAxios.post.mockResolvedValue(axiosOk({ code: 10000, data: null, msg: "serp capture failed" }));
+    let thrown: unknown;
+    try {
+      await dispatch("novada_search", { query: "test", engine: "yandex" }, "fake-test-key-not-real");
+    } catch (e) {
+      thrown = e;
+    }
+    expect(errorText(thrown)).toMatch(TLD_SWITCH);
+  });
+
+  it("the 'Retry ONCE' line is dropped only while the row is active; stale keeps it; an unflagged tool keeps it", async () => {
+    const { withAvailabilityFallback: fallback } = await import("../../src/_core/description_surface.js");
+    const { makeNovadaError, NovadaErrorCode } = await import("../../src/_core/errors.js");
+    const row = { tool: "novada_scrape_bing", since: "2026-12-21", failures_of_5: 5, reason: "web_search failed 5 of 5 live calls (upstream code 10000)", fallback_tool: "novada_search", fallback_hint: "for web results" };
+    const base = makeNovadaError(NovadaErrorCode.API_DOWN, "Scraper error (code 10000): serp capture failed", "code 10000", 10000);
+    expect(base.agent_instruction).toMatch(RETRY_ONCE);
+    const active = fallback("novada_scrape_bing", base, { today: "2026-12-21", flags: [row] }) as typeof base;
+    expect(active.agent_instruction).not.toMatch(RETRY_ONCE);
+    expect(active.agent_instruction).toContain("Do not keep retrying it");
+    expect(active.agent_instruction).toContain("Meanwhile:"); // only the one line goes
+    const stale = fallback("novada_scrape_bing", base, { today: "2027-01-21", flags: [row] }) as typeof base;
+    expect(stale.agent_instruction).toMatch(RETRY_ONCE);
+    const unflagged = fallback("novada_scrape_google", base, { today: "2026-12-21", flags: [row] }) as typeof base;
+    expect(unflagged).toBe(base);
+  });
+});

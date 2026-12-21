@@ -217,7 +217,18 @@ describe("failure agent_instruction (error path through dispatch)", () => {
     expect(out.code).toBe(NovadaErrorCode.API_DOWN);
     expect(out.message).toBe(down.message);
     expect(out.retryable).toBe(down.retryable);
-    expect(out.agent_instruction.startsWith(down.agent_instruction)).toBe(true);
+    // 0.9.59 I13 (RV-review R2-3): under an ACTIVE row the API_DOWN "Action: Retry ONCE." line is
+    // dropped (the appended sentence says "Do not keep retrying it"); the rest of the base is kept
+    // verbatim. Expected text built by a line filter, not the production regex.
+    expect(down.agent_instruction).toContain("Action: Retry ONCE.");
+    const baseWithoutRetry = down.agent_instruction.split("\n").filter((l) => !l.startsWith("Action: Retry ONCE.")).join("\n");
+    expect(baseWithoutRetry).not.toBe(down.agent_instruction);
+    expect(out.agent_instruction).toBe(
+      `${baseWithoutRetry} novada_scrape_bing is flagged temporarily unavailable since 2026-12-21: web_search failed 5 of 5 live calls (upstream code 10000). Do not keep retrying it; use novada_search for web results for comparable data.`,
+    );
+    // A stale row ("may work again") keeps the base, Retry ONCE line included.
+    const stale = withAvailabilityFallback("novada_scrape_bing", down, { today: daysAfter("2026-12-21", 40), flags: FLAGS }) as NovadaError;
+    expect(stale.agent_instruction.startsWith(`${down.agent_instruction} `)).toBe(true);
     expect(out.agent_instruction).toMatch(/novada_scrape_bing is flagged temporarily unavailable since 2026-12-21: .*Do not keep retrying it; use novada_search for web results for comparable data\.$/);
     expect(out.toAgentString()).toContain("use novada_search for web results");
 
