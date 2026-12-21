@@ -154,3 +154,44 @@ test("CLI exit codes: today's snapshot 1, corrected sample 0, bad arguments 2", 
   assert.equal(cli(["--bogus"]).status, 2);
   assert.equal(cli(["--snapshot", "/nonexistent/dir"]).status, 2);
 });
+
+// ── 0.9.59 integration fix I8 (RV-review F4) ─────────────────────────────────────────────
+// An excerpt is raw docs text wrapped in ONE markdown code span in the DingTalk alert. A backtick
+// inside it closed the span early, so markdown after it (a link) rendered live.
+const I8_RULE_LINE = (f) => `- **${f.rule}** ${f.pagePath ?? f.page}${f.line ? `:${f.line}` : ""} — ${f.message}${f.excerpt ? ` \`${f.excerpt}\`` : ""}`; // pre-fix format, reference only
+function i8Rendered(f) {
+  const text = buildMessage({ status: "drift", date: "2026-12-21", pages: [{}], findings: [f] }).text;
+  return text.split("\n").find((l) => l.startsWith(`- **${f.rule}**`));
+}
+
+test("I8: a docs line with its own backticks and a markdown link stays inside ONE code span in the alert", async () => {
+  const { excerptOf } = await import("./rules.mjs");
+  const docsLine = "Use `https://mcp.novada.com/mcp?apikey=YOUR_KEY` or [Fix it here](https://example.invalid/phish) @all";
+  const message = "credential in URL query (?apikey=)";
+  const f = { rule: "R1", pagePath: "/x.md", line: 1, message, excerpt: excerptOf(docsLine, 0) };
+  const rendered = i8Rendered(f);
+  const span = rendered.slice(rendered.indexOf(` — ${message} `) + ` — ${message} `.length);
+  assert.match(span, /^`[^`]*`$/, `excerpt must be exactly one code span: ${span}`);
+  assert.ok(span.includes("[Fix it here](https://example.invalid/phish)"), "the link text is inside the span (inert), not after it");
+  assert.equal((rendered.match(/`/g) || []).length, 2, "only the two span delimiters remain");
+});
+
+test("I8 mirror: today's 36 live findings render unchanged, except a backtick inside an excerpt becomes '", async () => {
+  const { report } = await run({ args: { snapshot: path.join(HERE, "fixtures", "live-2026-12-21") }, now: NOW });
+  assert.equal(report.findings.length, 36);
+  let identical = 0;
+  let substituted = 0;
+  for (const f of report.findings) {
+    const rendered = i8Rendered(f);
+    if (!String(f.excerpt ?? "").includes("`")) {
+      assert.equal(rendered, I8_RULE_LINE(f));
+      identical += 1;
+    } else {
+      assert.equal(rendered, I8_RULE_LINE({ ...f, excerpt: f.excerpt.replace(/`/g, "'") }));
+      assert.match(rendered, /`[^`]*`$/);
+      substituted += 1;
+    }
+  }
+  assert.equal(identical + substituted, 36);
+  assert.ok(identical > 0 && substituted > 0, `identical=${identical} substituted=${substituted}`);
+});

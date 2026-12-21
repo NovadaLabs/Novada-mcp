@@ -31,6 +31,15 @@ import { fileURLToPath } from "node:url";
 import { sendDingTalk } from "../dingtalk/send.mjs";
 
 export const MAX_FINDING_LINES = 20;
+
+/**
+ * An excerpt is raw docs text. A backtick inside it would close the code span early and let any
+ * markdown after it (a link) render live in the alert, so each backtick becomes ' and the excerpt
+ * stays inside ONE code span (0.9.59 I8, RV-review F4).
+ */
+export function excerptCodeSpan(excerpt) {
+  return `\`${String(excerpt).replace(/`/g, "'")}\``;
+}
 export const SEND_TIMEOUT_MS = 15_000;
 
 export function isGitHubActions(env = process.env) {
@@ -78,7 +87,7 @@ export function buildMessage(report, { runUrl } = {}) {
     if (couldNotRun) lines.push("", "**有页面没抓到或解析失败（R5）——这些页面本次没有被检查，不能算正常。**");
     lines.push("");
     for (const f of findings.slice(0, MAX_FINDING_LINES)) {
-      lines.push(`- **${f.rule}** ${f.pagePath ?? f.page}${f.line ? `:${f.line}` : ""} — ${f.message}${f.excerpt ? ` \`${f.excerpt}\`` : ""}`);
+      lines.push(`- **${f.rule}** ${f.pagePath ?? f.page}${f.line ? `:${f.line}` : ""} — ${f.message}${f.excerpt ? ` ${excerptCodeSpan(f.excerpt)}` : ""}`);
     }
     if (findings.length > MAX_FINDING_LINES) lines.push(`- …另有 ${findings.length - MAX_FINDING_LINES} 处，见运行日志/附件`);
   }
