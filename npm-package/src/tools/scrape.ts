@@ -1944,7 +1944,8 @@ export function preflightScrape(
           `${broken.param}="${broken.value}" is a known-broken value for '${operation}' on '${platform}' ` +
           `(verified ${broken.verifiedOn}): ${broken.evidence}`,
         agent_instruction:
-          `Use ${broken.param}=${alternatives} instead — both are live-verified working for this operation. ` +
+          `Use ${broken.param}=${alternatives} instead — they worked for this operation in the live check of ${broken.verifiedOn}; ` +
+          `that is a dated result, not a current guarantee (check the tool description for an availability notice). ` +
           `This was rejected before any network call (no charge incurred); retrying with the same value will fail the same way every time.`,
         retryable: false,
         detail: `preflight:known_broken_param_value`,
