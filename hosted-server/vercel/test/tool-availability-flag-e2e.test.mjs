@@ -26,7 +26,7 @@ const ROOT = join(__dirname, "..");
 const DIST_SERVER = join(ROOT, "dist", "server.mjs");
 const KV_STUB = join(__dirname, "support", "kv-stub.mjs");
 const GOLDEN_TOOLSLIST = join(ROOT, "..", "scripts", "golden", "baseline", "toolslist-default.json");
-const FAKE_API_KEY = "e2eAvailabilityFlagKey0123456789"; // format-valid, never sent upstream
+const FAKE_API_KEY = "e2eAvailabilityFlagKey0123456789"; // format-valid, never sent upstream — gitleaks:allow — synthetic test fixture, not a real key
 
 /** The 29 tool names mcp.novada.com listed on 0.9.58 (tag v0.9.58 = 29a603e). Pinned: do not edit to make this pass. */
 const HOSTED_0958_NAMES = [

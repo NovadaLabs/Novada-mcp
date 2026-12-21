@@ -138,7 +138,7 @@ test("C2 mirror: strings that merely CONTAIN key / token / x-runs / placeholder 
   for (const s of [
     `mykey${fakeKey(20)}`, `keyboard${fakeKey(16)}`, `${fakeKey(10)}-api-key-${fakeKey(10)}`, `YOUR_KEY_${fakeKey(20)}`,
     `${fakeKey(12)}xxxx${fakeKey(12)}`, `token${fakeKey(8)}test${fakeKey(8)}`, `x${fakeKey(31)}`, `${fakeKey(16)}undefined`,
-    `Bearer${fakeKey(20)}`, `${fakeKey(20)}null`, "apikey_0123456789abcdefXYZ", "secret-sauce-0123456789",
+    `Bearer${fakeKey(20)}`, `${fakeKey(20)}null`, "apikey_0123456789abcdefXYZ", "secret-sauce-0123456789", // gitleaks:allow — synthetic mirror inputs, not real keys
   ]) {
     assert.equal(inspectPresentedCredential(s), null, s.slice(0, 12));
   }
