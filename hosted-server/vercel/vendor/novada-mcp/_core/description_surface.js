@@ -146,6 +146,12 @@ function shownAvailabilityFlag(toolName, today, flags) {
     const state = availabilityFlagState(flag, today);
     return state === "active" || state === "stale" ? { flag, state } : undefined;
 }
+/**
+ * 0.9.59 (I1): a present-tense "verified working" claim, e.g. the dedicated scrapers'
+ * "**Ops:** N verified-working ... operations". A shown flag says the opposite, so the
+ * claim is dropped from that tool's description ("N ... operations"); unflagged tools keep it.
+ */
+const VERIFIED_WORKING_CLAIM_RE = /\s?\bverified[- ]working\b/gi;
 function fallbackPhrase(flag) {
     return flag.fallback_hint ? `${flag.fallback_tool} ${flag.fallback_hint}` : flag.fallback_tool;
 }
@@ -164,7 +170,7 @@ export function renderAvailabilityNotice(toolName, description, today, flags = T
         ? `⚠️ Temporarily unavailable since ${flag.since}: ${flag.reason}.`
         : `⚠️ Flagged temporarily unavailable on ${flag.since}: ${flag.reason}. Not re-checked since, so it may work again.`;
     const alt = `{{sibling:${flag.fallback_tool}}} Working alternative: ${fallbackPhrase(flag)}.{{/sibling}}`;
-    return `${head}${alt}\n\n${description}`;
+    return `${head}${alt}\n\n${description.replace(VERIFIED_WORKING_CLAIM_RE, "")}`;
 }
 /**
  * The sentence appended to a flagged tool's failure agent_instruction, or

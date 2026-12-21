@@ -8,6 +8,45 @@ All notable changes are recorded here in reverse chronological order.
 
 ---
 
+## [0.9.59] — 2026-12-21
+
+A first call to the hosted endpoint with a missing, placeholder or wrong credential now gets a 401 that says what was wrong and where a Novada API key comes from. Six dedicated scraper tools that failed a live check carry a dated "temporarily unavailable" notice and name a working alternative. Tool names and counts are unchanged.
+
+### Changed
+- **Hosted (`mcp.novada.com`): auth errors on the first call say what was wrong and where the key comes from.**
+  - Every 401 names the credential it expects (a Novada API key, 32 hex characters) and the page it comes from (https://dashboard.novada.com/api-key/). This holds on `/mcp`, `/claude/mcp` and the OAuth consent page, from one constant.
+  - These values are recognised before any upstream check and are never sent to Novada: a documentation placeholder (`YOUR_KEY`, `<api-key>`, `${NOVADA_API_KEY}` and similar), a key wrapped in quotes or angle brackets, a doubled `Bearer`, another provider's key. The error names the problem without echoing the value.
+  - An Authorization header without the `Bearer ` scheme (a bare key, `Token …`, `Basic …`) is told that the prefix is missing. Nothing is sent upstream.
+  - An expired or unknown OAuth token, or a refresh token or authorization code sent as the Bearer value, gets "reconnect the connector". It is no longer sent to the account API.
+  - The 401 body carries `error.data.reject_reason`: `missing`, `placeholder`, `malformed`, `upstream_rejected` or `oauth_unknown`.
+- **Six dedicated scraper tools carry a dated availability notice (local and hosted).** `novada_scrape_yandex`, `novada_scrape_youtube`, `novada_scrape_instagram`, `novada_scrape_facebook`, `novada_scrape_tiktok` and `novada_scrape_perplexity` failed at least 4 of 5 calls in the 2026-12-21 hosted live check.
+  - Their descriptions start with "⚠️ Temporarily unavailable since 2026-12-21: <reason>." They name a working alternative (`novada_search` with a targeted query, or `novada_research` instead of Perplexity) when the surface lists it. After 30 days without a re-check the notice says "Not re-checked since, so it may work again."
+  - When one of them fails, the error's `agent_instruction` adds the same dated notice and the alternative. Caller-input errors are unchanged.
+  - Their descriptions no longer call their operations "verified-working". The `novada_scrape_yandex` errors no longer call `yandex.ru` "verified working".
+  - The tools stay registered and listed. Hosted `/mcp` lists the same 29 names as 0.9.58, `/claude/mcp` 4, ChatGPT 15.
+
+### Telemetry (hosted)
+- Auth-rejection rows record `reject_reason`. This needs the `mcp_events.reject_reason` column (`hosted-server/migrations/2026-12-21-mcp-events-reject-reason.sql`), applied before the deploy.
+- `initialize` rows carry the client name and version from the handshake. `tool_call` rows carry a client name derived from the User-Agent: never null, `unknown:<family>` when not recognised.
+- A rejected value that is not a Novada key (placeholder, OAuth-shaped, malformed) stores no HQ-decryptable identity.
+
+### Added (repository only, not in the npm package)
+- `monitoring/docs-drift/`: a weekly GitHub Actions check of the developer.novada.com AI/MCP pages against the repo (endpoint, auth form, tool counts). It sends a problems-only DingTalk alert and reports RED "could not run" when a page cannot be checked.
+- `scripts/metrics/first_call_metrics.py`: first-call success metrics M1–M3 from the telemetry exports (stdlib only).
+
+### Integration fixes on the release branch
+- I1: no "verified working" claim inside a flagged tool's description or errors.
+- I2: the `/claude/mcp` missing-credential text names the API-key page.
+- I3: a header without the `Bearer ` scheme is told the prefix is missing.
+- I4: the crash-loop test polls for its log lines instead of sleeping 2.5 s (test only).
+- I5: a malformed credential stores no HQ identity.
+- I6: the availability-notice tests hold on any date (test only).
+- I7: `scripts/check-hosted-drift.mjs` and the docs-drift scripts run when invoked through a symlinked path.
+- I8: a docs excerpt stays inside one code span in the DingTalk alert.
+- I9: source comments and the metrics output no longer point into the git-ignored `reports/` folder.
+
+---
+
 ## [0.9.58] — 2026-12-15
 
 Google's own verification, "unusual traffic" and consent pages are no longer returned as page content. `novada_research` now counts a source as read in full only when it quotes the page itself.

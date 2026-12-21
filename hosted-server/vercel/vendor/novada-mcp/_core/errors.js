@@ -968,11 +968,13 @@ export function classifyBusinessCode(code, msg) {
 // platform that can submit a request gets *some* actionable hint for code
 // 10000 from this ONE table, keyed by the catalog platform domain
 // (submitScrapeTask's `scraper_name` / submitSearchScrapeTask's `scraperName`).
-// Only the yandex.com ROW happens to carry a more specific, verified fix —
+// Only the yandex.com ROW happens to carry a more specific fix (0.9.59 I1: no
+// "verified working" claim: this text is shown AFTER a yandex call failed, and
+// TOOL_AVAILABILITY_FLAGS records yandex.ru failing 5 of 5 on 2026-12-21) —
 // adding a 17th platform needs a new row here (or falls through to the
 // default), never a new `if` branch at either call site.
 const SERP_CAPTURE_FAILED_HINTS = {
-    "yandex.com": "retry with a regional yandex_domain param (e.g. \"yandex.ru\" or \"yandex.com.tr\", both verified working) instead of \"yandex.com\", which is the variant most likely to fail SERP capture",
+    "yandex.com": "retry with a regional yandex_domain param (e.g. \"yandex.ru\" or \"yandex.com.tr\") instead of \"yandex.com\", which is the variant most likely to fail SERP capture",
     "google.com": "retry once; if it persists, try a different country param — this is usually a transient regional capture issue, not a bad query",
     "bing.com": "retry once; if it persists, try a different country param",
     "duckduckgo.com": "retry once; if it persists, try a different region (kl) param",
