@@ -47,7 +47,7 @@ from typing import NamedTuple
 SUCCESS = "ok"
 AUTH_FAILURES = frozenset({"INVALID_TOKEN", "MISSING_TOKEN"})
 M1_POOL_MIN_KEYS = 15
-M2_ELIGIBLE_AFTER_DAYS = 7
+M2_ELIGIBLE_AFTER_DAYS = 8  # first seen <= as_of-8: all 7 return days (+1..+7) are < as_of, i.e. inside the data (decisions.md #12)
 M2_RETURN_DAYS = (1, 7)  # inclusive day offsets after the first day
 M2_ROLLING_DAYS = 28
 M2_MIN_KEYS = 30

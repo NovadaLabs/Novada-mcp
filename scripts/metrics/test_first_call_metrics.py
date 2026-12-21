@@ -80,7 +80,7 @@ def base_fixture():
         f.add(k, "12-08", "ok")
     f.add(None, "12-10", "MISSING_TOKEN")          # keyless row: never a key
     # Week A 12-14..12-20
-    f.add("A1", "12-14", "ok"); f.add("A1", "12-20", "ok")  # eligible for M2 (12-14 = as_of-7), returns day +6
+    f.add("A1", "12-14", "ok"); f.add("A1", "12-20", "ok")  # NOT eligible for M2 (12-14 = as_of-7; day +7 = as_of is outside the data) - boundary mirror
     f.add("A2", "12-15", "ok"); f.add("A2", "12-21", "ok")  # 12-21 row is on as_of -> ignored
     f.add("A3", "12-16", "INVALID_TOKEN"); f.add("A4", "12-16", "INVALID_TOKEN")
     f.add("A5", "12-17", "API_DOWN")
@@ -145,13 +145,13 @@ class FirstCallMetricsTest(unittest.TestCase):
 
     def test_m2_eligibility_and_returns(self):
         m = self.r["M2_window"]
-        # eligible = first seen 10-01..12-14: OCT(2)+D(16)+C(6)+B(4)+A1 = 29 ; returned: OCT1, D01-05, C4, A1 = 8
+        # eligible = first seen 10-01..12-13 (as_of-8): OCT(2)+D(16)+C(6)+B(4) = 28 ; returned: OCT1, D01-05, C4 = 7 ; A1 (12-14) excluded
         self.assertEqual((m["first_day_to"], m["eligible_new_keys"], m["returned_with_success"]),
-                         ("2026-12-14", 29, 8))
+                         ("2026-12-13", 28, 7))
         roll = self.r["M2_rolling_4w"]
-        # rolling cohort 11-17..12-14: D(16)+C(6)+B(4)+A1 = 27 < 30 -> insufficient sample
+        # rolling cohort 11-16..12-13: D(16)+C(6)+B(4) = 26 < 30 -> insufficient sample
         self.assertEqual((roll["first_day_from"], roll["eligible_new_keys"], roll["returned_with_success"],
-                          roll["status"]), ("2026-11-17", 27, 7, fcm.INSUFFICIENT))
+                          roll["status"]), ("2026-11-16", 26, 6, fcm.INSUFFICIENT))
 
     def test_m3_counts_and_insufficient_sample(self):
         m = self.r["M3_rolling_28d"]
