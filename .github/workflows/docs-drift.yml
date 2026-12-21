@@ -1,0 +1,85 @@
+name: Docs Drift (DingTalk)
+
+# Weekly check that the public developer docs (developer.novada.com, AI/MCP
+# pages, English + 中文) still teach a set-up that works against the live
+# hosted server — credential in a header, not the URL; the served endpoint;
+# tool counts equal to the live surfaces computed from repo data.
+#   - implementation + rule table: monitoring/docs-drift/ (docs-drift.mjs, rules.mjs)
+#   - alert: monitoring/docs-drift/notify.mjs → monitoring/dingtalk/send.mjs
+#
+# Why: on 2026-10-13 the hosted server stopped reading credentials from the
+# URL, but the docs kept teaching `?apikey=` until 2026-12-19 — every new user
+# who followed them got 401 for ~2 months, and no monitor looked at the docs.
+#
+# Problems only (owner 2026-11-27): DingTalk hears about this check ONLY when
+# it is RED — drift found (exit 1) or could not run (exit 2: a page or the
+# page index was not fetched/parsed). "Could not run" is a problem, never
+# reported as healthy. A green run sends nothing.
+#
+# Needs no Novada API key: it reads public pages only (network allow-list in
+# monitoring/docs-drift/fetch-guard.mjs). Scheduled + manual only — not a PR
+# gate; the offline tests run in dingtalk-monitor-tests.yml.
+
+on:
+  workflow_dispatch: {}
+  schedule:
+    # Mondays 02:23 UTC = 10:23 Asia/Shanghai. Off-round minute, same
+    # anti-pile-up convention as the other scheduled workflows in this repo.
+    - cron: "23 2 * * 1"
+
+concurrency:
+  group: docs-drift
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  docs-drift:
+    name: "Docs drift (weekly)"
+    # Self-guard: only the canonical repo has the DingTalk secrets.
+    if: github.repository == 'NovadaLabs/Novada-mcp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check the docs
+        id: check
+        run: |
+          set +e
+          node monitoring/docs-drift/docs-drift.mjs --live --json-out docs-drift-report.json
+          code=$?
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Keep the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-drift-report
+          path: docs-drift-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      # Only when RED. An empty output (the check step never ran) is also != '0',
+      # so a broken run still alerts instead of passing silently.
+      - name: Alert DingTalk (problems only)
+        if: ${{ !cancelled() && steps.check.outputs.exit != '0' }}
+        env:
+          DINGTALK_WEBHOOK_URL: ${{ secrets.DINGTALK_WEBHOOK_URL }}
+          DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          DINGTALK_KEYWORD: ${{ secrets.DINGTALK_KEYWORD }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node monitoring/docs-drift/notify.mjs --report docs-drift-report.json
+
+      - name: Fail the run when RED
+        if: ${{ !cancelled() && steps.check.outputs.exit != '0' }}
+        run: |
+          echo "docs-drift exit=${{ steps.check.outputs.exit }} (1 = drift, 2 = could not run)"
+          exit 1

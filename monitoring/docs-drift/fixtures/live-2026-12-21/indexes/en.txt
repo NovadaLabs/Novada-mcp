@@ -1,0 +1,38 @@
+# AI
+
+> This index lists part of the site. The index for the whole site is at https://developer.novada.com/novada/llms.txt. Agents can also search and read this documentation through its [MCP server](https://developer.novada.com/novada/~gitbook/mcp).
+
+## Pages
+
+- [Get started](https://developer.novada.com/novada/ai/get-started.md)
+  - [Overview](https://developer.novada.com/novada/ai/get-started/overview.md)
+  - [Set up with an AI agent](https://developer.novada.com/novada/ai/get-started/set-up-with-an-ai-agent.md)
+- [MCP server](https://developer.novada.com/novada/ai/mcp-server.md)
+  - [Overview](https://developer.novada.com/novada/ai/mcp-server/overview.md)
+  - [Hosted — Quickstart](https://developer.novada.com/novada/ai/mcp-server/hosted-quickstart.md)
+  - [Hosted — Troubleshooting](https://developer.novada.com/novada/ai/mcp-server/hosted-troubleshooting.md)
+  - [Local — Quickstart](https://developer.novada.com/novada/ai/mcp-server/local-quickstart.md)
+  - [Local — Advanced configuration](https://developer.novada.com/novada/ai/mcp-server/local-advanced-configuration.md)
+  - [Tools reference](https://developer.novada.com/novada/ai/mcp-server/tools-reference.md)
+  - [Usage examples](https://developer.novada.com/novada/ai/mcp-server/usage-examples.md)
+  - [TOON format](https://developer.novada.com/novada/ai/mcp-server/toon-format.md)
+  - [FAQs](https://developer.novada.com/novada/ai/mcp-server/faqs.md)
+- [Integrations](https://developer.novada.com/novada/ai/integrations.md)
+  - [Overview](https://developer.novada.com/novada/ai/integrations/overview.md)
+  - [Claude Code](https://developer.novada.com/novada/ai/integrations/claude-code.md)
+  - [Claude Desktop](https://developer.novada.com/novada/ai/integrations/claude-desktop.md)
+  - [Cursor](https://developer.novada.com/novada/ai/integrations/cursor.md)
+  - [VS Code](https://developer.novada.com/novada/ai/integrations/vs-code.md)
+  - [Windsurf](https://developer.novada.com/novada/ai/integrations/windsurf.md)
+  - [LangChain](https://developer.novada.com/novada/ai/integrations/langchain.md)
+  - [LlamaIndex](https://developer.novada.com/novada/ai/integrations/llamaindex.md)
+  - [CrewAI](https://developer.novada.com/novada/ai/integrations/crewai.md)
+  - [OpenAI Agents SDK](https://developer.novada.com/novada/ai/integrations/openai-agents-sdk.md)
+  - [n8n](https://developer.novada.com/novada/ai/integrations/n8n.md)
+  - [ChatGPT & OpenAI API](https://developer.novada.com/novada/ai/integrations/chatgpt-and-openai-api.md)
+- [Use cases](https://developer.novada.com/novada/ai/use-cases.md)
+  - [Agent web access](https://developer.novada.com/novada/ai/use-cases/agent-web-access.md)
+  - [Deep research](https://developer.novada.com/novada/ai/use-cases/deep-research.md)
+  - [Data enrichment](https://developer.novada.com/novada/ai/use-cases/data-enrichment.md)
+  - [LLM grounding](https://developer.novada.com/novada/ai/use-cases/llm-grounding.md)
+  - [AI brand monitoring](https://developer.novada.com/novada/ai/use-cases/ai-brand-monitoring.md)

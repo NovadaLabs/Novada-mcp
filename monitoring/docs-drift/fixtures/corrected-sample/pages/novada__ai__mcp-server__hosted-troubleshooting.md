@@ -1,0 +1,12 @@
+> For the complete documentation index, see [llms.txt](https://developer.novada.com/novada/llms.txt). Markdown versions of documentation pages are available by appending `.md` to page URLs; this page is available as [Markdown](https://developer.novada.com/novada/ai/mcp-server/hosted-troubleshooting.md). Agents can also search and read this documentation through its [MCP server](https://developer.novada.com/novada/~gitbook/mcp).
+
+# Hosted — Troubleshooting
+
+The following table covers the four most common issues when connecting to `mcp.novada.com`.
+
+| Symptom                                                   | Likely cause and solution                                                                                                                                                                                                                                               |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tool calls fail immediately with an authentication error  | The key is not reaching the server. Confirm that it is set in the client's own configuration, as an `Authorization: Bearer` header, rather than only exported in the local shell. A remote HTTP configuration does not inherit local shell environment variables. |
+| The first request is slow, but later requests are fast    | This is expected for the first call in a local or hosted session while the client establishes the connection. If every call remains slow, check the network path to `mcp.novada.com` rather than the API key.                                                           |
+| The hosted endpoint returns `401 Unauthorized`            | The `Authorization: Bearer` header is malformed — commonly because the `Bearer` prefix is missing — or the key was regenerated in the dashboard. A key in the URL is never read and always returns 401.                                              |
+| Connection refused, or the client cannot reach the server | Some MCP clients do not support remote HTTP servers yet. Confirm that your client supports remote MCP and switch to [Local MCP](https://developer.novada.com/novada/ai/mcp-server/local-quickstart.md) if it does not.                                                  |
