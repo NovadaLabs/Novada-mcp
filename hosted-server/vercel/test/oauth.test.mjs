@@ -215,7 +215,9 @@ test("T04 validateRedirectUri: https + loopback-http accepted; everything else r
   }
   for (const uri of [
     "http://evil.com/cb",
-    "cursor://anysphere.cursor-mcp/callback",
+    // 0.9.59: cursor:// is now a NATIVE_REDIRECT_SCHEMES row (native-redirect-schemes.test.mjs);
+    // an off-table custom scheme is still rejected.
+    "cursor-evil://anysphere.cursor-mcp/callback",
     "myapp://cb",
     "javascript:alert(1)",
     "https://a.com/cb#frag",
@@ -338,7 +340,7 @@ test("T11 register rejections: bad/custom-scheme/empty redirect_uris, unsupporte
   const url = "https://mcp.novada.com/register";
   const cases = [
     [postJson(url, { redirect_uris: ["http://evil.com/cb"] }), "invalid_redirect_uri"],
-    [postJson(url, { redirect_uris: ["cursor://cb"] }), "invalid_redirect_uri"],
+    [postJson(url, { redirect_uris: ["myapp://cb"] }), "invalid_redirect_uri"], // off-table custom scheme (cursor:// is allow-listed since 0.9.59)
     [postJson(url, { redirect_uris: [] }), "invalid_redirect_uri"],
     // >2048 chars: valid https shape, but over the KV-flood length cap.
     [postJson(url, { redirect_uris: ["https://a.com/" + "x".repeat(2048)] }), "invalid_redirect_uri"],
