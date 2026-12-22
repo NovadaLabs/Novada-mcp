@@ -127,7 +127,7 @@
  * Exit codes: 0 = no drift, 1 = drift detected or manifest/parse error.
  */
 
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -265,7 +265,7 @@ const RUNTIME_FILTER_PATTERN = /\.filter\(\s*t\s*=>\s*!HOSTED_HIDDEN\.has\(t\.na
  * names — both indicate the source file's shape changed and this script's anchors need
  * updating, not a real "0 tools" result.
  */
-function extractToolNames(source, startAnchor, endAnchor, label) {
+export function extractToolNames(source, startAnchor, endAnchor, label) {
   const startIdx = source.indexOf(startAnchor);
   if (startIdx === -1) {
     throw new Error(
@@ -291,12 +291,12 @@ function extractToolNames(source, startAnchor, endAnchor, label) {
   return names;
 }
 
-function loadSurfacesManifest() {
+export function loadSurfacesManifest() {
   const raw = readFileSync(SURFACES_PATH, "utf8");
   return JSON.parse(raw);
 }
 
-function getManifestSurfaceTools(manifest, surfaceName) {
+export function getManifestSurfaceTools(manifest, surfaceName) {
   const surface = manifest?.surfaces?.[surfaceName];
   if (!surface || !Array.isArray(surface.tools)) {
     throw new Error(
@@ -392,7 +392,7 @@ function loadPlatformScraperToolNames() {
  * registry.ts's hand-written entries UNION the platform-scraper family recovered from
  * their own config files (see loadPlatformScraperToolNames above).
  */
-function loadRegisteredToolNames() {
+export function loadRegisteredToolNames() {
   const src = readFileSync(REGISTRY_PATH, "utf8");
   const handWritten = extractToolNames(
     src,
@@ -405,7 +405,7 @@ function loadRegisteredToolNames() {
 }
 
 /** The LIVE mcp.ts HOSTED_HIDDEN set, read straight off disk (see file header for why text-parsed). */
-function loadHostedHiddenNames() {
+export function loadHostedHiddenNames() {
   // B6 (#44): mcp.ts no longer carries a literal `HOSTED_HIDDEN = new Set([...])` —
   // it imports HOSTED_HIDDEN_TOOLS from discover.ts and derives
   // `new Set(HOSTED_HIDDEN_TOOLS)`. Read the ONE canonical list directly.
@@ -787,4 +787,16 @@ function main() {
   console.log("[check-hosted-drift] OK — hosted surface is not drifting.");
 }
 
-main();
+// Run the gate only when executed directly (`node scripts/check-hosted-drift.mjs`).
+// The loaders above are exported for monitoring/docs-drift/surface-counts.mjs,
+// which reads the same registry/surface data instead of keeping its own copy.
+// 0.9.59 (I7, RV-review F3): compare REALPATHS on both sides. argv[1] is not resolved through
+// symlinks (macOS /tmp -> /private/tmp, a symlinked checkout) but import.meta.url is, so a raw
+// compare skipped main() and exited 0 with no output.
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+if (invokedDirectly()) {
+  main();
+}

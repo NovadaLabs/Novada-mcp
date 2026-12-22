@@ -1561,3 +1561,99 @@ export const WORKING_PLATFORM_NAMES: string[] = SCRAPER_CATALOG
  *  reachable but documented/warned as broken, not genuinely "supported"). */
 export const WORKING_OP_COUNT: number = SCRAPER_CATALOG
   .reduce((sum, p) => sum + p.ops.filter((op) => op.status === "ok").length, 0);
+
+// ─── Tool-level availability flags (D4, 2026-12-21) ─────────────────────────
+// The LISTED-BUT-FLAGGED state. `status` above is per operation and, once
+// every op of a platform is "backend_broken", the platform tool is removed
+// from the listing (platform_scraper.ts's hasAnyWorkingOp). This table is the
+// softer, tool-level state between "ok" and "removed": the tool stays
+// registered and listed (the hosted tool name set does not change), but its
+// description carries a dated "temporarily unavailable" notice and its
+// failures name a working alternative. One row per flagged tool; rendering
+// lives in _core/description_surface.ts (availabilityFlagState /
+// renderAvailabilityNotice / availabilityFallbackInstruction) and is applied
+// at the two existing choke points in core.ts (buildToolsForSurface for the
+// description, dispatch for the failure agent_instruction).
+//
+// A row is set ONLY from a recorded live check: the standard input failed at
+// least 4 of 5 calls on the hosted endpoint. Evidence for every row: the
+// 2026-12-21 hosted live check, 5 calls per tool with its fixed standard input
+// (yandex, youtube, perplexity 5/5 failed; instagram, facebook, tiktok 4/5;
+// per-tool counts pinned in tests/tools/tool-availability-flag.test.ts).
+// Remove the row when a re-check passes. `since` is compared with the current UTC date at runtime:
+// a future date is treated as a data error (row ignored), and a row older
+// than AVAILABILITY_FLAG_STALE_AFTER_DAYS is still shown, but worded as
+// "not re-checked since" (see availabilityFlagState).
+
+export interface ToolAvailabilityFlag {
+  /** Registered MCP tool name, e.g. "novada_scrape_yandex". */
+  tool: string;
+  /** UTC date (YYYY-MM-DD) of the live check that set the flag. */
+  since: string;
+  /** Failed calls out of the 5 standard-input calls of that live check (>= AVAILABILITY_FLAG_MIN_FAILURES_OF_5). */
+  failures_of_5: number;
+  /** One evidence-based clause: which operation, how many failures, which error. */
+  reason: string;
+  /** A tool listed on the same surfaces that returns comparable data. Never itself flagged. */
+  fallback_tool: string;
+  /** Optional short how-to for the fallback, e.g. 'with engine="yandex"'. */
+  fallback_hint?: string;
+}
+
+/** A tool is flagged only when its standard input failed at least this many of 5 live calls. */
+export const AVAILABILITY_FLAG_MIN_FAILURES_OF_5 = 4;
+
+/** Days after `since` at which a flag is worded as possibly outdated. */
+export const AVAILABILITY_FLAG_STALE_AFTER_DAYS = 30;
+
+export const TOOL_AVAILABILITY_FLAGS: readonly ToolAvailabilityFlag[] = [
+  // Live check 2026-12-21, hosted 0.9.58, fixed standard inputs (12-14 Q-line), 5 calls each.
+  {
+    tool: "novada_scrape_yandex",
+    since: "2026-12-21",
+    failures_of_5: 5,
+    reason: "web_search (yandex_domain 'yandex.ru') failed 5 of 5 live calls with upstream code 10000, serp capture failed",
+    fallback_tool: "novada_search",
+    fallback_hint: "with engine 'google' or 'duckduckgo'",
+  },
+  {
+    tool: "novada_scrape_youtube",
+    since: "2026-12-21",
+    failures_of_5: 5,
+    reason: "channel_by_url failed 5 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN)",
+    fallback_tool: "novada_search",
+    fallback_hint: "with a 'site:youtube.com' query (links and snippets only)",
+  },
+  {
+    tool: "novada_scrape_instagram",
+    since: "2026-12-21",
+    failures_of_5: 4,
+    reason: "profile_by_username failed 4 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN)",
+    fallback_tool: "novada_search",
+    fallback_hint: "with a 'site:instagram.com' query (links and snippets only)",
+  },
+  {
+    tool: "novada_scrape_facebook",
+    since: "2026-12-21",
+    failures_of_5: 4,
+    reason: "profile_by_url failed 4 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN)",
+    fallback_tool: "novada_search",
+    fallback_hint: "with a 'site:facebook.com' query (links and snippets only)",
+  },
+  {
+    tool: "novada_scrape_tiktok",
+    since: "2026-12-21",
+    failures_of_5: 4,
+    reason: "profile_by_url failed 4 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN)",
+    fallback_tool: "novada_search",
+    fallback_hint: "with a 'site:tiktok.com' query (links and snippets only)",
+  },
+  {
+    tool: "novada_scrape_perplexity",
+    since: "2026-12-21",
+    failures_of_5: 5,
+    reason: "answer_by_search_term failed 5 of 5 live calls with upstream code 11007, scene rejected",
+    fallback_tool: "novada_research",
+    fallback_hint: "for a sourced answer to the same question",
+  },
+];

@@ -19,7 +19,7 @@
 import { novadaSearch, novadaExtract, novadaCrawl, novadaResearch, novadaMap, novadaSiteCopy, novadaProxy, novadaScrape, novadaVerify, novadaBrowser, novadaDiscover, novadaBrowserFlow, novadaAiMonitor, novadaMonitor, validateMonitorParams, validateSearchParams, validateExtractParams, validateCrawlParams, validateResearchParams, validateMapParams, validateSiteCopyParams, validateProxyParams, PROXY_ALIAS_MAP, validateScrapeParams, validateVerifyParams, validateBrowserParams, validateDiscoverParams, validateBrowserFlowParams, REGISTERED_TOOL_NAMES, TOOL_REGISTRY, } from "./tools/index.js";
 import { PLATFORM_SCRAPER_DEFS, PLATFORM_SCRAPER_HANDLERS, PLATFORM_SCRAPER_TOOLS } from "./tools/platform_scrapers.js";
 import { WORKING_PLATFORM_NAMES, WORKING_PLATFORM_DOMAINS, WORKING_OP_COUNT, SCRAPER_CATALOG } from "./data/scraper_catalog.js";
-import { renderDescriptionForSurface, renderInputSchemaForSurface } from "./_core/description_surface.js";
+import { renderDescriptionForSurface, renderInputSchemaForSurface, renderAvailabilityNotice, withAvailabilityFallback, utcDateString, } from "./_core/description_surface.js";
 import { currentFetchPolicy, withFetchPolicy, DIRECT_FETCH_POLICY, neutralizePolicyError } from "./utils/fetch-policy.js";
 import { makeNovadaError, NovadaErrorCode } from "./_core/errors.js";
 import { plainExtract, plainCrawl, plainMap, plainAccount } from "./tools/plain_reader.js";
@@ -660,12 +660,21 @@ const _TITLE_BY_NAME = new Map(TOOL_REGISTRY.map((t) => [t.name, t.title]));
  * surface — add/adjust the `{{sibling:}}` markup once in _TOOL_DEFINITIONS
  * above instead.
  */
-export function buildToolsForSurface(availableForSiblingMentions, runtime) {
+export function buildToolsForSurface(availableForSiblingMentions, runtime, 
+// 0.9.59 I11 (RV-review R2-1): the MCP Registry listing (scripts/gen-server-json.mjs) passes
+// `availabilityFlags: []` so server.json carries no dated notice and never changes with the
+// clock. Omitted = the committed TOOL_AVAILABILITY_FLAGS (every tools/list surface).
+opts = {}) {
+    // D4 (2026-12-21): a tool with a TOOL_AVAILABILITY_FLAGS row (data/scraper_catalog.ts)
+    // gets its dated "temporarily unavailable" notice here, BEFORE the surface render,
+    // so the notice's {{sibling:}} fallback span resolves per surface like any other.
+    // The filter above is untouched: a flagged tool stays listed.
+    const today = utcDateString();
     return _TOOL_DEFINITIONS
         .filter((t) => REGISTERED_TOOL_NAMES.has(t.name))
         .map((t) => ({
         ...t,
-        description: renderDescriptionForSurface(t.description, availableForSiblingMentions, runtime),
+        description: renderDescriptionForSurface(renderAvailabilityNotice(t.name, t.description, today, opts.availabilityFlags), availableForSiblingMentions, runtime),
         inputSchema: renderInputSchemaForSurface(t.name, t.inputSchema, availableForSiblingMentions, runtime),
         title: _TITLE_BY_NAME.get(t.name) ?? t.name,
     }));
@@ -793,7 +802,22 @@ const DIRECT_POLICY_HANDLERS = {
         return plainAccount(validateAccountParams({ section: "balance", ...args }), apiKey);
     },
 };
+/**
+ * Routes one tool call. D4 (2026-12-21): the ONE failure choke point for
+ * TOOL_AVAILABILITY_FLAGS — a flagged tool's thrown NovadaError gets its
+ * agent_instruction extended with the working alternative (only when that
+ * alternative is visible on the calling surface). Everything else, including
+ * every unflagged tool and every successful result, passes through unchanged.
+ */
 export async function dispatch(name, args, apiKey, ctx) {
+    try {
+        return await dispatchTool(name, args, apiKey, ctx);
+    }
+    catch (error) {
+        throw withAvailabilityFallback(name, error, { visibleTools: ctx?.visibleTools });
+    }
+}
+async function dispatchTool(name, args, apiKey, ctx) {
     const onProgress = ctx?.onProgress;
     // Coerce form-playground stringified numbers/booleans ("num":"3") against
     // this tool's OWN advertised schema BEFORE any validator below sees args —

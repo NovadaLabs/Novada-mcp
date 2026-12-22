@@ -252,6 +252,8 @@ function classifyScraperHttpStatus(error: AxiosError, taskId: string | undefined
 export interface ScraperSubmitContext {
   scraperName: string;
   scraperId: string;
+  /** 0.9.59 I13: the operation params sent, so a code-10000 hint can follow e.g. yandex_domain. */
+  params?: Readonly<Record<string, unknown>>;
 }
 
 /** HTTP statuses whose class is decided by the status alone — a body never overrides them. */
@@ -309,7 +311,7 @@ export function scrapeLocalHttpBodyError(
   }
   if (STATUS_DECIDED_HTTP.has(error.response?.status ?? 0)) return null;
 
-  const fromTable = scraperEnvelopeError(code, upstreamMsg, submitCtx.scraperName, submitCtx.scraperId);
+  const fromTable = scraperEnvelopeError(code, upstreamMsg, submitCtx.scraperName, submitCtx.scraperId, submitCtx.params);
   if (fromTable instanceof NovadaError) return fromTable;
   return new NovadaError({
     code: statusClassified.code,
@@ -395,6 +397,7 @@ function scraperEnvelopeError(
   rawUpstreamMsg: string | undefined,
   scraper_name: string,
   scraper_id: string,
+  requestParams?: Readonly<Record<string, unknown>>,
 ): Error {
   // Round 2 (review F3): THE one place an untrusted upstream msg is capped —
   // every wire shape (HTTP 200, non-2xx submit, poll 11007) passes through here.
@@ -446,7 +449,7 @@ function scraperEnvelopeError(
   if (code === 10000) {
     return makeNovadaError(
       NovadaErrorCode.API_DOWN,
-      `Scraper error (code 10000): ${sanitizeServerMsg(msg)} — ${serpCaptureFailedHint(scraper_name)}.`,
+      `Scraper error (code 10000): ${sanitizeServerMsg(msg)} — ${serpCaptureFailedHint(scraper_name, requestParams)}.`,
       "code 10000",
       10000,
     );
@@ -560,7 +563,7 @@ export async function submitScrapeTask(
   const body = resp.data as SubmitApiResponse;
 
   if (body.code !== 0) {
-    throw scraperEnvelopeError(body.code, body.msg, scraper_name, scraper_id);
+    throw scraperEnvelopeError(body.code, body.msg, scraper_name, scraper_id, params);
   }
 
   // Real upstream shapes (verified live 2026-07-04 against scraper.novada.com/request):
@@ -1944,7 +1947,8 @@ export function preflightScrape(
           `${broken.param}="${broken.value}" is a known-broken value for '${operation}' on '${platform}' ` +
           `(verified ${broken.verifiedOn}): ${broken.evidence}`,
         agent_instruction:
-          `Use ${broken.param}=${alternatives} instead — both are live-verified working for this operation. ` +
+          `Use ${broken.param}=${alternatives} instead — they worked for this operation in the live check of ${broken.verifiedOn}; ` +
+          `that is a dated result, not a current guarantee (check the tool description for an availability notice). ` +
           `This was rejected before any network call (no charge incurred); retrying with the same value will fail the same way every time.`,
         retryable: false,
         detail: `preflight:known_broken_param_value`,
@@ -2321,7 +2325,7 @@ export async function novadaScrape(params: ScrapeEngineParams, apiKey: string): 
         // context lets an envelope body ({code,msg}) be read via the shared
         // table (0.9.53 lane S) — classified here, OUTSIDE the transient-retry
         // wrapper, so it never adds a second submit.
-        throw classifyScraperHttpError(error, undefined, { scraperName: platform, scraperId: operation });
+        throw classifyScraperHttpError(error, undefined, { scraperName: platform, scraperId: operation, params: opParams as Record<string, unknown> });
       }
       throw error;
     }

@@ -21,6 +21,14 @@ on:
       - "hosted-server/scripts/golden/baseline/**"
       - "npm-package/src/config.ts"
       - "monitoring/report/notify-dingtalk-layer-d*.mjs"
+      # docs-drift job below: its tests also read the surface data and the drift loaders
+      - "monitoring/docs-drift/**"
+      - ".github/workflows/docs-drift.yml"
+      - "config/surfaces.json"
+      - "hosted-server/vercel/api/_surface.ts"
+      - "scripts/check-hosted-drift.mjs"
+      - "npm-package/src/tools/**"
+      - "npm-package/src/data/scraper_catalog.ts"
   pull_request:
     branches: [main]
     paths:
@@ -30,6 +38,14 @@ on:
       - "hosted-server/scripts/golden/baseline/**"
       - "npm-package/src/config.ts"
       - "monitoring/report/notify-dingtalk-layer-d*.mjs"
+      # docs-drift job below: its tests also read the surface data and the drift loaders
+      - "monitoring/docs-drift/**"
+      - ".github/workflows/docs-drift.yml"
+      - "config/surfaces.json"
+      - "hosted-server/vercel/api/_surface.ts"
+      - "scripts/check-hosted-drift.mjs"
+      - "npm-package/src/tools/**"
+      - "npm-package/src/data/scraper_catalog.ts"
   workflow_dispatch: {}
 
 permissions:
@@ -54,3 +70,19 @@ jobs:
       - name: Self-test — Layer D DingTalk summary
         if: ${{ !cancelled() }}
         run: node monitoring/report/notify-dingtalk-layer-d.selftest.mjs
+
+  # Weekly docs-drift check (docs-drift.yml) — offline tests only: rule table
+  # positives/mirrors, today's frozen docs snapshot RED, corrected sample GREEN,
+  # network-failure → "could not run" → DingTalk (mocked). No network, no secrets.
+  docs-drift-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Test (node --test monitoring/docs-drift)
+        run: node --test monitoring/docs-drift/*.test.mjs

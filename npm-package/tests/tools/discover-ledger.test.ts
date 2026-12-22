@@ -21,7 +21,7 @@ const COST_NOT_REPORTED_LITERAL = "not reported (backend ③)";
  * in the free-text description in between.
  */
 function parseToolRows(markdown: string): Array<{ name: string; ledger: string; cost: string }> {
-  const ROW_RE = /^\|\s*`(novada_[a-z_]+)`\s*\|.*\|\s*(wallet|capture|mixed|none|unset)\s*\|\s*(free|not reported \(backend ③\))\s*\|\s*(?:✅ active|🔜 todo)\s*\|$/;
+  const ROW_RE = /^\|\s*`(novada_[a-z_]+)`\s*\|.*\|\s*(wallet|capture|mixed|none|unset)\s*\|\s*(free|not reported \(backend ③\))\s*\|\s*(?:✅ active|🔜 todo|⚠️ flagged since \d{4}-\d{2}-\d{2}|⚠️ flagged on \d{4}-\d{2}-\d{2}, not re-checked)\s*\|$/;
   const rows: Array<{ name: string; ledger: string; cost: string }> = [];
   for (const line of markdown.split("\n")) {
     const m = ROW_RE.exec(line.trim());

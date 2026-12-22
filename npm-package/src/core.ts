@@ -51,7 +51,14 @@ import {
 } from "./tools/index.js";
 import { PLATFORM_SCRAPER_DEFS, PLATFORM_SCRAPER_HANDLERS, PLATFORM_SCRAPER_TOOLS } from "./tools/platform_scrapers.js";
 import { WORKING_PLATFORM_NAMES, WORKING_PLATFORM_DOMAINS, WORKING_OP_COUNT, SCRAPER_CATALOG } from "./data/scraper_catalog.js";
-import { renderDescriptionForSurface, renderInputSchemaForSurface, type ServingRuntime } from "./_core/description_surface.js";
+import {
+  renderDescriptionForSurface,
+  renderInputSchemaForSurface,
+  renderAvailabilityNotice,
+  withAvailabilityFallback,
+  utcDateString,
+  type ServingRuntime,
+} from "./_core/description_surface.js";
 import { currentFetchPolicy, withFetchPolicy, DIRECT_FETCH_POLICY, neutralizePolicyError } from "./utils/fetch-policy.js";
 import { makeNovadaError, NovadaErrorCode } from "./_core/errors.js";
 import { plainExtract, plainCrawl, plainMap, plainAccount } from "./tools/plain_reader.js";
@@ -781,12 +788,24 @@ const _TITLE_BY_NAME: ReadonlyMap<string, string> = new Map(TOOL_REGISTRY.map((t
  * surface — add/adjust the `{{sibling:}}` markup once in _TOOL_DEFINITIONS
  * above instead.
  */
-export function buildToolsForSurface(availableForSiblingMentions: ReadonlySet<string>, runtime: ServingRuntime) {
+export function buildToolsForSurface(
+  availableForSiblingMentions: ReadonlySet<string>,
+  runtime: ServingRuntime,
+  // 0.9.59 I11 (RV-review R2-1): the MCP Registry listing (scripts/gen-server-json.mjs) passes
+  // `availabilityFlags: []` so server.json carries no dated notice and never changes with the
+  // clock. Omitted = the committed TOOL_AVAILABILITY_FLAGS (every tools/list surface).
+  opts: { availabilityFlags?: Parameters<typeof renderAvailabilityNotice>[3] } = {},
+) {
+  // D4 (2026-12-21): a tool with a TOOL_AVAILABILITY_FLAGS row (data/scraper_catalog.ts)
+  // gets its dated "temporarily unavailable" notice here, BEFORE the surface render,
+  // so the notice's {{sibling:}} fallback span resolves per surface like any other.
+  // The filter above is untouched: a flagged tool stays listed.
+  const today = utcDateString();
   return _TOOL_DEFINITIONS
     .filter((t) => REGISTERED_TOOL_NAMES.has(t.name))
     .map((t) => ({
       ...t,
-      description: renderDescriptionForSurface(t.description, availableForSiblingMentions, runtime),
+      description: renderDescriptionForSurface(renderAvailabilityNotice(t.name, t.description, today, opts.availabilityFlags), availableForSiblingMentions, runtime),
       inputSchema: renderInputSchemaForSurface(t.name, t.inputSchema, availableForSiblingMentions, runtime),
       title: _TITLE_BY_NAME.get(t.name) ?? t.name,
     }));
@@ -928,7 +947,29 @@ const DIRECT_POLICY_HANDLERS: Readonly<Record<string, (args: Record<string, unkn
   },
 };
 
+/**
+ * Routes one tool call. D4 (2026-12-21): the ONE failure choke point for
+ * TOOL_AVAILABILITY_FLAGS — a flagged tool's thrown NovadaError gets its
+ * agent_instruction extended with the working alternative (only when that
+ * alternative is visible on the calling surface). Everything else, including
+ * every unflagged tool and every successful result, passes through unchanged.
+ */
 export async function dispatch(
+  name: string,
+  args: Record<string, unknown>,
+  apiKey?: string,
+  ctx?: DispatchContext,
+): Promise<string> {
+  try {
+    return await dispatchTool(name, args, apiKey, ctx);
+  } catch (error) {
+    throw withAvailabilityFallback(name, error, { visibleTools: ctx?.visibleTools });
+  }
+}
+
+type DispatchContext = Parameters<typeof dispatchTool>[3];
+
+async function dispatchTool(
   name: string,
   args: Record<string, unknown>,
   apiKey?: string,

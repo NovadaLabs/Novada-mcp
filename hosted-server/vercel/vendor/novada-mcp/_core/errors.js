@@ -968,21 +968,45 @@ export function classifyBusinessCode(code, msg) {
 // platform that can submit a request gets *some* actionable hint for code
 // 10000 from this ONE table, keyed by the catalog platform domain
 // (submitScrapeTask's `scraper_name` / submitSearchScrapeTask's `scraperName`).
-// Only the yandex.com ROW happens to carry a more specific, verified fix —
+// Only the yandex.com ROW happens to carry a more specific fix (0.9.59 I1: no
+// "verified working" claim: this text is shown AFTER a yandex call failed, and
+// TOOL_AVAILABILITY_FLAGS records yandex.ru failing 5 of 5 on 2026-12-21) —
 // adding a 17th platform needs a new row here (or falls through to the
 // default), never a new `if` branch at either call site.
 const SERP_CAPTURE_FAILED_HINTS = {
-    "yandex.com": "retry with a regional yandex_domain param (e.g. \"yandex.ru\" or \"yandex.com.tr\", both verified working) instead of \"yandex.com\", which is the variant most likely to fail SERP capture",
+    "yandex.com": "retry with a regional yandex_domain param (e.g. \"yandex.ru\" or \"yandex.com.tr\") instead of \"yandex.com\", which is the variant most likely to fail SERP capture",
     "google.com": "retry once; if it persists, try a different country param — this is usually a transient regional capture issue, not a bad query",
     "bing.com": "retry once; if it persists, try a different country param",
     "duckduckgo.com": "retry once; if it persists, try a different region (kl) param",
 };
 const DEFAULT_SERP_CAPTURE_FAILED_HINT = "retry once; if it persists, try a different country/region param for this platform, or try novada_extract as an alternative";
 /**
- * Per-platform agent_instruction hint for upstream business code 10000. See the
- * table's doc comment above for the class rule this implements.
+ * 0.9.59 I13 (RV-review R2-3): a row that is about ONE regional variant of a
+ * platform (yandex.com's row tells the caller to move off "yandex.com") applies
+ * only when the request names that variant — or names none, keeping the
+ * pre-0.9.59 behaviour for callers without the param (novada_search sends no
+ * yandex_domain). A request whose param names another variant (yandex.ru,
+ * yandex.com.tr, …) gets `otherVariant`, which states what failed and leaves the
+ * next step to the agent_instruction (API_DOWN's retry line, or the availability
+ * flag's fallback sentence). Extend with a row, never an `if` at a call site.
  */
-export function serpCaptureFailedHint(scraperDomain) {
+const SERP_CAPTURE_VARIANT_ROWS = {
+    "yandex.com": {
+        param: "yandex_domain",
+        otherVariant: "Yandex returned no results page for the yandex_domain in this request; this is an upstream capture failure, not a bad query",
+    },
+};
+/**
+ * Per-platform agent_instruction hint for upstream business code 10000. See the
+ * table's doc comment above for the class rule this implements; `requestParams`
+ * (the operation params the caller sent) selects a variant row, see SERP_CAPTURE_VARIANT_ROWS.
+ */
+export function serpCaptureFailedHint(scraperDomain, requestParams) {
+    const variantRow = SERP_CAPTURE_VARIANT_ROWS[scraperDomain];
+    const sent = variantRow ? requestParams?.[variantRow.param] : undefined;
+    if (variantRow && typeof sent === "string" && sent.trim().toLowerCase() !== scraperDomain) {
+        return variantRow.otherVariant;
+    }
     return SERP_CAPTURE_FAILED_HINTS[scraperDomain] ?? DEFAULT_SERP_CAPTURE_FAILED_HINT;
 }
 /**

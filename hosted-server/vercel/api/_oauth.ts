@@ -129,6 +129,8 @@ const REGISTER_RATE_LIMIT_PER_MIN = 10;
 const GRANT_RATE_LIMIT_PER_MIN = 20;
 
 const MAX_REDIRECT_URIS = 10;
+/** Per-URI cap — closes a KV-storage flood vector (registrations persist 180 days). */
+const MAX_REDIRECT_URI_CHARS = 2048;
 const MAX_CLIENT_NAME_CHARS = 100;
 /** Defensive ceiling on client_id lookups — UUIDs are 36 chars; anything huge
  *  is garbage and must not become an oversized KV key. */
@@ -174,10 +176,102 @@ export function mintToken(
 }
 
 /**
- * Redirect-URI policy (Firecrawl parity): HTTPS on any host, or plain HTTP
- * strictly on localhost / 127.0.0.1 loopback. Fragments are forbidden
- * (RFC 6749 §3.1.2). Custom schemes (cursor://, myapp://) and javascript: are
- * rejected. Exact-match against the registration happens at authorize time.
+ * Native-app redirect callbacks — RFC 8252 §7.1 private-use URI scheme
+ * redirects a client may register. ONE table, read by validateRedirectUri
+ * (registration), buildAuthorizeCsp (the consent page's form-action), the
+ * consent page wording and every /register rejection text. Closed allow-list,
+ * and each row is PINNED to its client's exact callback host and path: under an
+ * app scheme every other URI is an app deeplink (e.g. an MCP-install link), and
+ * this server must never become a redirector into those (0.9.59 review R4-1).
+ * Only a query may follow the pinned callback. Adding a client = adding a row,
+ * with the evidence of its real callback; a changed callback = editing the row.
+ *
+ * RFC 8252 §8.4 says a server SHOULD reject private-use schemes that contain no
+ * period (not reverse-DNS). `cursor` has none and is accepted deliberately, for
+ * interoperability (0.9.59 decision 53): the list is closed and pinned, PKCE
+ * S256 is mandatory (§8.1), every grant passes the consent page (§8.6), and the
+ * code is bound to the exact registered URI. Row shape is checked at module
+ * load: lowercase RFC 3986 scheme (SAFE_SCHEME_RE) that is no web/script scheme
+ * (FORBIDDEN_NATIVE_SCHEMES), lowercase host (SAFE_HOST_RE), absolute path with
+ * no "?", "#" or whitespace (SAFE_PATH_RE); a malformed row is ignored
+ * everywhere (fail closed). test/native-redirect-schemes.test.mjs pins the table.
+ */
+export interface NativeRedirectScheme {
+  /** Lowercase URI scheme, without the ":" (e.g. "cursor"). */
+  readonly scheme: string;
+  /** The callback's exact host (lowercase, no port, no userinfo). */
+  readonly host: string;
+  /** The callback's exact path (starts with "/"; a query may follow it). */
+  readonly path: string;
+  /** The client whose OAuth callback this is. */
+  readonly client: string;
+  /** What proves the client's real callback uses it. */
+  readonly evidence: string;
+  /** Date the row was added (YYYY-MM-DD). */
+  readonly since: string;
+}
+
+export const NATIVE_REDIRECT_SCHEMES: readonly NativeRedirectScheme[] = Object.freeze([
+  Object.freeze({ scheme: "cursor", host: "anysphere.cursor-mcp", path: "/oauth/callback", client: "Cursor", evidence: "Cursor 2.5.25 callback cursor://anysphere.cursor-mcp/oauth/callback, real-device test 2026-12-22", since: "2026-12-22" }),
+]);
+
+/** RFC 3986 scheme syntax, lowercase only — also guarantees no CSP punctuation
+ *  (space ; , ') can reach the form-action header through a row. */
+const SAFE_SCHEME_RE = /^[a-z][a-z0-9+.-]{0,31}$/;
+/** Web, script and browser-internal schemes — never a native-app row. */
+const FORBIDDEN_NATIVE_SCHEMES: ReadonlySet<string> = new Set([
+  "http", "https", "ws", "wss", "ftp", "file", "javascript", "data", "vbscript",
+  "blob", "about", "filesystem", "view-source", "chrome", "intent",
+]);
+/** A row's host: lowercase DNS-style labels only (no port, userinfo, brackets). */
+const SAFE_HOST_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
+/** A row's path: "/" + RFC 3986 path characters — never "?", "#" or whitespace. */
+const SAFE_PATH_RE = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%\/-]*$/;
+/** scheme → row, for the rows that pass every shape rule above (fail closed). */
+const NATIVE_SCHEME_ROWS: ReadonlyMap<string, NativeRedirectScheme> = new Map(
+  NATIVE_REDIRECT_SCHEMES
+    .filter((r) => SAFE_SCHEME_RE.test(r.scheme) && !FORBIDDEN_NATIVE_SCHEMES.has(r.scheme)
+      && SAFE_HOST_RE.test(r.host) && SAFE_PATH_RE.test(r.path))
+    .map((r) => [r.scheme, r] as const),
+);
+/** Whitespace or control characters: the URL parser silently drops some of
+ *  them, so a native-app URI carrying any is rejected outright. */
+const NATIVE_URI_FORBIDDEN_CHARS_RE = /[\s\u0000-\u001f\u007f]/;
+
+/** The table row for a parsed URL's scheme, or undefined. Normalisation rule:
+ *  url.protocol is lowercased by the WHATWG parser (RFC 3986 §3.1: schemes are
+ *  case-insensitive), so CURSOR:// matches the `cursor` row. The registered
+ *  string itself is stored verbatim and /authorize matches it exactly. */
+function nativeSchemeRow(url: URL): NativeRedirectScheme | undefined {
+  return NATIVE_SCHEME_ROWS.get(url.protocol.slice(0, -1));
+}
+
+/** The pinned callback a row admits: scheme://host/path (a query may follow). */
+function nativeCallback(r: NativeRedirectScheme): string {
+  return `${r.scheme}://${r.host}${r.path}`;
+}
+
+/** Accepted redirect-URI forms, rendered from NATIVE_REDIRECT_SCHEMES — every
+ *  /register rejection text names exactly what the policy accepts. */
+const ACCEPTED_REDIRECT_FORMS = NATIVE_SCHEME_ROWS.size > 0
+  ? `HTTPS (any host), http://localhost / http://127.0.0.1 loopback, or an allow-listed native-app callback: ${[...NATIVE_SCHEME_ROWS.values()].map((r) => `${nativeCallback(r)} (${r.client})`).join(", ")}`
+  : "HTTPS (any host), or http://localhost / http://127.0.0.1 loopback";
+
+/** /register rejection texts (error_description + agent_instruction), from the table. */
+export const REDIRECT_URI_REJECTION = Object.freeze({
+  countDescription: `redirect_uris must be a non-empty array of at most ${MAX_REDIRECT_URIS} URIs.`,
+  countInstruction: `Provide 1-${MAX_REDIRECT_URIS} redirect URIs — ${ACCEPTED_REDIRECT_FORMS}.`,
+  description: (uri: string): string =>
+    `${uri}: redirect URIs must be ${ACCEPTED_REDIRECT_FORMS} — with no #fragment and at most ${MAX_REDIRECT_URI_CHARS} characters`,
+  instruction: `Register redirect URIs that are ${ACCEPTED_REDIRECT_FORMS}. A native-app callback must be exactly the listed URI — only a ?query may follow it; no other host, path, port, user:password@, #fragment or spaces. Every other app URI and scheme (myapp://, javascript:, data:, file:) is rejected — a native app whose callback is not on the list should use a loopback redirect such as http://127.0.0.1:<port>/callback.`,
+});
+
+/**
+ * Redirect-URI policy: HTTPS on any host (Firecrawl parity), plain HTTP
+ * strictly on localhost / 127.0.0.1 loopback, or a native-app callback pinned
+ * by NATIVE_REDIRECT_SCHEMES (RFC 8252 §7.1). Fragments are forbidden
+ * (RFC 6749 §3.1.2). Every other scheme (myapp://, javascript:, data:, file:)
+ * is rejected. Exact-match against the registration happens at authorize time.
  */
 export function validateRedirectUri(uri: string): boolean {
   let url: URL;
@@ -191,7 +285,22 @@ export function validateRedirectUri(uri: string): boolean {
   if (url.protocol === "http:") {
     return url.hostname === "localhost" || url.hostname === "127.0.0.1";
   }
-  return false;
+  const row = nativeSchemeRow(url);
+  if (!row) return false;
+  // Pinned callback (R4-1): the parsed host and path are exactly the row's, AND
+  // the raw string is literally <scheme>://<host><path>, optionally followed by
+  // "?query" (scheme compared case-insensitively) — so no dot-segments,
+  // percent-encoded or backslash variants that the parser would normalise.
+  const pinned = nativeCallback(row);
+  const rest = uri.slice(pinned.length);
+  return uri.length <= MAX_REDIRECT_URI_CHARS
+    && !uri.includes("#") // any fragment, even an empty one ("x#" parses with hash "")
+    && !NATIVE_URI_FORBIDDEN_CHARS_RE.test(uri)
+    && url.username === "" && url.password === ""
+    && url.host === row.host && url.pathname === row.path
+    && uri.slice(0, row.scheme.length).toLowerCase() === row.scheme
+    && uri.slice(row.scheme.length, pinned.length) === pinned.slice(row.scheme.length)
+    && (rest === "" || rest.startsWith("?"));
 }
 
 export function escapeHtml(s: string): string {
@@ -315,6 +424,230 @@ export function buildPrMetadata(issuer: string, resourcePath: string): Record<st
   };
 }
 
+// ─── Which key, and where to get it (0.9.59) ─────────────────────────────────
+
+/**
+ * ONE row: the credential the hosted MCP endpoint accepts and the page the user
+ * copies it from. Every user-facing auth text — the /mcp 401s (mcp.ts) and the
+ * consent page below — is built from this row, so when the new dashboard moves the
+ * page (Settings → API keys) or the accepted key type changes, it changes HERE only.
+ */
+export const NOVADA_KEY_SOURCE = {
+  keyType: "Novada API key",
+  /** Shape every key accepted so far has (Lane M D1.1, 2026-12-21: all 32-hex Novada product keys
+   *  tested are accepted by the account API and by hosted auth). Describes what to send; the
+   *  gateway's own format check (mcp.ts validateToken) is unchanged. */
+  shape: "32 hex characters",
+  url: "https://dashboard.novada.com/api-key/",
+  where: "Novada dashboard → API key",
+} as const;
+
+/** "Novada API key (32 hex characters) from https://… (Novada dashboard → API key)" — the one
+ *  phrase every key text (/mcp 401s, consent page) is built from. */
+export const KEY_FROM = `${NOVADA_KEY_SOURCE.keyType} (${NOVADA_KEY_SOURCE.shape}) from ${NOVADA_KEY_SOURCE.url} (${NOVADA_KEY_SOURCE.where})`;
+
+/**
+ * Texts shared by /mcp (401 message + agent_instruction) and the consent page (message).
+ * They say what IS accepted (key type + shape + page); they never guess which other
+ * credential the user sent — every Novada product key tested is accepted (Lane M D1.1).
+ */
+export const KEY_REJECTION_TEXT = {
+  /** 0.9.59 (I3): an Authorization header with a value but no "Bearer " scheme (the bare key,
+   *  "Token <x>", "Basic <x>", "Bearer<key>"). Still MISSING_TOKEN / reject_reason "missing":
+   *  nothing is read from the header and nothing reaches the account API. Never echoes it. */
+  bearer_scheme_missing: {
+    message: `The Authorization header does not start with "Bearer ", so no key was read from it and nothing was sent to Novada. Send your ${KEY_FROM} as "Authorization: Bearer " followed by the key.`,
+    instruction: `Fix the header to "Authorization: Bearer " followed by the user's ${KEY_FROM}: the word Bearer, one space, then the key itself. A bare key, "Token <key>" or "Basic <key>" is not read as a credential.`,
+  },
+  /** Well-formed, but the Novada account API refused it. */
+  upstream_rejected: {
+    message: `The Novada account API did not accept this key (unknown, disabled, or from another account). Use your ${KEY_FROM}, signed in to your own Novada account.`,
+    instruction: `Do not retry with the same key. Ask the user for their ${KEY_FROM} and send it as the Bearer token.`,
+  },
+  /** Not key-shaped (fails the gateway's format check: too short / characters a key never has). */
+  malformed: {
+    message: `Invalid API key format. Use your ${KEY_FROM} — the key characters only, no spaces, quotes or brackets.`,
+    instruction: `Send the ${KEY_FROM} as the Bearer token: the header is "Authorization: Bearer " followed by the key itself and nothing else.`,
+  },
+  /** A LIVE OAuth sign-in whose linked Novada key the account API no longer accepts: refreshing
+   *  cannot help (same key) — the user re-authorizes and enters a valid key on the consent page. */
+  oauth_key_rejected: {
+    message: `The Novada key linked to this sign-in is no longer accepted by the Novada account API (disabled, or from another account). Reconnect the Novada connector in your MCP client — re-authorize it, and on the Novada sign-in page enter your ${KEY_FROM}.`,
+    instruction: `Tell the user to reconnect (re-authorize) the Novada connector in their MCP client and, on the Novada sign-in page, enter their ${KEY_FROM}. Refreshing the token will not help: it is linked to the same key.`,
+  },
+  /** An OAuth-shaped token (nvo_at_/nvo_rt_/nvo_ac_) that is not a live access token. The fix is
+   *  to sign in again through the client — never to hand over a key (D1.2: 14 of 72 first-call
+   *  failures were expired/unknown OAuth tokens). */
+  oauth_unknown: {
+    message: "This Novada sign-in is no longer valid: the OAuth access token is expired, revoked or unknown. Reconnect the Novada connector in your MCP client — re-authorize it (sign in again) and the client receives a new token.",
+    instruction: "Tell the user to reconnect (re-authorize) the Novada connector in their MCP client. As the OAuth client, first try grant_type=refresh_token; if that fails, restart the OAuth flow (discovery: /.well-known/oauth-authorization-server).",
+  },
+} as const;
+
+/**
+ * Shape of every token this authorization server mints (see the token model in the file
+ * header: nvo_ac_ code, nvo_at_ access token, nvo_rt_ refresh token). A Novada API key never
+ * has it, so mcp.ts can tell "an OAuth token that is not a live access token" (→ oauth_unknown,
+ * "reconnect") from a key (→ format check / account API) by shape alone — no KV round-trip.
+ */
+export function isOAuthTokenShape(token: string): boolean {
+  return /^nvo_(?:ac|at|rt)_/.test(token);
+}
+
+/** What inspectPresentedCredential found — the caller answers 401 INVALID_TOKEN (or re-renders the consent page). */
+export interface CredentialInputVerdict {
+  /** Same values as _telemetry.ts AuthRejectReason (this file stays import-free). */
+  reason: "placeholder" | "malformed";
+  /** Id of the table row that matched (tests, logs) — never the presented value. */
+  row: string;
+  /** User-facing: what is wrong, the fix, and where to get the key. */
+  message: string;
+  /** Agent-facing next step. */
+  instruction: string;
+  /** True only when a real Novada key may be inside (wrapper-only verdicts: "Bearer <key>",
+   *  quoted key). False for placeholders, other providers' keys and oversized values — the
+   *  caller must not forward such a value anywhere (e.g. the HQ identity ciphertext). */
+  mayCarryNovadaKey: boolean;
+}
+
+const PLACEHOLDER_INSTRUCTION = `This is not a real key, so nothing was sent to Novada. Ask the user for their ${KEY_FROM} and put the key itself in the MCP client configuration in place of the placeholder; do not retry until it is replaced.`;
+const OTHER_PROVIDER_INSTRUCTION = `Nothing was sent to Novada. Ask the user for their ${KEY_FROM} and use it as the Bearer token instead.`;
+const ECHO_MAX_CHARS = 48;
+/** A matched placeholder is quoted back to the user (capped). Fixed-vocabulary rows (doc
+ *  placeholders, unset literals, runs of x) use quote(); the ${…}/{{…}} rows can wrap anything,
+ *  so they use quoteName() below. Wrapper/masked/other-provider rows never echo the input. */
+const quote = (s: string): string => `"${s.length > ECHO_MAX_CHARS ? `${s.slice(0, ECHO_MAX_CHARS)}…` : s}"`;
+/** Variable/template rows match ANY text inside ${…} / {{…}} — somebody may have wrapped their
+ *  real key in the docs' ${…} form. Echo only when nothing in it looks like key material
+ *  (no run of 16+ letters/digits; variable names are broken up by "_" / ":" / "."). */
+const quoteName = (s: string): string => (/[A-Za-z0-9]{16,}/.test(s) ? "The value" : quote(s));
+/** Longer than any credential this server accepts (Novada key 32, OAuth token ~50). Checked
+ *  BEFORE any pattern runs, so the table's cost is bounded for attacker-sized input
+ *  (POST /authorize accepts bodies up to 4 MB). */
+export const CREDENTIAL_MAX_CHARS = 512;
+
+/**
+ * Wrapper rows: decoration AROUND a key that a real key never has. Each is stripped and the
+ * inner value is inspected again (bounded passes), so "Bearer Bearer <YOUR_KEY>" reports the
+ * placeholder, and a real key in quotes reports only the quotes. A wrapper alone → malformed.
+ */
+const CREDENTIAL_WRAPPER_ROWS: ReadonlyArray<{ id: string; strip: (s: string) => string | null; fix: string }> = [
+  { id: "doubled_bearer", strip: (s) => (/^bearer(\s+|$)/i.test(s) ? s.replace(/^bearer\s*/i, "") : null),
+    fix: `The Authorization header carries "Bearer" twice ("Bearer Bearer …"). Write it once: "Authorization: Bearer " followed by the key.` },
+  { id: "surrounding_quotes", strip: (s) => (/^["'`‘’“”]|["'`‘’“”]$/.test(s) ? s.replace(/^["'`‘’“”]+|["'`‘’“”]+$/g, "") : null),
+    fix: "The key is wrapped in quotes. Remove the quotes and send the key characters only." },
+  { id: "angle_brackets", strip: (s) => (/^<[\s\S]*>$/.test(s) ? s.slice(1, -1) : null),
+    fix: "The key is wrapped in <angle brackets>, which mark a placeholder in the docs. Remove the brackets and send the key characters only." },
+];
+
+/**
+ * Value rows, tested against the value left after unwrapping. Patterns are anchored to
+ * fixed words (a random key can never equal them), keyed on characters a Novada key never
+ * contains ($ { } % * • …), or anchored to another provider's key prefix (sk-, fc-, tvly- —
+ * a 32-hex key cannot start with them) — so a Novada key cannot match. Order = most specific
+ * first. Extending = add a row.
+ */
+const CREDENTIAL_PLACEHOLDER_ROWS: ReadonlyArray<{
+  id: string; match: RegExp; explain: (m: RegExpExecArray) => string;
+  /** Default "placeholder"; another provider's key is a real secret of the wrong kind → "malformed". */
+  reason?: "placeholder" | "malformed";
+  instruction?: string;
+}> = [
+  { id: "vscode_env_variable", match: /\$\{env:[^}]*\}/i,
+    explain: (m) => `${quoteName(m[0])} reached the server unexpanded: the MCP client did not substitute this environment variable (it is unset where the client runs, or this config field does not expand \${env:…}). Put the key itself in the config, or set the variable in the environment the client starts from.` },
+  { id: "vscode_input_variable", match: /\$\{input:[^}]*\}/i,
+    explain: (m) => `${quoteName(m[0])} reached the server unexpanded: the MCP client never resolved this input variable (no prompt was answered, or this config field does not expand \${input:…}). Put the key itself in the config, or answer the client's input prompt.` },
+  { id: "shell_variable", match: /\$\{[^}]*\}|^\$[A-Za-z_][A-Za-z0-9_]*$|^\$env:[A-Za-z_][A-Za-z0-9_]*$/i,
+    explain: (m) => `${quoteName(m[0])} is an unexpanded variable reference — it was sent literally, so no key reached Novada. Put the key itself in the config, or set the variable where your client reads it.` },
+  { id: "template_variable", match: /\{\{[^}]*\}\}|^%[A-Za-z_][A-Za-z0-9_]*%$/,
+    explain: (m) => `${quoteName(m[0])} is an unrendered template variable — it was sent literally, so no key reached Novada. Put the key itself in the config.` },
+  { id: "unset_variable", match: /^(undefined|null|none|nil|NaN)$/i,
+    explain: (m) => `The key was sent as the literal ${quote(m[0])}: the environment variable that should hold your key was empty when the client built the header.` },
+  { id: "documentation_placeholder", match: /^(?:(?:your|my|the|insert|paste|enter|put|replace|add)[_\- .]?(?:with[_\- .]?)?(?:your[_\- .]?)?)?(?:novada[_\- .]?)?(?:api[_\- .]?)?(?:key|token|secret)(?:[_\- .]?(?:here|goes[_\- .]?here))?$/i,
+    explain: (m) => `${quote(m[0])} is the placeholder from the setup instructions, not a real key.` },
+  { id: "generic_placeholder", match: /^(?:changeme|change[_\- ]?me|replace[_\- ]?me|placeholder|example|dummy|test|todo|tbd)$/i,
+    explain: (m) => `${quote(m[0])} is a placeholder, not a real key.` },
+  { id: "runs_of_x", match: /^x{3,}(?:[_\-. ]x{3,})*$/i, // separator REQUIRED: an optional one makes this exponential (review 2026-12-21)
+    explain: (m) => `${quote(m[0])} is a placeholder (a run of x), not a real key.` },
+  { id: "masked_key", match: /[*•●…]/,
+    explain: () => "This looks like a masked or shortened key as a dashboard displays it (it contains *, • or …), not the full key. Use the copy button to copy the whole key." },
+  // Another provider's key (Lane M D1.2: 4 of 72 first-call failures). Only the PREFIX is echoed —
+  // the rest is somebody's live secret. A 32-hex Novada key can never start with these.
+  { id: "other_provider_key", match: /^(sk-ant-|sk-proj-|sk-|fc-|tvly-)[A-Za-z0-9_-]{8,}$/, reason: "malformed",
+    instruction: OTHER_PROVIDER_INSTRUCTION,
+    explain: (m) => `This looks like another provider's API key (it starts with "${m[1]}"), not a ${NOVADA_KEY_SOURCE.keyType}.` },
+];
+
+/**
+ * Inspect a presented credential BEFORE any upstream verification (mcp.ts runs this
+ * before validateToken; handleAuthorizePost before deps.verifyKey). Pure and local: no
+ * I/O. Returns null when nothing in the tables matches (the key then goes on to the
+ * normal format check + account-API probe).
+ */
+export function inspectPresentedCredential(raw: string): CredentialInputVerdict | null {
+  const trimmed = raw.trim();
+  if (trimmed.length > CREDENTIAL_MAX_CHARS) {
+    return {
+      reason: "malformed",
+      row: "too_long",
+      message: `This value is ${trimmed.length} characters long — far too long to be a key. Use your ${KEY_FROM}, the key characters only.`,
+      instruction: KEY_REJECTION_TEXT.malformed.instruction,
+      mayCarryNovadaKey: false,
+    };
+  }
+  const direct = inspectOnce(trimmed);
+  if (direct) return direct;
+  // HTTP header bytes reach /mcp decoded as latin1, so a UTF-8 "…" / "•" / curly quote arrives
+  // as "â\u0080¦"-style mojibake. Re-decode once so the non-ASCII rows also work on /mcp.
+  const redecoded = utf8FromLatin1(trimmed);
+  return redecoded === null ? null : inspectOnce(redecoded.trim());
+}
+
+/** latin1-decoded UTF-8 bytes → the intended string; null when not applicable/invalid. */
+function utf8FromLatin1(s: string): string | null {
+  if (!/[\u0080-\u00ff]/.test(s) || /[^\u0000-\u00ff]/.test(s)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(s, (c) => c.charCodeAt(0)));
+  } catch {
+    return null;
+  }
+}
+
+function inspectOnce(start: string): CredentialInputVerdict | null {
+  let inner = start;
+  const wrappers: string[] = [];
+  const fixes: string[] = [];
+  for (let pass = 0; pass < 4; pass++) {
+    const hit = CREDENTIAL_WRAPPER_ROWS.map((w) => ({ w, s: w.strip(inner) })).find((x) => x.s !== null);
+    if (!hit) break;
+    wrappers.push(hit.w.id);
+    if (!fixes.includes(hit.w.fix)) fixes.push(hit.w.fix);
+    inner = (hit.s as string).trim();
+  }
+  for (const row of CREDENTIAL_PLACEHOLDER_ROWS) {
+    const m = row.match.exec(inner);
+    if (!m) continue;
+    const also = fixes.length ? ` Also: ${fixes.join(" ")}` : "";
+    return {
+      reason: row.reason ?? "placeholder",
+      row: row.id,
+      message: `${row.explain(m)} ${row.reason === "malformed" ? "Use" : "Replace it with"} your ${KEY_FROM}.${also}`,
+      instruction: row.instruction ?? PLACEHOLDER_INSTRUCTION,
+      mayCarryNovadaKey: false,
+    };
+  }
+  if (wrappers.length === 0) return null;
+  const empty = inner.length === 0 ? " No key followed it." : "";
+  return {
+    reason: "malformed",
+    row: wrappers[0],
+    message: `${fixes.join(" ")}${empty} Use your ${KEY_FROM}.`,
+    instruction: KEY_REJECTION_TEXT.malformed.instruction,
+    // An OAuth token in a wrapper (maybe a live refresh token) is not a Novada key either.
+    mayCarryNovadaKey: inner.length > 0 && !isOAuthTokenShape(inner),
+  };
+}
+
 // ─── Consent page (Option A: user pastes their own Novada API key) ───────────
 
 /**
@@ -333,7 +666,10 @@ export function renderConsentPage(p: {
   const name = escapeHtml(p.clientName);
   let redirectHost: string;
   try {
-    redirectHost = escapeHtml(new URL(p.redirectUri).host);
+    const u = new URL(p.redirectUri);
+    // A native-app redirect opens an app, not a website: name it by scheme too
+    // (cursor://anysphere.cursor-mcp), never by a bare host that reads like a site.
+    redirectHost = escapeHtml(nativeSchemeRow(u) ? `${u.protocol}//${u.host}` : u.host);
   } catch {
     redirectHost = escapeHtml(p.redirectUri);
   }
@@ -379,12 +715,12 @@ export function renderConsentPage(p: {
     <h1>Authorize access</h1>
     ${errorBlock}<p><strong>${name}</strong> wants to access Novada MCP on your behalf.${p.surfaceResource ? "" : " Calls will be billed to YOUR Novada account balance."} You will be redirected to <strong>${redirectHost}</strong>.</p>
     <form method="POST" action="/authorize">
-      <label for="api_key">Your Novada API key</label>
+      <label for="api_key">Your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)}</label>
       <input type="password" id="api_key" name="api_key" autocomplete="off" required>
       ${hiddenFields}
       <button type="submit">Authorize</button>
     </form>
-    <p class="hint">Get a key at <a href="https://novada.com">https://novada.com</a></p>
+    <p class="hint">Get a key: copy your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)} (${escapeHtml(NOVADA_KEY_SOURCE.shape)}) from <a href="${escapeHtml(NOVADA_KEY_SOURCE.url)}">${escapeHtml(NOVADA_KEY_SOURCE.url)}</a> (${escapeHtml(NOVADA_KEY_SOURCE.where)}).</p>
   </main>
 </body>
 </html>
@@ -460,12 +796,24 @@ const SAFE_ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/;
 export function buildAuthorizeCsp(validatedRedirectUri: string): string {
   let formAction = "'self'";
   try {
-    const origin = new URL(validatedRedirectUri).origin;
-    if (SAFE_ORIGIN_RE.test(origin)) {
-      formAction = `'self' ${origin}`;
+    const url = new URL(validatedRedirectUri);
+    const native = nativeSchemeRow(url);
+    if (SAFE_ORIGIN_RE.test(url.origin)) {
+      formAction = `'self' ${url.origin}`;
+    } else if (native && SAFE_SCHEME_RE.test(native.scheme)) {
+      // Native-app redirect (RFC 8252 §7.1): its origin is opaque ("null"),
+      // so widen with the scheme-source of its NATIVE_REDIRECT_SCHEMES row —
+      // rendered from the row, never from the input, so the header can only
+      // ever carry [a-z0-9+.-] and ":". Without it the browser blocks the
+      // consent form's 302 to the app (same class as the 2026-08 P0 above).
+      // A CSP scheme-source cannot carry a host for a custom scheme, so the
+      // token is `cursor:`, not the pinned callback; that is enough because
+      // the consent page is only ever rendered for a registered redirect_uri,
+      // and registration admits only the row's pinned callback (R4-1).
+      formAction = `'self' ${native.scheme}:`;
     }
-    // origin === "null" (opaque scheme) or containing CSP-meaningful punctuation
-    // → not allowlisted → stay 'self' (fail closed, never widen on junk).
+    // Any other opaque origin (off-table scheme) or an origin containing
+    // CSP-meaningful punctuation → stay 'self' (fail closed, never widen on junk).
   } catch {
     // Malformed input: keep plain 'self'. Fails safe rather than throwing.
   }
@@ -837,18 +1185,18 @@ export async function handleRegister(request: Request, deps: OAuthDeps): Promise
   if (!Array.isArray(redirectUris) || redirectUris.length === 0 || redirectUris.length > MAX_REDIRECT_URIS) {
     return oauthJson(400, {
       error: "invalid_redirect_uri",
-      error_description: `redirect_uris must be a non-empty array of at most ${MAX_REDIRECT_URIS} URIs.`,
-      agent_instruction: "Provide 1-10 redirect URIs — HTTPS, or http://localhost / http://127.0.0.1 loopback.",
+      error_description: REDIRECT_URI_REJECTION.countDescription,
+      agent_instruction: REDIRECT_URI_REJECTION.countInstruction,
     });
   }
   for (const uri of redirectUris) {
     // 2048-char cap closes a KV-storage flood vector — registrations persist
     // for 180 days, so unbounded URIs would let one client bloat storage.
-    if (typeof uri !== "string" || uri.length > 2048 || !validateRedirectUri(uri)) {
+    if (typeof uri !== "string" || uri.length > MAX_REDIRECT_URI_CHARS || !validateRedirectUri(uri)) {
       return oauthJson(400, {
         error: "invalid_redirect_uri",
-        error_description: `${String(uri)}: redirect URIs must be HTTPS, or http://localhost / http://127.0.0.1 loopback, and at most 2048 characters`,
-        agent_instruction: "Register HTTPS redirect URIs only (any host), or plain HTTP strictly on localhost / 127.0.0.1 for local development. Custom schemes are not accepted.",
+        error_description: REDIRECT_URI_REJECTION.description(String(uri)),
+        agent_instruction: REDIRECT_URI_REJECTION.instruction,
       });
     }
   }
@@ -1060,15 +1408,22 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
 
   const pastedKey = (form.get("api_key") ?? "").trim();
   if (!pastedKey) {
-    return reRender("Enter your Novada API key to authorize this client.");
+    return reRender(`Enter your ${NOVADA_KEY_SOURCE.keyType} (${NOVADA_KEY_SOURCE.shape}) to authorize this client — copy it from ${NOVADA_KEY_SOURCE.url} (${NOVADA_KEY_SOURCE.where}).`);
   }
+
+  // 0.9.59: documentation placeholders / unexpanded variables / wrappers are caught
+  // locally, BEFORE deps.verifyKey — same table and texts as /mcp (mcp.ts), and the
+  // account API is never asked about a value that cannot be a key.
+  const presented = inspectPresentedCredential(pastedKey);
+  if (presented) return reRender(presented.message);
 
   // Wallet-probe verification via deps (same validateToken path as /mcp auth;
   // an upstream flake yields {valid:true, verified:false} which is accepted).
   const verdict = await deps.verifyKey(pastedKey);
   if (!verdict.valid) {
     // No redirect, no code minted — the user retries on the same page.
-    return reRender("That API key was rejected by Novada — check you copied it from your own account.");
+    // verified=false on an invalid verdict = the local format check failed (no upstream call).
+    return reRender(verdict.verified ? KEY_REJECTION_TEXT.upstream_rejected.message : KEY_REJECTION_TEXT.malformed.message);
   }
 
   const nowMs = deps.now?.() ?? Date.now();

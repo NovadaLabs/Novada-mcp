@@ -46,6 +46,7 @@ import {
   handleAuthorizePost,
   handleToken,
   resolveAccessToken,
+  KEY_REJECTION_TEXT,
 } from "../api/_oauth.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -214,7 +215,9 @@ test("T04 validateRedirectUri: https + loopback-http accepted; everything else r
   }
   for (const uri of [
     "http://evil.com/cb",
-    "cursor://anysphere.cursor-mcp/callback",
+    // 0.9.59: cursor:// is now a NATIVE_REDIRECT_SCHEMES row (native-redirect-schemes.test.mjs);
+    // an off-table custom scheme is still rejected.
+    "cursor-evil://anysphere.cursor-mcp/callback",
     "myapp://cb",
     "javascript:alert(1)",
     "https://a.com/cb#frag",
@@ -337,7 +340,7 @@ test("T11 register rejections: bad/custom-scheme/empty redirect_uris, unsupporte
   const url = "https://mcp.novada.com/register";
   const cases = [
     [postJson(url, { redirect_uris: ["http://evil.com/cb"] }), "invalid_redirect_uri"],
-    [postJson(url, { redirect_uris: ["cursor://cb"] }), "invalid_redirect_uri"],
+    [postJson(url, { redirect_uris: ["myapp://cb"] }), "invalid_redirect_uri"], // off-table custom scheme (cursor:// is allow-listed since 0.9.59)
     [postJson(url, { redirect_uris: [] }), "invalid_redirect_uri"],
     // >2048 chars: valid https shape, but over the KV-flood length cap.
     [postJson(url, { redirect_uris: ["https://a.com/" + "x".repeat(2048)] }), "invalid_redirect_uri"],
@@ -484,7 +487,10 @@ test("T16 authorize POST invalid key: 200 re-render with error, no redirect, no 
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("location"), null, "a rejected key must not redirect");
   const html = await res.text();
-  assert.ok(html.includes("That API key was rejected by Novada — check you copied it from your own account."));
+  // 0.9.59: the shared upstream_rejected text (names the key type + page from NOVADA_KEY_SOURCE),
+  // the same text /mcp returns — see first-call-credential-table.test.mjs.
+  assert.ok(html.includes(KEY_REJECTION_TEXT.upstream_rejected.message));
+  assert.ok(html.includes("https://dashboard.novada.com/api-key/"));
   assert.equal([...deps.store.keys()].filter((k) => k.startsWith("oauthcode:")).length, 0,
     "no authorization code may be minted for a rejected key");
 });

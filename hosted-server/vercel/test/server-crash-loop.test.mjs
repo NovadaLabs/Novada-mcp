@@ -55,6 +55,22 @@ async function getFreePort() {
   });
 }
 
+/**
+ * 0.9.59 (I4, tickets-0959 T9): poll the captured output for `pattern` (at least `count`
+ * matches) instead of sleeping a fixed time. Returns early when `stopIf()` turns true (the
+ * primary exited) or at the deadline; the caller's assertions then report what was missing.
+ */
+async function waitForOutput(getOut, pattern, { count = 1, stopIf = () => false, timeoutMs = 30_000 } = {}) {
+  const re = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((getOut().match(re) ?? []).length >= count) return true;
+    if (stopIf()) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return false;
+}
+
 function makeTmpDistCopy(suffix) {
   const tmpDir = join(ROOT, `.tmp-crashloop-test-${suffix}-${process.pid}-${Date.now()}`);
   cpSync(DIST, tmpDir, { recursive: true });
@@ -179,9 +195,16 @@ test("crash-loop guard mirror: a worker that becomes healthy then crashes ONCE -
   });
 
   try {
-    // Wait comfortably past: healthy threshold (200ms) + self-destruct
-    // (600ms) + a refork cycle.
-    await new Promise((resolve) => setTimeout(resolve, 2500));
+    // 0.9.59 (I4): wait for the events instead of a fixed 2500 ms. Under CPU load a worker
+    // needs >2 s just to import api/mcp.js, and the self-destruct timer starts only then, so a
+    // fixed sleep raced it (fails at load >= ~6 on untouched 29a603e). First the prompt refork
+    // (the last line of the healthy -> crash -> refork sequence), then the reforked worker
+    // reaching healthy itself (a 3rd "reached healthy" line: workers 1, 2 and the refork), so
+    // /health below is answered after the refork completed. Generous deadline; stops early if
+    // the primary exits. The assertions below are unchanged.
+    const stopIfExited = () => exited !== null;
+    await waitForOutput(() => out, /refork now \(previous worker had reached healthy before dying\)/, { stopIf: stopIfExited });
+    await waitForOutput(() => out, /reached healthy \(listening >= 200ms\)/, { count: 3, stopIf: stopIfExited });
 
     assert.equal(exited, null, `primary must NOT have exited; output:\n${out}`);
     assert.match(out, /reached healthy \(listening >= 200ms\)/, `expected a healthy-reached log line; output:\n${out}`);

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // gen-server-json.mjs — regenerate server.json FROM package.json + the built tool registry.
 //
-//   package.json (version) and build/core.js's `TOOLS` export are the sources of truth
+//   package.json (version) and build/core.js's tool registry (buildToolsForSurface, rendered
+//   with no availability flags — see LISTING_TOOLS below) are the sources of truth
 //   for the fields this script owns. server.json's `version` and `tools` are DERIVED —
 //   never hand-edit them (this script overwrites them on every build, so hand edits get
 //   clobbered). Top-level `description` is also owned by this script, but as of
@@ -28,7 +29,13 @@ const CORE_JS_PATH = join(ROOT, "build", "core.js");
 const pkg = JSON.parse(readFileSync(PKG_PATH, "utf8"));
 const serverJson = JSON.parse(readFileSync(SERVER_JSON_PATH, "utf8"));
 
-const { TOOLS } = await import(pathToFileURL(CORE_JS_PATH).href);
+const { buildToolsForSurface } = await import(pathToFileURL(CORE_JS_PATH).href);
+const { REGISTERED_TOOL_NAMES } = await import(pathToFileURL(join(ROOT, "build", "tools", "index.js")).href);
+// 0.9.59 I11 (RV-review R2-1): the registry listing is fixed per release, so it carries NO dated
+// availability notice (TOOL_AVAILABILITY_FLAGS): rendered with an empty flag list, the same tool set
+// and order as TOOLS, each flagged tool keeps its purpose sentence, and the output does not depend
+// on the date (the notice turns "stale" on day 31 in tools/list; server.json must not follow).
+const LISTING_TOOLS = buildToolsForSurface(REGISTERED_TOOL_NAMES, "local", { availabilityFlags: [] });
 
 // Abbreviations that end in a period but are NOT sentence boundaries — a naive
 // /[.!?]\s+/ split treats "Google (incl. Shopping)" as two sentences without
@@ -106,7 +113,7 @@ if (Array.isArray(serverJson.packages)) {
 // hand, here.
 serverJson.description =
   "One MCP server for all web data. Scrape, search, crawl, and AI research in one install.";
-serverJson.tools = TOOLS.map((t) => ({ name: t.name, description: shortDescription(t.description) }));
+serverJson.tools = LISTING_TOOLS.map((t) => ({ name: t.name, description: shortDescription(t.description) }));
 
 writeFileSync(SERVER_JSON_PATH, JSON.stringify(serverJson, null, 2) + "\n");
 console.log(`gen-server-json: wrote ${SERVER_JSON_PATH} — v${pkg.version}, ${serverJson.tools.length} tools`);

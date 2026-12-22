@@ -509,6 +509,10 @@
     {
       "glob": "distribution/research/**",
       "reason": "brief-M M2 (2026-10-15): one-time distribution-channel contract research (channel-facts.md/channel-facts.json, brief B) auditing each manifest's state AT RESEARCH TIME — it quotes past, by-then-already-stale values verbatim (e.g. plugin.json's old \"scrape 13 platforms\", smithery.yaml's then-current \"16 platforms\") as evidence FOR the drift this whole registry exists to fix, not a claim about today's build. Same ledger-like-report reasoning as npm-package/docs/review/**, just scoped to this round's own research artifact."
+    },
+    {
+      "glob": "monitoring/docs-drift/fixtures/**",
+      "reason": "0.9.59 I10: verbatim snapshots of the developer.novada.com AI/MCP pages (live-2026-12-21) and a corrected sample, used as INPUT by the docs-drift tests — the tool/platform counts in them are what the monitor checks, not a claim about this build."
     }
   ],
   "claims": [

@@ -1504,4 +1504,59 @@ export const WORKING_PLATFORM_NAMES = SCRAPER_CATALOG
  *  reachable but documented/warned as broken, not genuinely "supported"). */
 export const WORKING_OP_COUNT = SCRAPER_CATALOG
     .reduce((sum, p) => sum + p.ops.filter((op) => op.status === "ok").length, 0);
+/** A tool is flagged only when its standard input failed at least this many of 5 live calls. */
+export const AVAILABILITY_FLAG_MIN_FAILURES_OF_5 = 4;
+/** Days after `since` at which a flag is worded as possibly outdated. */
+export const AVAILABILITY_FLAG_STALE_AFTER_DAYS = 30;
+export const TOOL_AVAILABILITY_FLAGS = [
+    // Live check 2026-12-21, hosted 0.9.58, fixed standard inputs (12-14 Q-line), 5 calls each.
+    {
+        tool: "novada_scrape_yandex",
+        since: "2026-12-21",
+        failures_of_5: 5,
+        reason: "web_search (yandex_domain 'yandex.ru') failed 5 of 5 live calls with upstream code 10000, serp capture failed",
+        fallback_tool: "novada_search",
+        fallback_hint: "with engine 'google' or 'duckduckgo'",
+    },
+    {
+        tool: "novada_scrape_youtube",
+        since: "2026-12-21",
+        failures_of_5: 5,
+        reason: "channel_by_url failed 5 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN)",
+        fallback_tool: "novada_search",
+        fallback_hint: "with a 'site:youtube.com' query (links and snippets only)",
+    },
+    {
+        tool: "novada_scrape_instagram",
+        since: "2026-12-21",
+        failures_of_5: 4,
+        reason: "profile_by_username failed 4 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN)",
+        fallback_tool: "novada_search",
+        fallback_hint: "with a 'site:instagram.com' query (links and snippets only)",
+    },
+    {
+        tool: "novada_scrape_facebook",
+        since: "2026-12-21",
+        failures_of_5: 4,
+        reason: "profile_by_url failed 4 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN)",
+        fallback_tool: "novada_search",
+        fallback_hint: "with a 'site:facebook.com' query (links and snippets only)",
+    },
+    {
+        tool: "novada_scrape_tiktok",
+        since: "2026-12-21",
+        failures_of_5: 4,
+        reason: "profile_by_url failed 4 of 5 live calls; the scraper result endpoint returned HTTP 5xx (API_DOWN)",
+        fallback_tool: "novada_search",
+        fallback_hint: "with a 'site:tiktok.com' query (links and snippets only)",
+    },
+    {
+        tool: "novada_scrape_perplexity",
+        since: "2026-12-21",
+        failures_of_5: 5,
+        reason: "answer_by_search_term failed 5 of 5 live calls with upstream code 11007, scene rejected",
+        fallback_tool: "novada_research",
+        fallback_hint: "for a sourced answer to the same question",
+    },
+];
 //# sourceMappingURL=scraper_catalog.js.map

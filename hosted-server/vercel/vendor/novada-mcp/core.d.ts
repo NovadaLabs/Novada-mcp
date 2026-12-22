@@ -16,7 +16,7 @@
  * surface it; remove a name there to hide it. _TOOL_DEFINITIONS holds the full
  * MCP schema for every dispatchable tool (visible + hidden).
  */
-import { type ServingRuntime } from "./_core/description_surface.js";
+import { renderAvailabilityNotice, type ServingRuntime } from "./_core/description_surface.js";
 import type { ProgressReporter } from "./tools/crawl.js";
 import type { ElicitConfirmFn } from "./tools/static_ip_mgmt.js";
 export declare const DEDICATED_PLATFORM_SLUGS: string[];
@@ -88,7 +88,9 @@ export declare function coerceToolArgs(name: string, args: Record<string, unknow
  * surface — add/adjust the `{{sibling:}}` markup once in _TOOL_DEFINITIONS
  * above instead.
  */
-export declare function buildToolsForSurface(availableForSiblingMentions: ReadonlySet<string>, runtime: ServingRuntime): {
+export declare function buildToolsForSurface(availableForSiblingMentions: ReadonlySet<string>, runtime: ServingRuntime, opts?: {
+    availabilityFlags?: Parameters<typeof renderAvailabilityNotice>[3];
+}): {
     description: string;
     inputSchema: Record<string, unknown>;
     title: string;
@@ -119,7 +121,16 @@ export declare function suggestToolName(name: string): string | undefined;
  * Available/alias lists stay DERIVED from the live registry (F-5).
  */
 export declare function makeUnknownToolError(name: string): Error;
-export declare function dispatch(name: string, args: Record<string, unknown>, apiKey?: string, ctx?: {
+/**
+ * Routes one tool call. D4 (2026-12-21): the ONE failure choke point for
+ * TOOL_AVAILABILITY_FLAGS — a flagged tool's thrown NovadaError gets its
+ * agent_instruction extended with the working alternative (only when that
+ * alternative is visible on the calling surface). Everything else, including
+ * every unflagged tool and every successful result, passes through unchanged.
+ */
+export declare function dispatch(name: string, args: Record<string, unknown>, apiKey?: string, ctx?: DispatchContext): Promise<string>;
+type DispatchContext = Parameters<typeof dispatchTool>[3];
+declare function dispatchTool(name: string, args: Record<string, unknown>, apiKey?: string, ctx?: {
     onProgress?: ProgressReporter;
     visibleTools?: ReadonlySet<string>;
     /**
@@ -138,4 +149,5 @@ export declare function dispatch(name: string, args: Record<string, unknown>, ap
      */
     elicitConfirm?: ElicitConfirmFn;
 }): Promise<string>;
+export {};
 //# sourceMappingURL=core.d.ts.map
