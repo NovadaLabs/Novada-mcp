@@ -129,6 +129,8 @@ const REGISTER_RATE_LIMIT_PER_MIN = 10;
 const GRANT_RATE_LIMIT_PER_MIN = 20;
 
 const MAX_REDIRECT_URIS = 10;
+/** Per-URI cap — closes a KV-storage flood vector (registrations persist 180 days). */
+const MAX_REDIRECT_URI_CHARS = 2048;
 const MAX_CLIENT_NAME_CHARS = 100;
 /** Defensive ceiling on client_id lookups — UUIDs are 36 chars; anything huge
  *  is garbage and must not become an oversized KV key. */
@@ -174,10 +176,84 @@ export function mintToken(
 }
 
 /**
- * Redirect-URI policy (Firecrawl parity): HTTPS on any host, or plain HTTP
- * strictly on localhost / 127.0.0.1 loopback. Fragments are forbidden
- * (RFC 6749 §3.1.2). Custom schemes (cursor://, myapp://) and javascript: are
- * rejected. Exact-match against the registration happens at authorize time.
+ * Native-app redirect schemes — RFC 8252 §7.1 private-use URI schemes a client
+ * may register as its OAuth callback. ONE table, read by validateRedirectUri
+ * (registration), buildAuthorizeCsp (the consent page's form-action), the
+ * consent page wording and every /register rejection text. Closed allow-list:
+ * a scheme that is not a row here is rejected (fail closed). Adding a client =
+ * adding a row, with the evidence that its real callback uses the scheme.
+ *
+ * RFC 8252 §8.4 says a server SHOULD reject private-use schemes that contain no
+ * period (not reverse-DNS). `cursor` has none and is accepted deliberately, for
+ * interoperability (0.9.59 decision 47): the list is closed, PKCE S256 is
+ * mandatory (§8.1), every grant passes the consent page (§8.6), and the code is
+ * bound to the exact registered URI. A row's scheme must be lowercase RFC 3986
+ * scheme syntax (SAFE_SCHEME_RE) and never a web/script scheme
+ * (FORBIDDEN_NATIVE_SCHEMES); a row that breaks either rule is ignored
+ * everywhere (fail closed). test/native-redirect-schemes.test.mjs pins the table.
+ */
+export interface NativeRedirectScheme {
+  /** Lowercase URI scheme, without the ":" (e.g. "cursor"). */
+  readonly scheme: string;
+  /** The client whose OAuth callback uses this scheme. */
+  readonly client: string;
+  /** What proves the client's real callback uses it. */
+  readonly evidence: string;
+  /** Date the row was added (YYYY-MM-DD). */
+  readonly since: string;
+}
+
+export const NATIVE_REDIRECT_SCHEMES: readonly NativeRedirectScheme[] = Object.freeze([
+  Object.freeze({ scheme: "cursor", client: "Cursor", evidence: "Cursor 2.5.25 callback cursor://anysphere.cursor-mcp/oauth/callback, real-device test 2026-12-22", since: "2026-12-22" }),
+]);
+
+/** RFC 3986 scheme syntax, lowercase only — also guarantees no CSP punctuation
+ *  (space ; , ') can reach the form-action header through a row. */
+const SAFE_SCHEME_RE = /^[a-z][a-z0-9+.-]{0,31}$/;
+/** Web, script and browser-internal schemes — never a native-app row. */
+const FORBIDDEN_NATIVE_SCHEMES: ReadonlySet<string> = new Set([
+  "http", "https", "ws", "wss", "ftp", "file", "javascript", "data", "vbscript",
+  "blob", "about", "filesystem", "view-source", "chrome", "intent",
+]);
+/** scheme → row, for the rows that pass both rules above. */
+const NATIVE_SCHEME_ROWS: ReadonlyMap<string, NativeRedirectScheme> = new Map(
+  NATIVE_REDIRECT_SCHEMES
+    .filter((r) => SAFE_SCHEME_RE.test(r.scheme) && !FORBIDDEN_NATIVE_SCHEMES.has(r.scheme))
+    .map((r) => [r.scheme, r] as const),
+);
+/** Whitespace or control characters: the URL parser silently drops some of
+ *  them, so a native-app URI carrying any is rejected outright. */
+const NATIVE_URI_FORBIDDEN_CHARS_RE = /[\s\u0000-\u001f\u007f]/;
+
+/** The table row for a parsed URL's scheme, or undefined. Normalisation rule:
+ *  url.protocol is lowercased by the WHATWG parser (RFC 3986 §3.1: schemes are
+ *  case-insensitive), so CURSOR:// matches the `cursor` row. The registered
+ *  string itself is stored verbatim and /authorize matches it exactly. */
+function nativeSchemeRow(url: URL): NativeRedirectScheme | undefined {
+  return NATIVE_SCHEME_ROWS.get(url.protocol.slice(0, -1));
+}
+
+/** Accepted redirect-URI forms, rendered from NATIVE_REDIRECT_SCHEMES — every
+ *  /register rejection text names exactly what the policy accepts. */
+const ACCEPTED_REDIRECT_FORMS = NATIVE_SCHEME_ROWS.size > 0
+  ? `HTTPS (any host), http://localhost / http://127.0.0.1 loopback, or an allow-listed native-app scheme: ${[...NATIVE_SCHEME_ROWS.values()].map((r) => `${r.scheme}:// (${r.client})`).join(", ")}`
+  : "HTTPS (any host), or http://localhost / http://127.0.0.1 loopback";
+
+/** /register rejection texts (error_description + agent_instruction), from the table. */
+export const REDIRECT_URI_REJECTION = Object.freeze({
+  countDescription: `redirect_uris must be a non-empty array of at most ${MAX_REDIRECT_URIS} URIs.`,
+  countInstruction: `Provide 1-${MAX_REDIRECT_URIS} redirect URIs — ${ACCEPTED_REDIRECT_FORMS}.`,
+  description: (uri: string): string =>
+    `${uri}: redirect URIs must be ${ACCEPTED_REDIRECT_FORMS} — with no #fragment and at most ${MAX_REDIRECT_URI_CHARS} characters`,
+  instruction: `Register redirect URIs that are ${ACCEPTED_REDIRECT_FORMS}. A native-app URI carries no user:password@, no #fragment and no spaces. Every other scheme (myapp://, javascript:, data:, file:) is rejected — a native app whose scheme is not on the list should use a loopback redirect such as http://127.0.0.1:<port>/callback.`,
+});
+
+/**
+ * Redirect-URI policy: HTTPS on any host (Firecrawl parity), plain HTTP
+ * strictly on localhost / 127.0.0.1 loopback, or a native-app scheme from
+ * NATIVE_REDIRECT_SCHEMES (RFC 8252 §7.1). Fragments are forbidden
+ * (RFC 6749 §3.1.2). Every other scheme (myapp://, javascript:, data:, file:)
+ * is rejected. Exact-match against the registration happens at authorize time.
  */
 export function validateRedirectUri(uri: string): boolean {
   let url: URL;
@@ -191,7 +267,11 @@ export function validateRedirectUri(uri: string): boolean {
   if (url.protocol === "http:") {
     return url.hostname === "localhost" || url.hostname === "127.0.0.1";
   }
-  return false;
+  if (!nativeSchemeRow(url)) return false;
+  return uri.length <= MAX_REDIRECT_URI_CHARS
+    && !uri.includes("#") // any fragment, even an empty one ("x#" parses with hash "")
+    && !NATIVE_URI_FORBIDDEN_CHARS_RE.test(uri)
+    && url.username === "" && url.password === "";
 }
 
 export function escapeHtml(s: string): string {
@@ -557,7 +637,12 @@ export function renderConsentPage(p: {
   const name = escapeHtml(p.clientName);
   let redirectHost: string;
   try {
-    redirectHost = escapeHtml(new URL(p.redirectUri).host);
+    const u = new URL(p.redirectUri);
+    // A native-app redirect opens an app, not a website: name it by scheme too
+    // (cursor://anysphere.cursor-mcp), never by a bare host that reads like a site.
+    let shown = u.host;
+    if (nativeSchemeRow(u)) shown = u.host ? `${u.protocol}//${u.host}` : u.protocol;
+    redirectHost = escapeHtml(shown);
   } catch {
     redirectHost = escapeHtml(p.redirectUri);
   }
@@ -684,12 +769,20 @@ const SAFE_ORIGIN_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/;
 export function buildAuthorizeCsp(validatedRedirectUri: string): string {
   let formAction = "'self'";
   try {
-    const origin = new URL(validatedRedirectUri).origin;
-    if (SAFE_ORIGIN_RE.test(origin)) {
-      formAction = `'self' ${origin}`;
+    const url = new URL(validatedRedirectUri);
+    const native = nativeSchemeRow(url);
+    if (SAFE_ORIGIN_RE.test(url.origin)) {
+      formAction = `'self' ${url.origin}`;
+    } else if (native && SAFE_SCHEME_RE.test(native.scheme)) {
+      // Native-app redirect (RFC 8252 §7.1): its origin is opaque ("null"),
+      // so widen with the scheme-source of its NATIVE_REDIRECT_SCHEMES row —
+      // rendered from the row, never from the input, so the header can only
+      // ever carry [a-z0-9+.-] and ":". Without it the browser blocks the
+      // consent form's 302 to the app (same class as the 2026-08 P0 above).
+      formAction = `'self' ${native.scheme}:`;
     }
-    // origin === "null" (opaque scheme) or containing CSP-meaningful punctuation
-    // → not allowlisted → stay 'self' (fail closed, never widen on junk).
+    // Any other opaque origin (off-table scheme) or an origin containing
+    // CSP-meaningful punctuation → stay 'self' (fail closed, never widen on junk).
   } catch {
     // Malformed input: keep plain 'self'. Fails safe rather than throwing.
   }
@@ -1061,18 +1154,18 @@ export async function handleRegister(request: Request, deps: OAuthDeps): Promise
   if (!Array.isArray(redirectUris) || redirectUris.length === 0 || redirectUris.length > MAX_REDIRECT_URIS) {
     return oauthJson(400, {
       error: "invalid_redirect_uri",
-      error_description: `redirect_uris must be a non-empty array of at most ${MAX_REDIRECT_URIS} URIs.`,
-      agent_instruction: "Provide 1-10 redirect URIs — HTTPS, or http://localhost / http://127.0.0.1 loopback.",
+      error_description: REDIRECT_URI_REJECTION.countDescription,
+      agent_instruction: REDIRECT_URI_REJECTION.countInstruction,
     });
   }
   for (const uri of redirectUris) {
     // 2048-char cap closes a KV-storage flood vector — registrations persist
     // for 180 days, so unbounded URIs would let one client bloat storage.
-    if (typeof uri !== "string" || uri.length > 2048 || !validateRedirectUri(uri)) {
+    if (typeof uri !== "string" || uri.length > MAX_REDIRECT_URI_CHARS || !validateRedirectUri(uri)) {
       return oauthJson(400, {
         error: "invalid_redirect_uri",
-        error_description: `${String(uri)}: redirect URIs must be HTTPS, or http://localhost / http://127.0.0.1 loopback, and at most 2048 characters`,
-        agent_instruction: "Register HTTPS redirect URIs only (any host), or plain HTTP strictly on localhost / 127.0.0.1 for local development. Custom schemes are not accepted.",
+        error_description: REDIRECT_URI_REJECTION.description(String(uri)),
+        agent_instruction: REDIRECT_URI_REJECTION.instruction,
       });
     }
   }
