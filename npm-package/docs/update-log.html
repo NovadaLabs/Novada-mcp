@@ -89,6 +89,7 @@
       <h4>Changed</h4>
       <ul>
         <li><b>Hosted (<code>mcp.novada.com</code>): auth errors on the first call say what was wrong and where the key comes from.</b></li>
+        <li><b>Hosted (<code>mcp.novada.com</code>): native-app OAuth callbacks on an allow-listed app scheme are accepted — today only <code>cursor://</code> (Cursor).</b> Cursor registers the callback <code>cursor://anysphere.cursor-mcp/oauth/callback</code>, which registration used to refuse. A client whose callback scheme is on the allow-list can now register and complete the OAuth flow, and after Authorize the consent page lets the browser hand the code back to the app. Every other non-HTTPS, non-loopback scheme (<code>myapp://</code>, <code>javascript:</code>, <code>data:</code>, <code>file:</code> and so on) is still rejected, and the rejection lists the accepted forms. A <code>cursor://</code> client is on the default surface: <code>/mcp</code> lists the same 29 tools.</li>
         <li><b>Six dedicated scraper tools carry a dated availability notice (local and hosted).</b> <code>novada_scrape_yandex</code>, <code>novada_scrape_youtube</code>, <code>novada_scrape_instagram</code>, <code>novada_scrape_facebook</code>, <code>novada_scrape_tiktok</code> and <code>novada_scrape_perplexity</code> failed at least 4 of 5 calls in the 2026-12-21 hosted live check.</li>
       </ul>
       </div>
