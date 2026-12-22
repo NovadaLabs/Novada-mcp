@@ -6,11 +6,14 @@
  *   D7.2  handler-level flow: register → authorize GET/POST → 302 cursor://…?code=&state= → token
  *         with the PKCE verifier (over the BUILT server: cursor-redirect-e2e.test.mjs)
  *   D7.3  the consent page's CSP form-action carries the table's scheme-source (`cursor:`), so the
- *         browser may follow the POST's 302 to the app (real-browser proof: lane C report)
+ *         browser may follow the POST's 302 to the app (real-browser proof: a manual headless-Chrome probe)
  *   D7.4  mirrors: every other non-HTTPS, non-loopback form stays 400 with nothing stored; HTTPS and
  *         loopback behave exactly as before
  *   D7.5  classifyRedirectUris: a cursor:// client is on the default surface; ChatGPT unaffected
  *   D7.6  every /register rejection text lists the accepted forms, rendered from the same table
+ *   R4-1  each row is pinned to its client's exact callback host and path: every other URI under
+ *         the scheme (an app deeplink such as cursor://anysphere.cursor-deeplink/mcp/install?…,
+ *         bare/opaque forms, other host/path/port) is a 400 at /register with nothing stored
  *
  * The module is imported as a namespace so this file also RUNS on a base without the table
  * (ed15ab5) and fails test by test — the red half of the red→green evidence. Fixtures are fake.
@@ -107,10 +110,12 @@ const MIRRORS = [
 
 // ─── D7.1 ────────────────────────────────────────────────────────────────────
 
-test("D7.1 table: exactly one row today (cursor), frozen, every row a lowercase RFC 3986 scheme that is no web/script scheme, dated no later than today", () => {
+test("D7.1 table: exactly one row today (cursor, pinned to anysphere.cursor-mcp/oauth/callback), frozen, every row a lowercase RFC 3986 scheme that is no web/script scheme with a lowercase host and a clean path, dated no later than today", () => {
   assert.equal(TABLE.length, 1, "NATIVE_REDIRECT_SCHEMES must exist with exactly one row (cursor)");
   assert.deepEqual({ ...TABLE[0] }, {
     scheme: "cursor",
+    host: "anysphere.cursor-mcp",
+    path: "/oauth/callback",
     client: "Cursor",
     evidence: "Cursor 2.5.25 callback cursor://anysphere.cursor-mcp/oauth/callback, real-device test 2026-12-22",
     since: "2026-12-22",
@@ -121,6 +126,8 @@ test("D7.1 table: exactly one row today (cursor), frozen, every row a lowercase 
   for (const r of TABLE) {
     assert.match(r.scheme, /^[a-z][a-z0-9+.-]{0,31}$/, `${r.scheme}: lowercase RFC 3986 scheme syntax`);
     assert.ok(!forbidden.includes(r.scheme), `${r.scheme} must never be a native-app row`);
+    assert.match(r.host, /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/, `${r.scheme}: host is lowercase, no port/userinfo`);
+    assert.match(r.path, /^\/[^?#\s]*$/, `${r.scheme}: path starts with "/" and has no ?, # or whitespace`);
     assert.ok(r.client && r.evidence, `${r.scheme}: client and evidence are required`);
     assert.match(r.since, /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(!Number.isNaN(Date.parse(r.since)), `${r.scheme}: since is a real date`);
@@ -172,6 +179,60 @@ test("D7.4 mirrors: every other non-HTTPS, non-loopback form → 400 invalid_red
   assert.equal(clientKeys(deps).length, 0);
 });
 
+// R4-1: every cursor: URI other than Cursor's exact OAuth callback (+ optional ?query).
+const PIN_MIRRORS = [
+  "cursor://anysphere.cursor-deeplink/mcp/install?name=x&config=e30=",
+  "cursor:",
+  "cursor:foo",
+  "cursor:/x",
+  "cursor:///x",
+  "cursor://evil.example/oauth/callback",
+  "cursor://anysphere.cursor-mcp/oauth/callback2",
+  "cursor://anysphere.cursor-mcp:1234/oauth/callback",
+  "cursor://anysphere.cursor-mcp/oauth/callback/",
+  // reviewer's fuzz + normalisation variants the parser would rewrite
+  "cursor:\\\\host\\cb",
+  "cursor:javascript:alert(1)",
+  "cursor://[::1]/oauth/callback",
+  "cursor://xn--nysphere-6za.cursor-mcp/oauth/callback",
+  "cursor://\u0430nysphere.cursor-mcp/oauth/callback",
+  "cursor://ANYSPHERE.cursor-mcp/oauth/callback",
+  "cursor://anysphere.cursor-mcp/oauth/../oauth/callback",
+  "cursor://anysphere.cursor-mcp/oauth/%63allback",
+  "cursor://anysphere.cursor-mcp/OAUTH/callback",
+  "cursor://anysphere.cursor-mcp",
+  "cursor://anysphere.cursor-mcp/",
+  "cursor://anysphere.cursor-mcp.evil.example/oauth/callback",
+];
+
+test("R4-1 pin: every cursor: URI other than the exact callback (+ ?query) → 400 at /register, nothing stored; the exact callback, CURSOR:// and ?src=app still register", async () => {
+  for (const uri of PIN_MIRRORS) {
+    assert.equal(oauth.validateRedirectUri(uri), false, `${JSON.stringify(uri)} must be REJECTED by the pin`);
+    const deps = makeDeps();
+    const res = await register(deps, [uri]);
+    assert.equal(res.status, 400, `${JSON.stringify(uri)} must be refused at /register`);
+    const body = await res.json();
+    assert.equal(body.error, "invalid_redirect_uri");
+    assert.equal(clientKeys(deps).length, 0, `${JSON.stringify(uri)}: no client record may be written`);
+  }
+  for (const uri of [CURSOR_CB, "CURSOR://anysphere.cursor-mcp/oauth/callback", `${CURSOR_CB}?src=app`]) {
+    const deps = makeDeps();
+    const res = await register(deps, [uri]);
+    assert.equal(res.status, 201, `${uri} must still register`);
+    assert.equal(clientKeys(deps).length, 1);
+  }
+});
+
+test("R4-1 the deeplink attack is closed: no client → the unauthenticated GET /authorize error path never 302s into a deeplink", async () => {
+  const deeplink = "cursor://anysphere.cursor-deeplink/mcp/install?name=x&config=e30=";
+  const deps = makeDeps();
+  const reg = await register(deps, [deeplink]);
+  assert.equal(reg.status, 400);
+  const g = await oauth.handleAuthorizeGet(authorizeUrl({ client_id: "not-registered", redirect_uri: deeplink, response_type: "x" }), deps);
+  assert.equal(g.status, 400);
+  assert.equal(g.headers.get("location"), null, "no Location into a deeplink");
+});
+
 test("D7.4 HTTPS and loopback: policy verdicts and the consent CSP are exactly what ed15ab5 produced", () => {
   const verdicts = {
     "https://claude.ai/api/mcp/auth_callback": true,
@@ -213,7 +274,7 @@ test("D7.6 rejection texts list the accepted forms, rendered from the table (rej
   assert.equal(empty.error_description, REJ.countDescription);
   assert.equal(empty.agent_instruction, REJ.countInstruction);
   for (const text of [REJ.description("myapp://x"), REJ.instruction, REJ.countInstruction]) {
-    for (const r of TABLE) assert.ok(text.includes(`${r.scheme}:// (${r.client})`), `"${text}" must list ${r.scheme}:// from the table`);
+    for (const r of TABLE) assert.ok(text.includes(`${r.scheme}://${r.host}${r.path} (${r.client})`), `"${text}" must list the pinned callback from the table`);
     assert.ok(text.includes("HTTPS") && text.includes("127.0.0.1"), "HTTPS and loopback stay listed");
     assert.ok(!/Custom schemes are not accepted/.test(text), "the pre-0.9.59 blanket refusal is gone");
   }

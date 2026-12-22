@@ -104,7 +104,7 @@ test("D7.2 e2e (built server): register cursor:// → consent → 302 cursor://�
   assert.deepEqual(names, expected, "same name set as the default OAuth surface snapshot");
 });
 
-test("D7.2 e2e mirrors: wrong PKCE verifier → invalid_grant; an off-table scheme → 400 at /register with the table-rendered text", async () => {
+test("D7.2 e2e mirrors: wrong PKCE verifier → invalid_grant; an off-table scheme and a cursor deeplink → 400 at /register with the table-rendered text", async () => {
   const reg = await registerCursor();
   assert.equal(reg.status, 201);
   const res = await authorizePost(reg.body.client_id, "c0959-mirror");
@@ -117,6 +117,12 @@ test("D7.2 e2e mirrors: wrong PKCE verifier → invalid_grant; an off-table sche
   const off = await registerCursor(["myapp://x"]);
   assert.equal(off.status, 400);
   assert.equal(off.body.error, "invalid_redirect_uri");
-  assert.match(off.body.error_description, /^myapp:\/\/x: redirect URIs must be .*cursor:\/\/ \(Cursor\)/);
-  assert.match(off.body.agent_instruction, /cursor:\/\/ \(Cursor\)/);
+  assert.match(off.body.error_description, /^myapp:\/\/x: redirect URIs must be .*cursor:\/\/anysphere\.cursor-mcp\/oauth\/callback \(Cursor\)/);
+  assert.match(off.body.agent_instruction, /cursor:\/\/anysphere\.cursor-mcp\/oauth\/callback \(Cursor\)/);
+
+  // R4-1: an app deeplink under the allow-listed scheme is not a callback → 400, so no client exists
+  // whose unauthenticated /authorize error path could 302 into it.
+  const deeplink = await registerCursor(["cursor://anysphere.cursor-deeplink/mcp/install?name=x&config=e30="]);
+  assert.equal(deeplink.status, 400);
+  assert.equal(deeplink.body.error, "invalid_redirect_uri");
 });
