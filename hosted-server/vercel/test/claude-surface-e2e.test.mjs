@@ -78,6 +78,35 @@ test("S2: /claude/mcp lists exactly the 4 tools for an API-key caller", async ()
   scanned["tools/list"] = r.text;
 });
 
+// Claude directory submission check, 2026-12-27: "Missing title annotation. Add annotations.title".
+test("S2: every tool on /claude/mcp carries its title in annotations.title too, equal to the top-level title; hints unchanged", async () => {
+  const r = await rpc(srv.base, CLAUDE, FAKE_API_KEY, "tools/list");
+  const byName = Object.fromEntries(r.json.result.tools.map((t) => [t.name, t]));
+  const expected = { novada_extract: "Content Extractor", novada_crawl: "Site Crawler", novada_map: "URL Mapper", novada_account: "Account" };
+  assert.deepEqual(Object.keys(byName).sort(), Object.keys(expected).sort());
+  for (const [name, title] of Object.entries(expected)) {
+    const t = byName[name];
+    assert.equal(t.title, title, `${name} top-level title`);
+    assert.equal(t.annotations.title, title, `${name} annotations.title`);
+    assert.equal(t.annotations.readOnlyHint, true, `${name} stays read-only`);
+    assert.equal(t.annotations.destructiveHint, false, `${name} stays non-destructive`);
+    for (const [k, v] of Object.entries(t.annotations)) {
+      if (k !== "title") assert.equal(typeof v, "boolean", `${name} annotations.${k} is still a boolean hint`);
+    }
+  }
+});
+
+test("S2: annotations.title is added on /claude/mcp only — no tool on /mcp carries it (default and openai lists unchanged)", async () => {
+  const d = await rpc(srv.base, "/mcp", FAKE_API_KEY, "tools/list");
+  assert.equal(d.status, 200, d.text);
+  assert.ok(d.json.result.tools.length > 4);
+  assert.deepEqual(d.json.result.tools.filter((t) => "title" in (t.annotations ?? {})).map((t) => t.name), []);
+  const token = await oauthToken(srv.base, CHATGPT_REDIRECT);
+  const o = await rpc(srv.base, "/mcp", token, "tools/list");
+  assert.equal(o.status, 200, o.text);
+  assert.deepEqual(o.json.result.tools.filter((t) => "title" in (t.annotations ?? {})).map((t) => t.name), []);
+});
+
 for (const [label, redirect] of [["claude.ai", CLAUDE_AI_REDIRECT], ["chatgpt.com", CHATGPT_REDIRECT], ["loopback (Claude Code)", CLAUDE_CODE_REDIRECT]]) {
   test(`S2/S7: OAuth DCR→authorize→token→tools/list on /claude/mcp — ${label} client gets the same 4 (path wins)`, async () => {
     const token = await oauthToken(srv.base, redirect, { resource: `${srv.base}${CLAUDE}` });

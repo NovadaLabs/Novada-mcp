@@ -752,12 +752,15 @@ const ALL_TOOL_NAMES = new Set(TOOLS.filter((t) => !HOSTED_HIDDEN.has(t.name)).m
 // A non-default surface lists a SUBSET of the hosted catalog. Its descriptions
 // are re-rendered against its OWN tool set, so a sibling span naming a tool it
 // does not list (novada_scrape, novada_map, …) is stripped there exactly the way
+/** One tools/list entry. `annotations` holds the boolean hints, plus `title` on a surface with titleInAnnotations. */
+type ListedTool = Omit<(typeof TOOLS)[number], "annotations"> & { annotations: Record<string, boolean | string> };
+
 // HOSTED_HIDDEN tools are stripped on the default surface; then the surface's
 // annotation rules apply. Built once at module load. A surface naming a tool the
 // hosted catalog does not serve throws here, so a bad list fails the instance's
 // startup (and deploy-ec2.sh's health gate rolls it back) instead of silently
 // serving a shorter list.
-function buildSurfaceTools(policy: SurfacePolicy): typeof TOOLS {
+function buildSurfaceTools(policy: SurfacePolicy): ListedTool[] {
   if (!policy.tools) return TOOLS;
   const names = policy.tools;
   const notServed = [...names].filter((n) => !ALL_TOOL_NAMES.has(n));
@@ -768,12 +771,15 @@ function buildSurfaceTools(policy: SurfacePolicy): typeof TOOLS {
     .filter((t) => names.has(t.name))
     .map((t) => {
       const presentation = policy.toolPresentation?.[t.name];
+      const title = presentation?.title ?? TOOL_TITLES[t.name] ?? deriveTitle(t.name);
+      const hints = applyAnnotationRules(t.name, t.annotations, policy.annotationRules);
       return {
         name: t.name,
-        title: presentation?.title ?? TOOL_TITLES[t.name] ?? deriveTitle(t.name),
+        title,
         description: presentation ? presentation.description : t.description,
         inputSchema: presentation ? presentSchema(t.name, t.inputSchema, presentation) : t.inputSchema,
-        annotations: applyAnnotationRules(t.name, t.annotations, policy.annotationRules),
+        // One source for both places: annotations.title can never differ from the top-level title.
+        annotations: policy.titleInAnnotations ? { title, ...hints } : hints,
       };
     });
 }
@@ -821,7 +827,7 @@ function presentationArgError(presentation: ToolPresentation, args: Record<strin
   return null;
 }
 
-const SURFACE_TOOLS: Readonly<Record<HostedSurface, typeof TOOLS>> = {
+const SURFACE_TOOLS: Readonly<Record<HostedSurface, ListedTool[]>> = {
   default: TOOLS,
   openai: buildSurfaceTools(SURFACE_POLICIES.openai),
   claude: buildSurfaceTools(SURFACE_POLICIES.claude),
