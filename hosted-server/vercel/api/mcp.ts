@@ -749,12 +749,12 @@ const TOOL_GROUPS: Record<string, string[]> = {
 const ALL_TOOL_NAMES = new Set(TOOLS.filter((t) => !HOSTED_HIDDEN.has(t.name)).map((t) => t.name));
 
 // ─── Per-client tool surfaces (see ./_surface.ts) ────────────────────────────
-// A non-default surface lists a SUBSET of the hosted catalog. Its descriptions
-// are re-rendered against its OWN tool set, so a sibling span naming a tool it
-// does not list (novada_scrape, novada_map, …) is stripped there exactly the way
 /** One tools/list entry. `annotations` holds the boolean hints, plus `title` on a surface with titleInAnnotations. */
 type ListedTool = Omit<(typeof TOOLS)[number], "annotations"> & { annotations: Record<string, boolean | string> };
 
+// A non-default surface lists a SUBSET of the hosted catalog. Its descriptions
+// are re-rendered against its OWN tool set, so a sibling span naming a tool it
+// does not list (novada_scrape, novada_map, …) is stripped there exactly the way
 // HOSTED_HIDDEN tools are stripped on the default surface; then the surface's
 // annotation rules apply. Built once at module load. A surface naming a tool the
 // hosted catalog does not serve throws here, so a bad list fails the instance's
@@ -778,8 +778,8 @@ function buildSurfaceTools(policy: SurfacePolicy): ListedTool[] {
         title,
         description: presentation ? presentation.description : t.description,
         inputSchema: presentation ? presentSchema(t.name, t.inputSchema, presentation) : t.inputSchema,
-        // One source for both places: annotations.title can never differ from the top-level title.
-        annotations: policy.titleInAnnotations ? { title, ...hints } : hints,
+        // One source for both places, written last: annotations.title can never differ from the top-level title.
+        annotations: policy.titleInAnnotations ? { ...hints, title } : hints,
       };
     });
 }
