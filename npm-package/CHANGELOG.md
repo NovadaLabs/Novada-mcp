@@ -6,6 +6,9 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+### Changed
+- **Hosted (`mcp.novada.com`), server-only build `0.9.59.t1-hosted`: tools on `/claude/mcp` carry their title in `annotations.title`.** Each of the four tools listed there (`novada_extract`, `novada_crawl`, `novada_map`, `novada_account`) now returns its title in `annotations.title` as well as at the top level of its `tools/list` entry; both come from one value. The tool lists on `/mcp` are unchanged, and so is the npm package (still 0.9.59).
+
 ---
 
 ## [0.9.59] — 2026-12-21

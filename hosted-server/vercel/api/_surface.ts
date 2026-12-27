@@ -132,6 +132,12 @@ export interface SurfacePolicy {
   /** Tools listed and callable; null = the default hosted set (core catalog minus HOSTED_HIDDEN). */
   tools: ReadonlySet<string> | null;
   annotationRules: readonly AnnotationRule[];
+  /**
+   * Whether tools/list also carries each tool's title as `annotations.title` (the MCP spec's optional
+   * annotation field), next to the top-level `title`. The Claude directory's submission check reads it
+   * from there ("Missing title annotation", 2026-12-27). Off = annotations are the hints only.
+   */
+  titleInAnnotations?: boolean;
   /** Whether npm's backward-compat hidden aliases (novada_health, novada_unblock, …) stay callable by name. */
   routeHiddenAliases: boolean;
   /** Whether the one-time onboarding notice (it advertises free credits) may be appended to results. */
@@ -304,6 +310,7 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     notOnSurfaceMessage: () =>
       "Error [TOOL_NOT_ENABLED]: that tool is not available on this endpoint.\nagent_instruction: Use one of the tools returned by tools/list.",
     offSurfaceNameBeatsFilter: true,
+    titleInAnnotations: true,
     toolPresentation: CLAUDE_TOOL_PRESENTATION,
     directFetch: true,
     // No billing line: what a plain fetch costs is an owner decision (none is charged by this gateway).
