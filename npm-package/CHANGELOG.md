@@ -7,6 +7,7 @@ All notable changes are recorded here in reverse chronological order.
 ## [Unreleased]
 
 ### Changed
+- **Hosted (`mcp.novada.com`), server-only build `0.9.59.t2-hosted`: the page where you connect an app to Novada is redesigned.** It names the app you are connecting (Claude, ChatGPT or Cursor, recognised by the address you will be sent back to; any other client is "Your AI app"), says what the app will use your account for, and links to the page your API key comes from. A button shows or hides the key you pasted, and extra spaces, quotes or a leading `Bearer` around it are removed for you. If a key is not accepted, the reason appears under the field. After you connect Cursor, the tab says so and opens Cursor. An outdated link shows "This page has expired" and tells you to connect again. OAuth behaviour for web and loopback clients and the tool lists on every endpoint are unchanged, and so is the npm package (still 0.9.59).
 - **Hosted (`mcp.novada.com`), server-only build `0.9.59.t1-hosted`: tools on `/claude/mcp` carry their title in `annotations.title`.** Each of the four tools listed there (`novada_extract`, `novada_crawl`, `novada_map`, `novada_account`) now returns its title in `annotations.title` as well as at the top level of its `tools/list` entry; both come from one value. The tool lists on `/mcp` are unchanged, and so is the npm package (still 0.9.59).
 
 ---
