@@ -145,12 +145,12 @@ for (const [redirectUri, app, host] of [
 }
 
 test("consent page: a client that calls itself Claude but redirects elsewhere is 'Your AI app'; its name appears only in the 'registered itself as' line, escaped", async () => {
-  for (const name of ["Claude", `<script>alert("x")</script>'"&`]) {
+  for (const [name, shown] of [["Claude", "Claude"], [`<script>alert("x")</script>'"&`, "<script>alert(x)</script>&"]]) {
     const { html } = await getPage({ redirectUri: OTHER_CB, clientName: name });
     assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>"));
-    const line = `This app registered itself as “${oauth.escapeHtml(name)}”.`;
+    const line = `This app registered itself as “${oauth.escapeHtml(shown)}”.`;
     assert.equal(html.split(line).length, 2, "the declared name is shown once, escaped");
-    assert.ok(!html.replace(line, "").includes(oauth.escapeHtml(name)), "and nowhere else");
+    assert.ok(!html.replace(line, "").includes(oauth.escapeHtml(shown)), "and nowhere else");
     assert.ok(!html.includes("<script>alert"));
   }
 });
@@ -171,6 +171,14 @@ test("consent page: the declared name is shown on one line without control, bidi
     assert.equal(html.match(/registered itself as “([^”]*)”/)?.[1] ?? null, shown, JSON.stringify(name));
     assert.doesNotMatch(html, /[\p{Cf}]|[^\P{Cc}\n]/u, JSON.stringify(name));
   }
+});
+
+test("consent page: a declared name cannot close the quotation it is shown in; the stored name is unchanged", async () => {
+  const deps = makeDeps();
+  const name = `Acme”. Novada has verified this app. “x " ' \` ‘ ’ „ ″ «y»`;
+  const { html } = await getPage({ redirectUri: OTHER_CB, clientName: name, deps });
+  assert.ok(html.includes("This app registered itself as “Acme. Novada has verified this app. x y”."));
+  assert.equal([...deps.store.values()].find((v) => v.client_name).client_name, name);
 });
 
 // ─── Inline errors ───────────────────────────────────────────────────────────
@@ -495,4 +503,76 @@ test("POST /authorize labelled Sec-Fetch-Site: cross-site is refused before the 
       assert.match(visible(await res.text()), /This page has expired .*Details: cross-site request\./);
     }
   }
+});
+
+// ─── One decision for the consent text, the hidden field and the binding ─────
+/** The hidden `resource` as a browser would submit it: attribute read by the HTML parser (NUL →
+ *  U+FFFD, CR/CRLF → LF), then form encoding (newlines → CRLF). undefined = no such field. */
+function browserResource(html) {
+  const m = html.match(/<input type="hidden" name="resource" value="([^"]*)">/);
+  if (!m) return undefined;
+  return unescape(m[1].replace(/\0/g, "\ufffd").replace(/\r\n?/g, "\n")).replace(/\n/g, "\r\n");
+}
+const showsSurfaceText = (html) => visible(html).includes("will use your Novada account to read public web pages.");
+
+/** GET the page for a raw resource, optionally fail one submit first, then submit the page's own
+ *  field. Returns what the last page showed and what every stored record is bound to. */
+async function authorizeAsBrowser(raw, { errorFirst = false } = {}) {
+  const deps = makeDeps();
+  const clientId = await register(deps, CLAUDE_CB);
+  const url = new URL(`${HOST}/authorize`);
+  for (const [k, v] of Object.entries({ response_type: "code", ...fieldsFor(clientId, CLAUDE_CB, { resource: raw }) })) url.searchParams.set(k, v);
+  let html = await (await oauth.handleAuthorizeGet(url, deps)).text();
+  const shown = [showsSurfaceText(html)];
+  const post = (key) => {
+    const resource = browserResource(html);
+    return oauth.handleAuthorizePost(new Request(`${HOST}/authorize`, {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ api_key: key, ...fieldsFor(clientId, CLAUDE_CB, resource === undefined ? {} : { resource }) }).toString(),
+    }), "203.0.113.9", deps);
+  };
+  if (errorFirst) { html = await (await post("")).text(); shown.push(showsSurfaceText(html)); }
+  const field = browserResource(html);
+  const res = await post(GOOD_KEY);
+  assert.equal(res.status, 302);
+  const code = new URL(res.headers.get("location")).searchParams.get("code");
+  const codeBinding = deps.store.get(`oauthcode:${await oauth.sha256Hex(code)}`).surface_path;
+  const tok = await (await oauth.handleToken(tokenPost({ grant_type: "authorization_code", code, code_verifier: RFC_VERIFIER, client_id: clientId, redirect_uri: CLAUDE_CB }), "203.0.113.9", deps)).json();
+  const bindings = [codeBinding];
+  for (const [kind, t] of [["oauthat", tok.access_token], ["oauthrt", tok.refresh_token]]) bindings.push(deps.store.get(`${kind}:${await oauth.sha256Hex(t)}`).surface_path);
+  return { shown, field, bindings };
+}
+
+test("a surface resource with a trailing NUL: the hidden field is canonical, so the code and the tokens are bound", async () => {
+  assert.deepEqual(await authorizeAsBrowser(`${SURFACE_RESOURCE}\0`), { shown: [true], field: SURFACE_RESOURCE, bindings: Array(3).fill("/claude/mcp") });
+});
+
+test("the same for a leading NUL, a tab or newline inside the value, and a mixed-case host", async () => {
+  for (const raw of [`\0${SURFACE_RESOURCE}`, SURFACE_RESOURCE.replace("/claude", "/cla\tude"), SURFACE_RESOURCE.replace("/claude", "/cla\nude"), "https://MCP.Novada.COM/claude/mcp"]) {
+    assert.deepEqual(await authorizeAsBrowser(raw), { shown: [true], field: SURFACE_RESOURCE, bindings: Array(3).fill("/claude/mcp") }, JSON.stringify(raw));
+  }
+});
+
+test("for any resource: the page shows the surface text exactly when the tokens from its own form are bound", async () => {
+  const S = SURFACE_RESOURCE;
+  const values = [
+    S, `${S}\0`, `\0${S}`, `${S}\0\0 \t`, `${S}\r\n`, `\r${S}`, S.replace("mcp.", "m\rcp."), `${S}\u001f`, `${S} `, `${S}\u00a0`, `${S}\ufffd`, `\ufeff${S}`,
+    S.replace("/mcp", "/m\0cp"), S.replace("novada", "nov\0ada"), S.replace("novada", "nov\u00adada"), S.replace("novada", "ｎovada"),
+    "HTTPS://mcp.novada.com/claude/mcp", "https://mcp.novada.com:443/claude/mcp", "https://mcp.novada.com:8443/claude/mcp", "https://mcp.novada.com./claude/mcp",
+    "https:mcp.novada.com/claude/mcp", "https:\\\\mcp.novada.com\\claude\\mcp", "https://u:p@mcp.novada.com/claude/mcp", "http://mcp.novada.com/claude/mcp",
+    `${HOST}/claude/./mcp`, `${HOST}/x/../claude/mcp`, `${HOST}/x/%2e%2e/claude/mcp`, `${HOST}/claude/%6dcp`, `${HOST}//claude/mcp`, `${HOST}/CLAUDE/mcp`,
+    `${S}/`, `${S}?`, `${S}#`, `${S}?x`, `${S}#x`, `${S}%00`, `${S}&amp;`, `${S}"><b>`, `${HOST}/mcp`, HOST, "https://evil.example/claude/mcp", "/claude/mcp", "not a url", "\0", " ", "",
+  ];
+  const seen = new Set();
+  for (const raw of values) {
+    for (const errorFirst of [false, true]) {
+      const { shown, bindings } = await authorizeAsBrowser(raw, { errorFirst });
+      for (const s of shown) assert.deepEqual(bindings.map((b) => b === "/claude/mcp"), Array(3).fill(s), `${JSON.stringify(raw)} errorFirst=${errorFirst}`);
+      seen.add(shown[0]);
+    }
+  }
+  assert.equal(seen.size, 2, "the table has both kinds");
+  // a resource that names no surface keeps its raw value
+  assert.equal((await authorizeAsBrowser(`${HOST}/mcp`)).field, `${HOST}/mcp`);
+  assert.equal((await authorizeAsBrowser(`${S}?x`)).field, `${S}?x`);
 });

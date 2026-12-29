@@ -840,9 +840,11 @@ ${p.main}
 
 const CLIENT_NAME_DISPLAY_CHARS = 60;
 /** A self-declared client_name as it may be displayed: one line, no control, bidirectional or
- *  zero-width characters (Unicode Cc, Cf), at most 60 characters. The stored name is unchanged. */
+ *  zero-width characters (Unicode Cc, Cf), no quote-like character that could seem to end the
+ *  quotation it is shown in, at most 60 characters. The stored name is unchanged. */
 function displayClientName(name: string): string {
-  const clean = name.replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").replace(/\p{Cc}/gu, "").replace(/ {2,}/g, " ").trim();
+  const clean = name.replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").replace(/\p{Cc}/gu, "")
+    .replace(/[\p{Quotation_Mark}`´′″]/gu, "").replace(/ {2,}/g, " ").trim();
   const chars = [...clean];
   return chars.length > CLIENT_NAME_DISPLAY_CHARS ? `${chars.slice(0, CLIENT_NAME_DISPLAY_CHARS - 1).join("")}…` : clean;
 }
@@ -861,12 +863,13 @@ export function renderConsentPage(p: {
   /** Self-declared at registration: shown only as "registered itself as", only for an unrecognised app. */
   clientName?: string;
   redirectUri: string; clientId: string; codeChallenge: string;
-  codeChallengeMethod: string; state?: string; resource?: string; scope?: string;
+  codeChallengeMethod: string; state?: string; scope?: string;
   error?: ConsentError;
   /** Recognised apps by redirect host (OAuthDeps.appHostRules). */
   appHostRules?: readonly AppHostRule[];
-  /** F9: the resource being authorized is a surface path (e.g. /claude/mcp) — its consent text makes no billing claim. */
-  surfaceResource?: boolean;
+  /** consentResource()'s decision. F9: when it names a surface path (e.g. /claude/mcp) the text
+   *  makes no billing claim. Text and hidden field come from this one object, so they agree. */
+  resource?: ConsentResource;
 }): string {
   const app = appLabelFor(p.redirectUri, p.appHostRules);
   const [appStart, appMid] = [escapeHtml(app.start), escapeHtml(app.mid)];
@@ -887,10 +890,10 @@ export function renderConsentPage(p: {
     hidden("code_challenge", p.codeChallenge),
     hidden("code_challenge_method", p.codeChallengeMethod),
     ...(p.state ? [hidden("state", p.state)] : []),
-    ...(p.resource ? [hidden("resource", p.resource)] : []),
+    ...(p.resource?.value ? [hidden("resource", p.resource.value)] : []),
     ...(p.scope ? [hidden("scope", p.scope)] : []),
   ].join("\n        ");
-  const description = p.surfaceResource
+  const description = p.resource?.surfacePath
     ? `${appStart} will use your Novada account to read public web pages.`
     : `${appStart} will use your Novada account to search the web and collect web data. Calls bill to your Novada balance.`;
   // An app no table recognises: where the code goes is the only trustworthy fact about it.
@@ -1236,21 +1239,30 @@ function surfaceResourceFor(pathname: string, prefix: string, paths: ReadonlySet
 }
 
 /**
- * The surface path an RFC 8707 `resource` URL names, when it is one of THIS server's own surface
- * resources; null otherwise. One test decides both the consent wording (F9) and the endpoint the
- * issued tokens are bound to, so the page can never promise less than the token can do. R6: the whole resource is compared — scheme + host (+ port) against this server's
- * issuer origin, and the path against the surface paths; a query or fragment never matches. Any
- * other resource (another host with the same path included) keeps the default consent text.
+ * The one decision about an authorization request's RFC 8707 `resource`: which surface endpoint it
+ * names (null = none) and the value to carry forward. The consent text (F9), the form's hidden
+ * field and the endpoint binding of the issued tokens all read this one object, on GET and POST.
+ *
+ * A match is carried as its CANONICAL URL, never as the raw input: the URL parser drops characters
+ * (a trailing NUL, a tab) that the browser's HTML parser changes when it reads the hidden field, so
+ * a raw value could match on GET, show the surface text, and no longer match — bind — on POST.
+ *
+ * R6: the whole resource is compared — scheme + host (+ port) against this server's issuer origin,
+ * and the path against the surface paths; a query or fragment never matches. Any other resource
+ * (another host with the same path included) keeps the default consent text and its raw value.
  */
-function surfacePathOf(resource: string | undefined | null, host: string, deps: OAuthDeps): string | null {
-  if (!resource) return null;
+interface ConsentResource { readonly value: string | undefined; readonly surfacePath: string | null }
+function consentResource(raw: string | null, host: string, deps: OAuthDeps): ConsentResource {
+  const unmatched: ConsentResource = { value: raw || undefined, surfacePath: null };
+  if (!raw) return unmatched;
   const surfacePaths = deps.surfaceResourcePaths ?? NO_SURFACE_PATHS;
   try {
-    const r = new URL(resource);
+    const r = new URL(raw);
     const own = new URL(deriveIssuer(host, deps.issuerOverride));
-    return r.origin === own.origin && r.search === "" && r.hash === "" && surfacePaths.has(r.pathname) ? r.pathname : null;
+    if (r.origin !== own.origin || r.search !== "" || r.hash !== "" || !surfacePaths.has(r.pathname)) return unmatched;
+    return { value: `${own.origin}${r.pathname}`, surfacePath: r.pathname };
   } catch {
-    return null;
+    return unmatched;
   }
 }
 
@@ -1557,8 +1569,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
     codeChallenge,
     codeChallengeMethod: "S256",
     state,
-    resource: q.get("resource") || undefined,
-    surfaceResource: surfacePathOf(q.get("resource"), url.host, deps) !== null,
+    resource: consentResource(q.get("resource"), url.host, deps),
     appHostRules: deps.appHostRules,
     scope: q.get("scope") || undefined,
   }), consentPageCsp(redirectUri));
@@ -1602,7 +1613,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   const codeChallenge = form.get("code_challenge") ?? "";
   const codeChallengeMethod = form.get("code_challenge_method") ?? "";
   const state = form.get("state") || undefined;
-  const resource = form.get("resource") || undefined;
+  const resource = consentResource(form.get("resource"), host, deps);
   const scope = form.get("scope") || undefined;
 
   // Re-run GET-authorize validation steps 1-3 on the hidden fields.
@@ -1629,7 +1640,6 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   const encKey = await loadEncKey(deps);
   if (!encKey) return encKeyMissingResponse();
 
-  const surfacePath = surfacePathOf(resource, host, deps);
   const reRender = (error: ConsentError): Response =>
     htmlResponse(200, renderConsentPage({
       clientName: client.client_name,
@@ -1639,7 +1649,6 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
       codeChallengeMethod,
       state,
       resource,
-      surfaceResource: surfacePath !== null,
       appHostRules: deps.appHostRules,
       scope,
       error,
@@ -1675,8 +1684,8 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
     client_id: clientId,
     redirect_uri: redirectUri,
     code_challenge: codeChallenge,
-    ...(resource ? { resource } : {}),
-    ...(surfacePath ? { surface_path: surfacePath } : {}),
+    ...(resource.value ? { resource: resource.value } : {}),
+    ...(resource.surfacePath ? { surface_path: resource.surfacePath } : {}),
     ...(scope ? { scope } : {}),
     enc: await encryptApiKey(pastedKey, encKey, rand),
     created_at: nowMs,
@@ -1692,7 +1701,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
     return htmlResponse(200, renderConnectedPage({
       callback: location.toString(),
       app: appLabelFor(redirectUri, deps.appHostRules),
-      surfaceResource: surfacePath !== null,
+      surfaceResource: resource.surfacePath !== null,
     }));
   }
   return new Response(null, {
