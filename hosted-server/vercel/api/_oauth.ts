@@ -747,6 +747,12 @@ const PAGE_CSS = `
     .key-input { width: 100%; padding: 0.7rem 0.75rem; border: 1px solid #8b869c; border-radius: 10px;
            font: inherit; font-size: 1rem; background: #fff; color: inherit; }
     .key-input[aria-invalid="true"] { border-color: #c0271d; box-shadow: 0 0 0 1px #c0271d; }
+    .key-row { position: relative; }
+    .key-row .key-input { padding-right: 3rem; }
+    .toggle { position: absolute; top: 0; right: 0; bottom: 0; width: 2.75rem; border: 0; border-radius: 10px;
+           background: transparent; color: #5f5b70; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+    .toggle[aria-pressed="true"] { color: #5a30c9; }
+    .toggle[aria-pressed="false"] .slash { display: none; }
     .error { color: #a81d14; font-size: 0.875rem; margin: 0.5rem 0 0; }
     .hint { margin: 0.5rem 0 0; }
     .primary { display: block; width: 100%; margin: 1.25rem 0 1rem; padding: 0.75rem; border: 0; border-radius: 10px;
@@ -757,11 +763,37 @@ const PAGE_CSS = `
     .last { margin-bottom: 0; }
     .site { text-align: right; font-size: 0.825rem; margin: 0.9rem 0.25rem 0; }`;
 
+/**
+ * The consent page's only script: it un-hides the show/hide button and switches the key input
+ * between password and text. No network, no storage, never reads the key. The page works without it.
+ */
+const CONSENT_SCRIPT = `
+(function () {
+  var input = document.getElementById("api_key");
+  var button = document.getElementById("toggle_key");
+  if (!input || !button) return;
+  button.hidden = false;
+  button.addEventListener("click", function () {
+    var show = input.type === "password";
+    input.type = show ? "text" : "password";
+    button.setAttribute("aria-pressed", show ? "true" : "false");
+    button.setAttribute("aria-label", show ? "Hide key" : "Show key");
+  });
+})();
+`;
+/** CSP source for exactly that text — computed from the constant, so the two cannot drift. */
+const CONSENT_SCRIPT_SRC = `'sha256-${btoa(String.fromCharCode(
+  ...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(CONSENT_SCRIPT))),
+))}'`;
+
 const NOVADA_MARK = `<svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><rect width="28" height="28" rx="8" fill="#6c3fe0"/><path d="M9.5 19.5v-11l9 11v-11" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
+const EYE_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg>`;
+
 /** The frame every /authorize page shares. `title` is escaped here; `main` is markup whose
- *  interpolations the caller has already escaped. */
-function renderShell(p: { title: string; main: string }): string {
+ *  interpolations the caller has already escaped; `script` is only ever CONSENT_SCRIPT, and the
+ *  response must then carry consentPageCsp(). */
+function renderShell(p: { title: string; main: string; script?: typeof CONSENT_SCRIPT }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -778,7 +810,7 @@ function renderShell(p: { title: string; main: string }): string {
 ${p.main}
     </main>
     <p class="site"><a href="${NOVADA_SITE_URL}" target="_blank" rel="noopener noreferrer">← novada.com</a></p>
-  </div>
+  </div>${p.script ? `\n  <script>${p.script}</script>` : ""}
 </body>
 </html>
 `;
@@ -847,13 +879,17 @@ export function renderConsentPage(p: {
       <p class="lead">${description}</p>${selfDeclared}
       <form method="POST" action="/authorize">
         <div class="label-row"><label for="api_key">Your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)}</label><a href="${escapeHtml(NOVADA_KEY_SOURCE.url)}" target="_blank" rel="noopener noreferrer">Get my key ↗</a></div>
-        <input class="key-input" type="password" id="api_key" name="api_key" placeholder="32-character key" autocomplete="off" autofocus ${inputState}>${errorBlock}
+        <div class="key-row">
+          <input class="key-input" type="password" id="api_key" name="api_key" placeholder="32-character key" autocomplete="off" autofocus ${inputState}>
+          <button class="toggle" type="button" id="toggle_key" aria-label="Show key" aria-pressed="false" aria-controls="api_key" hidden>${EYE_ICON}</button>
+        </div>${errorBlock}
         <p class="hint muted" id="api_key_hint">Find it in your ${escapeHtml(NOVADA_KEY_SOURCE.where)}. Paste it as-is — we'll tidy up extra spaces or quotes.</p>
         ${hiddenFields}
         <button class="primary" type="submit">Connect ${appHtml}</button>
       </form>
       <p class="center">No account yet? <a href="${NOVADA_SITE_URL}" target="_blank" rel="noopener noreferrer">Create one free</a>.</p>
       <p class="muted center last">After connecting you'll go back to ${redirectHost}.</p>`,
+    script: CONSENT_SCRIPT,
   });
 }
 
@@ -932,6 +968,12 @@ export function buildAuthorizeCsp(validatedRedirectUri: string): string {
     // Malformed input: keep plain 'self'. Fails safe rather than throwing.
   }
   return `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'`;
+}
+
+/** The consent page's CSP: buildAuthorizeCsp plus the hash of its one inline script. Every page
+ *  without the script keeps a policy with no script-src (default-src 'none' blocks scripts). */
+function consentPageCsp(validatedRedirectUri: string): string {
+  return `${buildAuthorizeCsp(validatedRedirectUri)}; script-src ${CONSENT_SCRIPT_SRC}`;
 }
 
 function htmlResponse(status: number, html: string, cspOverride?: string): Response {
@@ -1440,7 +1482,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
     surfaceResource: isSurfaceResource(q.get("resource"), url.host, deps),
     appHostRules: deps.appHostRules,
     scope: q.get("scope") || undefined,
-  }), buildAuthorizeCsp(redirectUri));
+  }), consentPageCsp(redirectUri));
 }
 
 // ─── POST /authorize — verify key, mint the authorization code ───────────────
@@ -1520,7 +1562,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
       // validated against the registered client above, and without this the
       // retry-after-typo submit hits the same silently-blocked cross-origin
       // redirect this fix exists to prevent (TOW2-377).
-    }), buildAuthorizeCsp(redirectUri));
+    }), consentPageCsp(redirectUri));
 
   // Everything below (classification, verification, encryption) sees only the tidied value.
   const pastedKey = tidyPastedKey(form.get("api_key") ?? "");

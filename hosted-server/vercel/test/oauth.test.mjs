@@ -228,7 +228,7 @@ test("T04 validateRedirectUri: https + loopback-http accepted; everything else r
   }
 });
 
-test("T05 escapeHtml neutralizes <script>; consent page never emits a raw script tag", () => {
+test("T05 escapeHtml neutralizes <script>; the consent page's only script tag is its own", () => {
   assert.equal(escapeHtml("<script>alert(1)</script>"), "&lt;script&gt;alert(1)&lt;/script&gt;");
   const html = renderConsentPage({
     clientName: "<script>alert(1)</script>",
@@ -238,7 +238,8 @@ test("T05 escapeHtml neutralizes <script>; consent page never emits a raw script
     codeChallengeMethod: "S256",
     state: "\"><script>alert(2)</script>",
   });
-  assert.ok(!html.includes("<script"), "no raw <script> may survive any interpolation");
+  assert.equal(html.split("<script").length, 2, "exactly one <script>: none may survive an interpolation");
+  assert.ok(!html.includes("<script>alert"), "and it is not an interpolated one");
   assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "client name must render escaped");
 });
 

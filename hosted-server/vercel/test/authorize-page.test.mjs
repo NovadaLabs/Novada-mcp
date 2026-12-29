@@ -5,6 +5,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { runInNewContext } from "node:vm";
 
 import * as oauth from "../api/_oauth.ts";
 import { APP_LABEL_HOST_RULES, SURFACE_PATH_RULES, SURFACE_REDIRECT_DOMAIN_RULES } from "../api/_surface.ts";
@@ -175,7 +177,7 @@ for (const [cls, value, verdict] of ERROR_ROWS) {
     const { res, html, deps } = await submit(value, { deps: makeDeps(verdict) });
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("location"), null);
-    assert.match(html, /<input [^>]*name="api_key"[^>]*aria-invalid="true"[^>]*>\s*<p class="error" id="api_key_error" role="alert">/);
+    assert.match(html, /<input [^>]*name="api_key"[^>]*aria-invalid="true"[^>]*>\s*<button [\s\S]*?<\/button>\s*<\/div>\s*<p class="error" id="api_key_error" role="alert">/);
     assert.equal(unescape(html.match(/role="alert">([^<]*)</)[1]), ERROR_TEXT[cls]);
     assert.ok(!/ value=/.test(html.match(/<input [^>]*name="api_key"[^>]*>/)[0]), "the input is rendered empty");
     if (value.trim()) {
@@ -282,4 +284,52 @@ test("consent POST: neither the submitted nor the tidied key reaches the respons
   assert.equal(seen.length, 6);
   assert.ok(logged.length > 0, "the capture works");
   for (const s of [...seen, ...logged]) assert.ok(!s.includes(key));
+});
+
+// ─── Show/hide toggle and CSP ────────────────────────────────────────────────
+const sha256Src = (s) => `'sha256-${createHash("sha256").update(s, "utf8").digest("base64")}'`;
+const directive = (csp, name) => csp.split(";").map((d) => d.trim()).filter((d) => d.startsWith(`${name} `) || d === name);
+
+test("CSP: the consent page has one inline script and script-src is exactly its SHA-256; form-action per redirect is what it was before", async () => {
+  // The full policies fbd700a served for these redirects.
+  const before = (fa) => `default-src 'none'; style-src 'unsafe-inline'; form-action ${fa}; frame-ancestors 'none'`;
+  for (const [redirectUri, formAction] of [
+    [CLAUDE_CB, "'self' https://claude.ai"], [OTHER_CB, "'self' https://evil.example"],
+    [LOOPBACK_CB, "'self' http://localhost:4747"], [CURSOR_CB, "'self' cursor:"],
+  ]) {
+    for (const { res, html } of [await getPage({ redirectUri }), await submit("", { redirectUri })]) {
+      const scripts = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)];
+      assert.equal(scripts.length, 1);
+      assert.equal(html.split("<script").length, 2);
+      assert.equal(scripts[0][1], "", "inline, no attributes");
+      const csp = res.headers.get("content-security-policy");
+      assert.deepEqual(directive(csp, "script-src"), [`script-src ${sha256Src(scripts[0][2])}`]);
+      assert.equal(csp, `${before(formAction)}; script-src ${sha256Src(scripts[0][2])}`);
+      assert.ok(!/\son[a-z]+=/i.test(html.replace(scripts[0][0], "")), "no inline event handler");
+    }
+  }
+});
+
+test("toggle: hidden until the script runs; the script only switches the input type and the button's ARIA state", async () => {
+  const { html } = await getPage();
+  const button = html.match(/<button [^>]*id="toggle_key"[^>]*>/)[0];
+  for (const a of ['type="button"', " hidden", 'aria-label="Show key"', 'aria-pressed="false"']) assert.ok(button.includes(a), a);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  // Run it against a stub DOM; any access outside this stub throws.
+  const strict = (o, name) => new Proxy(o, {
+    get: (t, k) => { if (!(k in t)) throw new Error(`${name}.${String(k)} read`); return t[k]; },
+    set: (t, k, v) => { if (!(k in t)) throw new Error(`${name}.${String(k)} written`); t[k] = v; return true; },
+  });
+  const attrs = {};
+  let click;
+  const input = strict({ type: "password" }, "input");
+  const btn = strict({ hidden: true, addEventListener: (e, f) => { assert.equal(e, "click"); click = f; }, setAttribute: (k, v) => { attrs[k] = v; } }, "button");
+  const document = strict({ getElementById: (id) => ({ api_key: input, toggle_key: btn })[id] ?? null }, "document");
+  runInNewContext(script, { document });
+  assert.equal(btn.hidden, false);
+  assert.equal(input.type, "password", "still hidden until clicked");
+  click();
+  assert.deepEqual([input.type, attrs], ["text", { "aria-pressed": "true", "aria-label": "Hide key" }]);
+  click();
+  assert.deepEqual([input.type, attrs], ["password", { "aria-pressed": "false", "aria-label": "Show key" }]);
 });
