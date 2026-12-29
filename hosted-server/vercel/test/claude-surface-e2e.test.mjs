@@ -10,6 +10,7 @@
  *   S7  OAuth discovery for /claude/mcp, DCR→token→tools/list, /mcp 401
  *       unchanged, rate limit, telemetry rows tagged surface=claude.
  */
+import { KEY_REJECTION_TEXT } from "../api/_oauth.ts";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -19,7 +20,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import {
-  startHostedServer, oauthToken, rpc, kvCommand, INIT_PARAMS, FAKE_API_KEY, RFC_CHALLENGE,
+  startHostedServer, oauthToken, oauthGrant, rpc, kvCommand, INIT_PARAMS, FAKE_API_KEY, RFC_CHALLENGE,
   CHATGPT_REDIRECT, CLAUDE_AI_REDIRECT, CLAUDE_CODE_REDIRECT,
 } from "./support/surface-harness.mjs";
 
@@ -115,14 +116,79 @@ for (const [label, redirect] of [["claude.ai", CLAUDE_AI_REDIRECT], ["chatgpt.co
     assert.equal(r.status, 200, r.text);
     assert.deepEqual(r.json.result.tools.map((t) => t.name).sort(), FOUR);
     if (label === "chatgpt.com") {
-      // The same token on /mcp still gets the openai surface (client mapping unchanged there).
-      const d = await rpc(srv.base, "/mcp", token, "tools/list");
+      // That sign-in was made for /claude/mcp, so /mcp refuses it; the same client signed in without
+      // a surface resource still gets the openai surface there (client mapping unchanged).
+      assert.equal((await rpc(srv.base, "/mcp", token, "tools/list")).status, 401);
+      const d = await rpc(srv.base, "/mcp", await oauthToken(srv.base, redirect), "tools/list");
       const openaiSnap = JSON.parse(readFileSync(join(__dirname, "fixtures", "surface-snapshots", "openai-oauth-chatgpt.tools-list.json"), "utf8"));
       const snapNames = openaiSnap.result.tools.map((t) => t.name);
       assert.deepEqual(d.json.result.tools.map((t) => t.name), snapNames, "openai surface on /mcp unchanged");
     }
   });
 }
+
+// ── A sign-in made for a surface endpoint works only on that endpoint ─────────────────────
+const from = (ip) => ({ "x-real-ip": ip });
+const refresh = async (grant) => {
+  const res = await fetch(`${srv.base}/token`, {
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: grant.refresh_token, client_id: grant.clientId }).toString(),
+  });
+  assert.equal(res.status, 200);
+  return { ...(await res.json()), clientId: grant.clientId };
+};
+
+test("endpoint binding: a sign-in for /claude/mcp is accepted there and refused (401, reconnect) on every other MCP path, before and after refresh", async () => {
+  telemetry.length = 0;
+  let grant = await oauthGrant(srv.base, CLAUDE_AI_REDIRECT, { resource: `${srv.base}${CLAUDE}` });
+  for (const [round, ip] of [["issued", "198.51.100.101"], ["refreshed", "198.51.100.102"], ["refreshed twice", "198.51.100.103"]]) {
+    const ok = await rpc(srv.base, CLAUDE, grant.access_token, "tools/list", {}, from(ip));
+    assert.equal(ok.status, 200, `${round}: ${ok.text}`);
+    assert.deepEqual(ok.json.result.tools.map((t) => t.name).sort(), FOUR, round);
+    for (const path of ["/mcp", "/api/mcp", "/abcdefghijklmnopqrst/mcp"]) {
+      const r = await rpc(srv.base, path, grant.access_token, "tools/list", {}, { ...from(ip), "user-agent": "endpoint-binding" });
+      assert.equal(r.status, 401, `${round} ${path}`);
+      assert.equal(r.json.error.message, KEY_REJECTION_TEXT.oauth_other_endpoint.message);
+      assert.equal(r.json.error.data.agent_instruction, KEY_REJECTION_TEXT.oauth_other_endpoint.instruction);
+      assert.equal(r.json.error.data.reject_reason, "oauth_unknown");
+      assert.match(r.headers.get("www-authenticate"), /^Bearer error="invalid_token", resource_metadata="[^"]*\/\.well-known\/oauth-protected-resource\/mcp"$/);
+      assert.ok(!r.text.includes(FAKE_API_KEY) && !r.text.includes(grant.access_token));
+    }
+    grant = await refresh(grant);
+  }
+  const rows = () => telemetry.filter((t) => t.user_agent === "endpoint-binding");
+  for (let i = 0; i < 50 && rows().length < 9; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(rows().map((t) => t.reject_reason), Array(9).fill("oauth_unknown"));
+});
+
+test("endpoint binding: refusals are bounded by the per-IP pre-auth limit even though the linked key is verified", async () => {
+  const token = await oauthToken(srv.base, CLAUDE_AI_REDIRECT, { resource: `${srv.base}${CLAUDE}` });
+  const statuses = [];
+  while (!statuses.includes(429) && statuses.length < 14) statuses.push((await rpc(srv.base, "/mcp", token, "tools/list", {}, from("198.51.100.104"))).status);
+  assert.ok(statuses.includes(429), statuses.join(","));
+});
+
+test("endpoint binding: a sign-in without a surface resource works on both paths as before, and its record has the previous build's shape", async () => {
+  const defaultNames = JSON.parse(readFileSync(join(__dirname, "fixtures", "surface-snapshots", "default-oauth-claudeai.tools-list.json"), "utf8")).result.tools.map((t) => t.name);
+  let n = 110;
+  for (const resource of [undefined, `${srv.base}/mcp`, "https://other.example/claude/mcp", `${srv.base}${CLAUDE}?x=1`]) {
+    let grant = await oauthGrant(srv.base, CLAUDE_AI_REDIRECT, { resource });
+    for (const round of ["issued", "refreshed"]) {
+      for (const [kind, tok] of [["oauthat", grant.access_token], ["oauthrt", grant.refresh_token]]) {
+        const raw = await kvCommand(srv.kvBase, ["get", `${kind}:${createHash("sha256").update(tok).digest("hex")}`]);
+        const rec = typeof raw === "string" ? JSON.parse(raw) : raw;
+        assert.deepEqual(Object.keys(rec).sort(), ["client_id", "created_at", "enc"], `${resource} ${round} ${kind}`);
+      }
+      const ip = from(`198.51.100.${n++}`);
+      const d = await rpc(srv.base, "/mcp", grant.access_token, "tools/list", {}, ip);
+      assert.equal(d.status, 200, `${resource} ${round}: ${d.text}`);
+      assert.deepEqual(d.json.result.tools.map((t) => t.name), defaultNames);
+      const c = await rpc(srv.base, CLAUDE, grant.access_token, "tools/list", {}, ip);
+      assert.deepEqual(c.json.result.tools.map((t) => t.name).sort(), FOUR);
+      grant = await refresh(grant);
+    }
+  }
+});
 
 test("S2/S4: schemas expose no render/browser/proxy option and only the listed params", async () => {
   const r = await rpc(srv.base, CLAUDE, FAKE_API_KEY, "tools/list");
@@ -363,6 +429,7 @@ async function authorizeHtml(resource) {
   return (await fetch(`${srv.base}/authorize?${q}`)).text();
 }
 const SCAN_TABLE = [
+  ["other-endpoint-text", async () => `${KEY_REJECTION_TEXT.oauth_other_endpoint.message} ${KEY_REJECTION_TEXT.oauth_other_endpoint.instruction}`],
   ["account-auth-error", async () => { const r = await call(REJECTED_KEY, "novada_account", {}); assert.equal(r.json.result.isError, true); assert.match(textOf(r), /INVALID_API_KEY/); return textOf(r); }],
   ["crawl-ok", async () => textOf(await call(FAKE_API_KEY, "novada_crawl", { url: "https://static.example.com/", max_pages: 2 }))],
   ["crawl-error", async () => { const t = textOf(await call(FAKE_API_KEY, "novada_crawl", { url: "https://denied.example.com/" })); assert.match(t, /could not be crawled/); return t; }],

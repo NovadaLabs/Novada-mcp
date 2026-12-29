@@ -373,3 +373,40 @@ test("https and loopback redirects are still a plain 302 with an empty body", as
     assert.deepEqual([...res.headers.keys()].sort(), ["cache-control", "location"]);
   }
 });
+
+// ─── Endpoint binding of the issued tokens (served behaviour: claude-surface-e2e) ────────────
+const tokenPost = (fields) => new Request(`${HOST}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
+const RFC_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"; // RFC 7636 Appendix B (public)
+
+test("endpoint binding: the surface path goes code → access + refresh record → refreshed records; no other resource binds", async () => {
+  for (const [resource, want] of [[SURFACE_RESOURCE, "/claude/mcp"], [`${HOST}/mcp`, undefined], ["https://other.example/claude/mcp", undefined], [undefined, undefined]]) {
+    const { res, deps } = await submit(GOOD_KEY, { resource });
+    const code = new URL(res.headers.get("location")).searchParams.get("code");
+    const clientId = [...deps.store.keys()].find((k) => k.startsWith("oauthclient:")).slice("oauthclient:".length);
+    let r = await oauth.handleToken(tokenPost({ grant_type: "authorization_code", code, code_verifier: RFC_VERIFIER, client_id: clientId, redirect_uri: CLAUDE_CB }), "203.0.113.9", deps);
+    for (const round of ["issued", "refreshed"]) {
+      assert.equal(r.status, 200);
+      const pair = await r.json();
+      for (const [kind, tok] of [["oauthat", pair.access_token], ["oauthrt", pair.refresh_token]]) {
+        assert.equal(deps.store.get(`${kind}:${await oauth.sha256Hex(tok)}`).surface_path, want, `${resource} ${round} ${kind}`);
+      }
+      assert.equal((await oauth.resolveAccessTokenRecord(pair.access_token, deps)).surfacePath, want);
+      r = await oauth.handleToken(tokenPost({ grant_type: "refresh_token", refresh_token: pair.refresh_token, client_id: clientId }), "203.0.113.9", deps);
+    }
+  }
+});
+
+test("endpoint binding: a record written by the previous build stays valid and unbound; a malformed binding is refused, never unbound", async () => {
+  const deps = makeDeps();
+  const clientId = await register(deps, CLAUDE_CB);
+  const old = async (extra) => ({ client_id: clientId, enc: await oauth.encryptApiKey(GOOD_KEY, await oauth.importEncKey(deps.encKeyB64), deps.randomBytes), created_at: 1, ...extra });
+  for (const kind of ["oauthat", "oauthrt"]) deps.store.set(`${kind}:${await oauth.sha256Hex("nvo_old")}`, await old());
+  assert.deepEqual(await oauth.resolveAccessTokenRecord("nvo_old", deps), { apiKey: GOOD_KEY, clientId });
+  const r = await oauth.handleToken(tokenPost({ grant_type: "refresh_token", refresh_token: "nvo_old", client_id: clientId }), "203.0.113.9", deps);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await oauth.resolveAccessTokenRecord((await r.json()).access_token, deps), { apiKey: GOOD_KEY, clientId });
+  for (const bad of [null, 1, {}]) {
+    deps.store.set(`oauthat:${await oauth.sha256Hex("nvo_bad")}`, await old({ surface_path: bad }));
+    assert.equal(await oauth.resolveAccessTokenRecord("nvo_bad", deps), null, JSON.stringify(bad));
+  }
+});

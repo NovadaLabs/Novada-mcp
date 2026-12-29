@@ -485,6 +485,12 @@ export const KEY_REJECTION_TEXT = {
     message: "This Novada sign-in is no longer valid: the OAuth access token is expired, revoked or unknown. Reconnect the Novada connector in your MCP client — re-authorize it (sign in again) and the client receives a new token.",
     instruction: "Tell the user to reconnect (re-authorize) the Novada connector in their MCP client. As the OAuth client, first try grant_type=refresh_token; if that fails, restart the OAuth flow (discovery: /.well-known/oauth-authorization-server).",
   },
+  /** A live access token used on another endpoint than the one it was issued for
+   *  (TokenRecord.surface_path). Same reject_reason as oauth_unknown: not a live token HERE. */
+  oauth_other_endpoint: {
+    message: "This Novada sign-in was made for a different Novada endpoint and does not work on this one. Connect to the endpoint you signed in to, or reconnect the Novada connector for this endpoint (sign in again).",
+    instruction: "Tell the user to use the Novada endpoint this sign-in was made for, or to reconnect (re-authorize) the Novada connector for this endpoint. Refreshing the token will not help: a refreshed token stays tied to the same endpoint.",
+  },
 } as const;
 
 /**
@@ -1129,6 +1135,8 @@ interface CodeRecord {
   redirect_uri: string;
   code_challenge: string;
   resource?: string;
+  /** See TokenRecord.surface_path. */
+  surface_path?: string;
   scope?: string;
   enc: EncRecord;
   created_at: number;
@@ -1139,12 +1147,13 @@ function parseCodeRecord(raw: unknown): CodeRecord | null {
   const r = raw as Record<string, unknown>;
   const enc = parseEnc(r.enc);
   if (typeof r.client_id !== "string" || typeof r.redirect_uri !== "string"
-    || typeof r.code_challenge !== "string" || !enc) return null;
+    || typeof r.code_challenge !== "string" || !enc || !validSurfacePath(r.surface_path)) return null;
   return {
     client_id: r.client_id,
     redirect_uri: r.redirect_uri,
     code_challenge: r.code_challenge,
     resource: typeof r.resource === "string" ? r.resource : undefined,
+    surface_path: r.surface_path,
     scope: typeof r.scope === "string" ? r.scope : undefined,
     enc,
     created_at: typeof r.created_at === "number" ? r.created_at : 0,
@@ -1153,17 +1162,25 @@ function parseCodeRecord(raw: unknown): CodeRecord | null {
 
 interface TokenRecord {
   client_id: string;
+  /** The one MCP path this sign-in was made for (its `resource` was a surface resource, decided at
+   *  /authorize). Absent = not bound: every record without a surface resource, and every record
+   *  written before 0.9.59.t2. */
+  surface_path?: string;
   enc: EncRecord;
   created_at: number;
 }
+
+/** Absent, or a string. A present value of another type makes the record invalid (never unbound). */
+const validSurfacePath = (v: unknown): v is string | undefined => v === undefined || typeof v === "string";
 
 function parseTokenRecord(raw: unknown): TokenRecord | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const enc = parseEnc(r.enc);
-  if (typeof r.client_id !== "string" || !enc) return null;
+  if (typeof r.client_id !== "string" || !enc || !validSurfacePath(r.surface_path)) return null;
   return {
     client_id: r.client_id,
+    surface_path: r.surface_path,
     enc,
     created_at: typeof r.created_at === "number" ? r.created_at : 0,
   };
@@ -1192,20 +1209,21 @@ function surfaceResourceFor(pathname: string, prefix: string, paths: ReadonlySet
 }
 
 /**
- * True when an RFC 8707 `resource` URL is one of THIS server's own surface resources (consent
- * wording, F9). R6: the whole resource is compared — scheme + host (+ port) against this server's
+ * The surface path an RFC 8707 `resource` URL names, when it is one of THIS server's own surface
+ * resources; null otherwise. One test decides both the consent wording (F9) and the endpoint the
+ * issued tokens are bound to, so the page can never promise less than the token can do. R6: the whole resource is compared — scheme + host (+ port) against this server's
  * issuer origin, and the path against the surface paths; a query or fragment never matches. Any
  * other resource (another host with the same path included) keeps the default consent text.
  */
-function isSurfaceResource(resource: string | undefined | null, host: string, deps: OAuthDeps): boolean {
-  if (!resource) return false;
+function surfacePathOf(resource: string | undefined | null, host: string, deps: OAuthDeps): string | null {
+  if (!resource) return null;
   const surfacePaths = deps.surfaceResourcePaths ?? NO_SURFACE_PATHS;
   try {
     const r = new URL(resource);
     const own = new URL(deriveIssuer(host, deps.issuerOverride));
-    return r.origin === own.origin && r.search === "" && r.hash === "" && surfacePaths.has(r.pathname);
+    return r.origin === own.origin && r.search === "" && r.hash === "" && surfacePaths.has(r.pathname) ? r.pathname : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -1503,7 +1521,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
     codeChallengeMethod: "S256",
     state,
     resource: q.get("resource") || undefined,
-    surfaceResource: isSurfaceResource(q.get("resource"), url.host, deps),
+    surfaceResource: surfacePathOf(q.get("resource"), url.host, deps) !== null,
     appHostRules: deps.appHostRules,
     scope: q.get("scope") || undefined,
   }), consentPageCsp(redirectUri));
@@ -1569,6 +1587,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   const encKey = await loadEncKey(deps);
   if (!encKey) return encKeyMissingResponse();
 
+  const surfacePath = surfacePathOf(resource, host, deps);
   const reRender = (error: ConsentError): Response =>
     htmlResponse(200, renderConsentPage({
       clientName: client.client_name,
@@ -1578,7 +1597,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
       codeChallengeMethod,
       state,
       resource,
-      surfaceResource: isSurfaceResource(resource, host, deps),
+      surfaceResource: surfacePath !== null,
       appHostRules: deps.appHostRules,
       scope,
       error,
@@ -1615,6 +1634,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
     redirect_uri: redirectUri,
     code_challenge: codeChallenge,
     ...(resource ? { resource } : {}),
+    ...(surfacePath ? { surface_path: surfacePath } : {}),
     ...(scope ? { scope } : {}),
     enc: await encryptApiKey(pastedKey, encKey, rand),
     created_at: nowMs,
@@ -1630,7 +1650,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
     return htmlResponse(200, renderConnectedPage({
       callback: location.toString(),
       app: appLabelFor(redirectUri, deps.appHostRules),
-      surfaceResource: isSurfaceResource(resource, host, deps),
+      surfaceResource: surfacePath !== null,
     }));
   }
   return new Response(null, {
@@ -1728,15 +1748,17 @@ export async function handleToken(request: Request, ip: string, deps: OAuthDeps)
    *  `invalidGrantBody` is the grant's own generic miss message so a decrypt
    *  failure (tampered ciphertext) is indistinguishable from an expired grant
    *  — invalid_grant, never a 500 oracle. */
-  const mintTokenPair = async (rec: { enc: EncRecord }, clientId: string, grant: string, invalidGrantBody: Record<string, unknown>): Promise<Response> => {
+  const mintTokenPair = async (rec: { enc: EncRecord; surface_path?: string }, clientId: string, grant: string, invalidGrantBody: Record<string, unknown>): Promise<Response> => {
     const plainKey = await decryptApiKey(rec.enc, encKey);
     if (plainKey === null) {
       return tokenJson(400, { ...invalidGrantBody });
     }
     const at = mintToken("nvo_at_", rand);
     const rt = mintToken("nvo_rt_", rand);
-    const atRecord: TokenRecord = { client_id: clientId, enc: await encryptApiKey(plainKey, encKey, rand), created_at: nowMs };
-    const rtRecord: TokenRecord = { client_id: clientId, enc: await encryptApiKey(plainKey, encKey, rand), created_at: nowMs };
+    // The endpoint binding outlives every refresh; an unbound record keeps its previous shape.
+    const binding = rec.surface_path === undefined ? {} : { surface_path: rec.surface_path };
+    const atRecord: TokenRecord = { client_id: clientId, ...binding, enc: await encryptApiKey(plainKey, encKey, rand), created_at: nowMs };
+    const rtRecord: TokenRecord = { client_id: clientId, ...binding, enc: await encryptApiKey(plainKey, encKey, rand), created_at: nowMs };
     await deps.kvSet(`oauthat:${await sha256Hex(at)}`, atRecord, { ex: AT_TTL_S });
     await deps.kvSet(`oauthrt:${await sha256Hex(rt)}`, rtRecord, { ex: RT_TTL_S });
     console.log(JSON.stringify({ evt: "oauth_token_issued", grant, clientId, atFp: await fingerprint(at) }));
@@ -1844,6 +1866,8 @@ export interface ResolvedAccessToken {
   apiKey: string;
   /** The OAuth client the token was issued to — mcp.ts maps it to a tool surface. */
   clientId: string;
+  /** The only MCP path the token may be used on; absent = any. mcp.ts enforces it. */
+  surfacePath?: string;
 }
 
 /** Same resolution as resolveAccessToken, also returning the token's client_id. Throws KvUnavailableError on a KV error. */
@@ -1863,7 +1887,7 @@ export async function resolveAccessTokenRecord(token: string, deps: OAuthDeps): 
   if (!rec) return null;
   const apiKey = await decryptApiKey(rec.enc, encKey);
   if (apiKey === null) return null;
-  return { apiKey, clientId: rec.client_id };
+  return { apiKey, clientId: rec.client_id, ...(rec.surface_path === undefined ? {} : { surfacePath: rec.surface_path }) };
 }
 
 /**

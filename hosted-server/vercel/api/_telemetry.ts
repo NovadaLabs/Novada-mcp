@@ -52,7 +52,8 @@ export type AuthMethod = "path" | "query" | "bearer";
  *                       any upstream key verification)
  *   malformed         — not key-shaped (format check, doubled "Bearer", quotes, <…>)
  *   upstream_rejected — well-formed, but the Novada account API refused it
- *   oauth_unknown     — OAuth-shaped (nvo_at_/nvo_rt_/nvo_ac_) but not a live access token
+ *   oauth_unknown     — OAuth-shaped (nvo_at_/nvo_rt_/nvo_ac_) but not a live access token for
+ *                       this endpoint (unknown/expired, or a sign-in made for another endpoint)
  * SAME five values, in the same order, as the CHECK in
  * migrations/2026-12-21-mcp-events-reject-reason.sql (a test compares the two).
  */

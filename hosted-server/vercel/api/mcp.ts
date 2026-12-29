@@ -2728,12 +2728,17 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     }
   }
 
+  // A sign-in made for one surface endpoint (e.g. /claude/mcp) works only there: its consent page
+  // described that endpoint. Refused with the other OAuth-token rejections below.
+  const oauthOtherEndpoint = oauthRecord?.surfacePath !== undefined && oauthRecord.surfacePath !== pathname;
+
   // #43: a key whose last upstream verdict (90s cache) was a pass does no
   // unverified work — no upstream probe, no rejection telemetry — so it is not
   // charged by the pre-auth gate; its protocol traffic and tool calls are
   // bounded by the post-auth limiter instead. Unknown/new keys are charged
-  // exactly as before (still <= RATE_LIMIT_PER_MIN unverified requests per IP).
-  const verdictKey = oauthRecord === undefined ? token : oauthRecord?.apiKey ?? null;
+  // exactly as before (still <= RATE_LIMIT_PER_MIN unverified requests per IP). A token for
+  // another endpoint is always charged: it WILL be rejected, and each rejection writes a row.
+  const verdictKey = oauthRecord === undefined ? token : oauthOtherEndpoint ? null : oauthRecord?.apiKey ?? null;
   const knownGoodKey = verdictKey ? await hasCachedPositiveVerdict(verdictKey) : false;
   if (!knownGoodKey && await perIpMinuteCapExceeded("pre_auth", ip, env)) {
     return jsonError(429, "RATE_LIMITED",
@@ -2772,8 +2777,8 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   // unexpanded variables (${NOVADA_API_KEY}, ${env:…}, ${input:…}, "undefined"), masked
   // keys and wrappers ("Bearer Bearer …", quotes, <…>) are recognised HERE — locally,
   // after the pre-auth gate (so these rows stay bounded per IP) and BEFORE validateToken,
-  // so the account API is never asked about a value that cannot be a key. Same table and
-  // texts as the consent page (_oauth.ts inspectPresentedCredential).
+  // so the account API is never asked about a value that cannot be a key. Same table as the
+  // consent page (_oauth.ts inspectPresentedCredential), which has its own texts.
   const presented = inspectPresentedCredential(token);
   if (presented) {
     await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectReason: presented.reason, rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface, hqIdentity: presented.mayCarryNovadaKey });
@@ -2799,11 +2804,12 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
   if (viaOAuth) {
     const oauthDeps = buildOAuthDeps(env);
     const record = oauthRecord;
-    if (!record) {
+    if (!record || oauthOtherEndpoint) {
+      const text = record ? KEY_REJECTION_TEXT.oauth_other_endpoint : KEY_REJECTION_TEXT.oauth_unknown;
       await emitGuardRejection({ requestId, token, outcome: "INVALID_TOKEN", rejectReason: "oauth_unknown", rejectionStage: "pre_auth", authMethod, userAgent, surface: rejectionSurface, hqIdentity: false });
       return jsonError(401, "INVALID_TOKEN",
-        KEY_REJECTION_TEXT.oauth_unknown.message,
-        KEY_REJECTION_TEXT.oauth_unknown.instruction,
+        text.message,
+        text.instruction,
         { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${resourceMetadataUrl(url)}"` },
         { reject_reason: "oauth_unknown" });
     }
@@ -2818,7 +2824,7 @@ async function fetchHandler(request: Request, nodeCtx?: NodeCtx): Promise<Respon
     // Novada doesn't recognize it — e.g. wrong account, disabled key, a credential
     // that is not a Novada API key) from a bare format failure (too short / bad
     // charset), so the agent gets an accurate diagnosis. Texts + key source: ONE
-    // row in _oauth.ts (KEY_REJECTION_TEXT / KEY_FROM ← NOVADA_KEY_SOURCE), shared with the consent page.
+    // row in _oauth.ts (KEY_REJECTION_TEXT / KEY_FROM ← NOVADA_KEY_SOURCE); the consent page has its own.
     const rejectReason = info.verified ? ("upstream_rejected" as const) : ("malformed" as const);
     // A live OAuth sign-in whose linked key is no longer accepted: the user cannot "send a key
     // as the Bearer token" from an OAuth connector — they re-authorize and enter a key there.

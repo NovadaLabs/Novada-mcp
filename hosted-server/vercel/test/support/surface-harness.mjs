@@ -104,8 +104,13 @@ export async function startHostedServer(extraEnv = {}) {
   };
 }
 
-/** Full OAuth: DCR -> POST /authorize (paste key) -> POST /token. Returns the access token. */
-export async function oauthToken(base, redirectUri, { resource } = {}) {
+/** Full OAuth, returning only the access token (see oauthGrant). */
+export async function oauthToken(base, redirectUri, opts) {
+  return (await oauthGrant(base, redirectUri, opts)).access_token;
+}
+
+/** Full OAuth: DCR -> POST /authorize (paste key) -> POST /token. Returns the token response + clientId. */
+export async function oauthGrant(base, redirectUri, { resource } = {}) {
   const reg = await fetch(`${base}/register`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -135,7 +140,7 @@ export async function oauthToken(base, redirectUri, { resource } = {}) {
     body: new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: RFC_VERIFIER, redirect_uri: redirectUri, client_id: clientId, ...(resource ? { resource } : {}) }).toString(),
   });
   if (tok.status !== 200) throw new Error(`token: ${tok.status} ${await tok.text()}`);
-  return (await tok.json()).access_token;
+  return { ...(await tok.json()), clientId };
 }
 
 /** Raw JSON-RPC POST; returns { status, headers, text, json }. */
