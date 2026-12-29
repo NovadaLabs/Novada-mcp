@@ -64,6 +64,9 @@ export interface OAuthDeps {
   /** Surface MCP paths (mcp.ts passes _surface.ts SURFACE_PATH_RULES) — each is its own
    *  protected resource with path-suffixed discovery. Absent = none. */
   surfaceResourcePaths?: ReadonlySet<string>;
+  /** App names for the consent page by redirect host (mcp.ts passes _surface.ts
+   *  APP_LABEL_HOST_RULES). Absent = every https client is shown as "Your AI app". */
+  appHostRules?: readonly AppHostRule[];
   now?(): number;
   /** Injectable randomness for deterministic tests. Default: crypto.getRandomValues. */
   randomBytes?(n: number): Uint8Array;
@@ -646,6 +649,32 @@ function inspectOnce(start: string): CredentialInputVerdict | null {
     // An OAuth token in a wrapper (maybe a live refresh token) is not a Novada key either.
     mayCarryNovadaKey: inner.length > 0 && !isOAuthTokenShape(inner),
   };
+}
+
+// ─── App label ───────────────────────────────────────────────────────────────
+
+/** One recognised web app: the exact https hosts its OAuth callback uses. */
+export interface AppHostRule { readonly label: string; readonly hosts: readonly string[] }
+
+/** Shown for every redirect URI no table recognises (loopback included). */
+export const UNKNOWN_APP_LABEL = "Your AI app";
+
+/**
+ * The app name the consent page shows, derived ONLY from the validated redirect URI — where the
+ * authorization code really goes. client_name is self-declared at registration (any client can
+ * call itself "Claude"), so it is deliberately not a parameter here. The https host is compared
+ * exactly, port included; a native-app callback takes its row's `client`.
+ */
+export function appLabelFor(validatedRedirectUri: string, hostRules: readonly AppHostRule[] = []): string {
+  try {
+    const url = new URL(validatedRedirectUri);
+    if (url.protocol === "https:") {
+      return hostRules.find((r) => r.hosts.includes(url.host))?.label ?? UNKNOWN_APP_LABEL;
+    }
+    return nativeSchemeRow(url)?.client ?? UNKNOWN_APP_LABEL;
+  } catch {
+    return UNKNOWN_APP_LABEL;
+  }
 }
 
 // ─── Consent page (Option A: user pastes their own Novada API key) ───────────

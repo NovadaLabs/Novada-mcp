@@ -162,6 +162,7 @@ import {
   resolveClientSurface,
   surfaceForPath,
   SURFACE_PATH_RULES,
+  APP_LABEL_HOST_RULES,
 } from "./_surface.js";
 import type { HostedSurface, SurfacePolicy, ToolPresentation } from "./_surface.js";
 // Per-request fetch policy (AsyncLocalStorage) enforced at the vendored fetch
@@ -410,6 +411,7 @@ function buildOAuthDeps(env: Env): OAuthDeps {
     encKeyB64: env.OAUTH_ENC_KEY,
     issuerOverride: process.env.OAUTH_ISSUER,
     surfaceResourcePaths: SURFACE_RESOURCE_PATHS,
+    appHostRules: APP_LABEL_HOST_RULES,
   };
 }
 
