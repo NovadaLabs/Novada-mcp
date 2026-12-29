@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 
+import { nativeCallbackUrl } from "./support/native-callback.mjs";
 import * as oauth from "../api/_oauth.ts";
 import { APP_LABEL_HOST_RULES, SURFACE_PATH_RULES, SURFACE_REDIRECT_DOMAIN_RULES } from "../api/_surface.ts";
 
@@ -191,9 +192,12 @@ for (const [cls, value, verdict] of ERROR_ROWS) {
 
 // ─── Surface endpoint (/claude/mcp) ──────────────────────────────────────────
 const SURFACE_BANNED = /search|scrape|prox|bill|balance/i;
-test("consent page, surface endpoint: its own description; none of the banned words in the default state or any error", async () => {
+test("consent page, surface endpoint: its own description; none of the banned words in the default state, any error or the success page", async () => {
   const pages = [["default", (await getPage({ resource: SURFACE_RESOURCE })).html]];
   for (const [cls, value, verdict] of ERROR_ROWS) pages.push([cls, (await submit(value, { resource: SURFACE_RESOURCE, deps: makeDeps(verdict) })).html]);
+  const { html: connected } = await submit(REJECTED, { redirectUri: CURSOR_CB, resource: SURFACE_RESOURCE });
+  assert.ok(connected.includes("<h1>Cursor is connected</h1>"));
+  assert.doesNotMatch(connected, SURFACE_BANNED, "success page");
   for (const [state, html] of pages) {
     assert.ok(visible(html).includes("Claude will use your Novada account to read public web pages."), state);
     assert.doesNotMatch(html, SURFACE_BANNED, state);
@@ -332,4 +336,40 @@ test("toggle: hidden until the script runs; the script only switches the input t
   assert.deepEqual([input.type, attrs], ["text", { "aria-pressed": "true", "aria-label": "Hide key" }]);
   click();
   assert.deepEqual([input.type, attrs], ["password", { "aria-pressed": "false", "aria-label": "Show key" }]);
+});
+
+// ─── Success page (native-app redirects only) ────────────────────────────────
+const GOOD_KEY = "c0ffee00c0ffee00c0ffee00c0ffee00";
+test("native success page: 200, no-store, one immediate hand-off with the code and the state, the page's texts", async () => {
+  const state = `s t&a=b/é"'<x>;url=javascript:alert(1)`;
+  const { res, html, deps } = await submit(GOOD_KEY, { redirectUri: CURSOR_CB, state });
+  const url = new URL(await nativeCallbackUrl(new Response(html, res)));
+  assert.equal(`${url.protocol}//${url.host}${url.pathname}`, CURSOR_CB);
+  assert.deepEqual([...url.searchParams.keys()], ["code", "state"]);
+  assert.equal(url.searchParams.get("state"), state, "state round-trips verbatim");
+  assert.ok(deps.store.has(`oauthcode:${await oauth.sha256Hex(url.searchParams.get("code"))}`), "the code is the minted one");
+  for (const [h, v] of [["cache-control", "no-store"], ["referrer-policy", "no-referrer"], ["x-frame-options", "DENY"],
+    ["content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"]]) assert.equal(res.headers.get(h), v);
+  assert.ok(html.includes("&amp;state=") && !html.includes("&state="), "the URL is HTML-escaped");
+  assert.ok(!html.includes("<script"));
+  for (const t of ["Cursor is connected", "You can close this tab and go back to Cursor.", "Open Cursor",
+    "Calls from Cursor now bill to your Novada balance. To stop them, delete or disable this key in your dashboard."]) assert.ok(visible(html).includes(t), t);
+});
+
+test("native success page, surface endpoint: its own note, no billing", async () => {
+  const { html } = await submit(GOOD_KEY, { redirectUri: CURSOR_CB, resource: SURFACE_RESOURCE });
+  assert.ok(visible(html).includes("To disconnect Cursor, delete or disable this key in your dashboard."));
+  assert.doesNotMatch(html, SURFACE_BANNED);
+});
+
+test("https and loopback redirects are still a plain 302 with an empty body", async () => {
+  for (const redirectUri of [CLAUDE_CB, CHATGPT_CB, OTHER_CB, LOOPBACK_CB]) {
+    const { res, html } = await submit(GOOD_KEY, { redirectUri });
+    assert.equal(res.status, 302, redirectUri);
+    assert.equal(html, "");
+    const url = new URL(res.headers.get("location"));
+    assert.ok(url.href.startsWith(`${redirectUri}?code=nvo_ac_`), url.href);
+    assert.equal(url.searchParams.get("state"), "st-1");
+    assert.deepEqual([...res.headers.keys()].sort(), ["cache-control", "location"]);
+  }
 });

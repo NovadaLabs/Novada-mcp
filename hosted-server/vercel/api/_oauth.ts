@@ -759,6 +759,7 @@ const PAGE_CSS = `
            background: #6c3fe0; color: #fff; font: inherit; font-weight: 600; text-align: center;
            text-decoration: none; cursor: pointer; }
     .primary:hover { background: #5a30c9; }
+    .note { background: #e9f7ef; border: 1px solid #b5e0c6; border-radius: 10px; color: #14532d; padding: 0.65rem 0.8rem; }
     .center { text-align: center; }
     .last { margin-bottom: 0; }
     .site { text-align: right; font-size: 0.825rem; margin: 0.9rem 0.25rem 0; }`;
@@ -793,13 +794,13 @@ const EYE_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" st
 /** The frame every /authorize page shares. `title` is escaped here; `main` is markup whose
  *  interpolations the caller has already escaped; `script` is only ever CONSENT_SCRIPT, and the
  *  response must then carry consentPageCsp(). */
-function renderShell(p: { title: string; main: string; script?: typeof CONSENT_SCRIPT }): string {
+function renderShell(p: { title: string; main: string; script?: typeof CONSENT_SCRIPT; refreshTo?: string }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(p.title)}</title>
+  <title>${escapeHtml(p.title)}</title>${p.refreshTo ? `\n  <meta http-equiv="refresh" content="0;url=${escapeHtml(p.refreshTo)}">` : ""}
   <style>${PAGE_CSS}
   </style>
 </head>
@@ -902,6 +903,29 @@ function renderExpiredPage(reason: string, message: string): string {
     main: `      <h1>This page has expired</h1>
       <p class="center">Go back to your AI app and connect again — it opens a fresh page.</p>
       <p class="muted center last">Details: ${escapeHtml(reason)}. ${escapeHtml(message)}</p>`,
+  });
+}
+
+/**
+ * Shown after a native-app client connects. A redirect to an app leaves the browser tab where it
+ * was, so the hand-off is a page instead of a bare 302: it opens the callback at once (meta
+ * refresh) and offers the same URL as a link. Only called for a redirect_uri that matched a
+ * NATIVE_REDIRECT_SCHEMES row, so the URL can only be that row's pinned callback.
+ */
+function renderConnectedPage(p: { callback: string; app: string; surfaceResource: boolean }): string {
+  const app = escapeHtml(p.app);
+  const callback = escapeHtml(p.callback);
+  const note = p.surfaceResource
+    ? `To disconnect ${app}, delete or disable this key in your dashboard.`
+    : `Calls from ${app} now bill to your Novada balance. To stop them, delete or disable this key in your dashboard.`;
+  return renderShell({
+    title: `${p.app} is connected`,
+    refreshTo: p.callback,
+    main: `${renderAppIcons(p.app)}
+      <h1>${app} is connected</h1>
+      <p class="center">You can close this tab and go back to ${app}.</p>
+      <p class="note">${note}</p>
+      <a class="primary last" href="${callback}">Open ${app}</a>`,
   });
 }
 
@@ -1602,6 +1626,13 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   const location = new URL(redirectUri);
   location.searchParams.set("code", code);
   if (state) location.searchParams.set("state", state);
+  if (nativeSchemeRow(location)) {
+    return htmlResponse(200, renderConnectedPage({
+      callback: location.toString(),
+      app: appLabelFor(redirectUri, deps.appHostRules),
+      surfaceResource: isSurfaceResource(resource, host, deps),
+    }));
+  }
   return new Response(null, {
     status: 302,
     headers: { location: location.toString(), "cache-control": "no-store" },

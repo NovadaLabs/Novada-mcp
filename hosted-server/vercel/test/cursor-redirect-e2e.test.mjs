@@ -5,7 +5,8 @@
  * (support/stub-account-api.mjs, which also loads net-guard: nothing can leave the machine):
  *
  *   register (cursor://) → GET /authorize (consent page, CSP form-action carries `cursor:`)
- *   → POST /authorize with a stub-accepted fake key → 302 Location cursor://…?code=…&state=…
+ *   → POST /authorize with a stub-accepted fake key → 200 page whose meta refresh opens
+ *     cursor://…?code=…&state=…
  *   → POST /token with the PKCE verifier → access token → /mcp tools/list = the default 29 names.
  *
  * Mirrors: a wrong PKCE verifier → invalid_grant; an off-table scheme → 400 at /register with the
@@ -17,6 +18,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { nativeCallbackUrl } from "./support/native-callback.mjs";
 import { startHostedServer, rpc, RFC_VERIFIER, RFC_CHALLENGE, FAKE_API_KEY } from "./support/surface-harness.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -70,7 +72,7 @@ async function token(clientId, code, verifier) {
   return { status: res.status, body: await res.json() };
 }
 
-test("D7.2 e2e (built server): register cursor:// → consent → 302 cursor://…?code=&state= → token (PKCE) → /mcp tools/list = the default 29 names", async () => {
+test("D7.2 e2e (built server): register cursor:// → consent → success page opening cursor://…?code=&state= → token (PKCE) → /mcp tools/list = the default 29 names", async () => {
   const reg = await registerCursor();
   assert.equal(reg.status, 201, `register: ${JSON.stringify(reg.body)}`);
   assert.deepEqual(reg.body.redirect_uris, [CURSOR_CB]);
@@ -85,8 +87,7 @@ test("D7.2 e2e (built server): register cursor:// → consent → 302 cursor://�
 
   const state = "c0959 state&é=1";
   const res = await authorizePost(clientId, state);
-  assert.equal(res.status, 302, await res.text());
-  const loc = res.headers.get("location");
+  const loc = await nativeCallbackUrl(res);
   assert.ok(loc.startsWith(`${CURSOR_CB}?code=`), loc.slice(0, 60));
   const u = new URL(loc);
   assert.equal(u.searchParams.get("state"), state, "state round-trips verbatim");
@@ -108,8 +109,7 @@ test("D7.2 e2e mirrors: wrong PKCE verifier → invalid_grant; an off-table sche
   const reg = await registerCursor();
   assert.equal(reg.status, 201);
   const res = await authorizePost(reg.body.client_id, "c0959-mirror");
-  assert.equal(res.status, 302);
-  const code = new URL(res.headers.get("location")).searchParams.get("code");
+  const code = new URL(await nativeCallbackUrl(res)).searchParams.get("code");
   const bad = await token(reg.body.client_id, code, "wrong-verifier-wrong-verifier-wrong-verifier");
   assert.equal(bad.status, 400);
   assert.equal(bad.body.error, "invalid_grant");
