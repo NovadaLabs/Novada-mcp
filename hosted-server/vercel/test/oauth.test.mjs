@@ -46,7 +46,7 @@ import {
   handleAuthorizePost,
   handleToken,
   resolveAccessToken,
-  KEY_REJECTION_TEXT,
+  CONSENT_ERROR_TEXT,
 } from "../api/_oauth.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -228,7 +228,7 @@ test("T04 validateRedirectUri: https + loopback-http accepted; everything else r
   }
 });
 
-test("T05 escapeHtml neutralizes <script>; consent page never emits a raw script tag", () => {
+test("T05 escapeHtml neutralizes <script>; the consent page's only script tag is its own", () => {
   assert.equal(escapeHtml("<script>alert(1)</script>"), "&lt;script&gt;alert(1)&lt;/script&gt;");
   const html = renderConsentPage({
     clientName: "<script>alert(1)</script>",
@@ -238,7 +238,8 @@ test("T05 escapeHtml neutralizes <script>; consent page never emits a raw script
     codeChallengeMethod: "S256",
     state: "\"><script>alert(2)</script>",
   });
-  assert.ok(!html.includes("<script"), "no raw <script> may survive any interpolation");
+  assert.equal(html.split("<script").length, 2, "exactly one <script>: none may survive an interpolation");
+  assert.ok(!html.includes("<script>alert"), "and it is not an interpolated one");
   assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "client name must render escaped");
 });
 
@@ -388,7 +389,7 @@ test("T12 authorize GET happy: 200 HTML with escaped client_name, hidden challen
   assert.ok(csp.includes("form-action 'self' https://claude.ai"),
     "form-action must widen to the validated redirect_uri's origin, not stay plain 'self'");
   const html = await res.text();
-  assert.ok(html.includes("Cool &amp; &lt;Fancy&gt; App"), "client_name must render HTML-escaped");
+  assert.ok(html.includes("registered itself as “Cool &amp; &lt;Fancy&gt; App”"), "client_name must render HTML-escaped");
   assert.ok(html.includes('name="code_challenge"') && html.includes(RFC_CHALLENGE),
     "the code_challenge must ride along as a hidden field");
   assert.ok(html.includes('name="api_key"'), "the key-paste field must be present");
@@ -487,9 +488,8 @@ test("T16 authorize POST invalid key: 200 re-render with error, no redirect, no 
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("location"), null, "a rejected key must not redirect");
   const html = await res.text();
-  // 0.9.59: the shared upstream_rejected text (names the key type + page from NOVADA_KEY_SOURCE),
-  // the same text /mcp returns — see first-call-credential-table.test.mjs.
-  assert.ok(html.includes(KEY_REJECTION_TEXT.upstream_rejected.message));
+  // The consent page's own text for this class — see authorize-page.test.mjs.
+  assert.ok(html.includes(escapeHtml(CONSENT_ERROR_TEXT.upstream_rejected)));
   assert.ok(html.includes("https://dashboard.novada.com/api-key/"));
   assert.equal([...deps.store.keys()].filter((k) => k.startsWith("oauthcode:")).length, 0,
     "no authorization code may be minted for a rejected key");

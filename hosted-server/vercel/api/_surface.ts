@@ -50,6 +50,17 @@ export const SURFACE_REDIRECT_DOMAIN_RULES: ReadonlyArray<{
   { surface: "openai", domains: ["chatgpt.com", "openai.com"] },
 ];
 
+/**
+ * App names the consent page may show, by the https host of the VALIDATED redirect URI (the place
+ * the authorization code is sent). One row per app, exact host match. The client's self-declared
+ * client_name never selects a row: any client can register itself under any name. Native-app
+ * callbacks are named by their own table (_oauth.ts NATIVE_REDIRECT_SCHEMES).
+ */
+export const APP_LABEL_HOST_RULES: ReadonlyArray<{ label: string; hosts: readonly string[] }> = [
+  { label: "Claude", hosts: ["claude.ai", "claude.com"] },
+  { label: "ChatGPT", hosts: SURFACE_REDIRECT_DOMAIN_RULES.filter((r) => r.surface === "openai").flatMap((r) => r.domains) },
+];
+
 function hostMatchesDomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }

@@ -3,7 +3,7 @@
  * e.g. Cursor 2.5.25's callback cursor://anysphere.cursor-mcp/oauth/callback.
  *
  *   D7.1  /register accepts a URI whose scheme is a row of NATIVE_REDIRECT_SCHEMES (today: cursor)
- *   D7.2  handler-level flow: register → authorize GET/POST → 302 cursor://…?code=&state= → token
+ *   D7.2  handler-level flow: register → authorize GET/POST → page opening cursor://…?code=&state= → token
  *         with the PKCE verifier (over the BUILT server: cursor-redirect-e2e.test.mjs)
  *   D7.3  the consent page's CSP form-action carries the table's scheme-source (`cursor:`), so the
  *         browser may follow the POST's 302 to the app (real-browser proof: a manual headless-Chrome probe)
@@ -24,6 +24,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
+import { nativeCallbackUrl } from "./support/native-callback.mjs";
 import * as oauth from "../api/_oauth.ts";
 import { classifyRedirectUris } from "../api/_surface.ts";
 
@@ -325,11 +326,11 @@ test("D7.2 authorize GET: consent page 200 with CSP `cursor:`, the app named by 
   assert.match(res.headers.get("content-security-policy"), /form-action 'self' cursor:;/);
   const html = await res.text();
   assert.ok(html.includes(`name="redirect_uri" value="${CURSOR_CB}"`), "hidden redirect_uri is the registered string");
-  assert.ok(html.includes("You will be redirected to <strong>cursor://anysphere.cursor-mcp</strong>"),
+  assert.ok(html.includes("After connecting you'll go back to cursor://anysphere.cursor-mcp."),
     "a native-app redirect is shown with its scheme (it opens an app, not a website)");
-  // HTTPS wording unchanged.
+  // An HTTPS redirect is named by its host.
   assert.ok(oauth.renderConsentPage({ clientName: "A", redirectUri: "https://claude.ai/api/mcp/auth_callback", clientId: "c", codeChallenge: RFC_CHALLENGE, codeChallengeMethod: "S256" })
-    .includes("You will be redirected to <strong>claude.ai</strong>"));
+    .includes("After connecting you'll go back to claude.ai."));
 });
 
 test("D7.2 authorize GET/POST: exact match only — near-miss cursor:// URIs get the 400 page, never a redirect, nothing minted", async () => {
@@ -372,7 +373,7 @@ test("D7.2 redirectError: a validated cursor:// URI gets a well-formed error Loc
   assert.equal(u.searchParams.get("state"), state, "state round-trips verbatim");
 });
 
-test("D7.2 authorize POST → 302 cursor://…?code=…&state=…; a registered query is kept (no double '?'); token with the PKCE verifier → tokens", async () => {
+test("D7.2 authorize POST → success page opening cursor://…?code=…&state=…; a registered query is kept (no double '?'); token with the PKCE verifier → tokens", async () => {
   for (const redirectUri of [CURSOR_CB, `${CURSOR_CB}?src=app`]) {
     const deps = makeDeps();
     const clientId = await registeredClient(deps, [redirectUri]);
@@ -381,8 +382,7 @@ test("D7.2 authorize POST → 302 cursor://…?code=…&state=…; a registered 
       api_key: FAKE_KEY, client_id: clientId, redirect_uri: redirectUri,
       code_challenge: RFC_CHALLENGE, code_challenge_method: "S256", state,
     }), IP, deps);
-    assert.equal(res.status, 302, await res.clone().text());
-    const loc = res.headers.get("location");
+    const loc = await nativeCallbackUrl(res);
     const sep = redirectUri.includes("?") ? "&" : "?";
     assert.ok(loc.startsWith(`${redirectUri}${sep}code=nvo_ac_`), loc);
     assert.equal(loc.split("?").length, 2, "exactly one '?'");
@@ -406,8 +406,7 @@ test("D7.2 mirrors: wrong PKCE verifier → invalid_grant and the code burns; in
   const res = await oauth.handleAuthorizePost(postForm("https://mcp.novada.com/authorize", {
     api_key: FAKE_KEY, client_id: clientId, redirect_uri: CURSOR_CB, code_challenge: RFC_CHALLENGE, code_challenge_method: "S256",
   }), IP, deps);
-  assert.equal(res.status, 302);
-  const code = new URL(res.headers.get("location")).searchParams.get("code");
+  const code = new URL(await nativeCallbackUrl(res)).searchParams.get("code");
   const tokenWith = (verifier) => oauth.handleToken(postForm("https://mcp.novada.com/token", {
     grant_type: "authorization_code", code, code_verifier: verifier, client_id: clientId, redirect_uri: CURSOR_CB,
   }), IP, deps);
