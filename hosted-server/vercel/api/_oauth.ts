@@ -431,8 +431,8 @@ export function buildPrMetadata(issuer: string, resourcePath: string): Record<st
 
 /**
  * ONE row: the credential the hosted MCP endpoint accepts and the page the user
- * copies it from. Every user-facing auth text — the /mcp 401s (mcp.ts) and the
- * consent page below — is built from this row, so when the new dashboard moves the
+ * copies it from. Every /mcp 401 text (mcp.ts) and the consent page's label, key link
+ * and hint below are built from this row, so when the new dashboard moves the
  * page (Settings → API keys) or the accepted key type changes, it changes HERE only.
  */
 export const NOVADA_KEY_SOURCE = {
@@ -446,11 +446,11 @@ export const NOVADA_KEY_SOURCE = {
 } as const;
 
 /** "Novada API key (32 hex characters) from https://… (Novada dashboard → API key)" — the one
- *  phrase every key text (/mcp 401s, consent page) is built from. */
+ *  phrase every /mcp 401 key text is built from. */
 export const KEY_FROM = `${NOVADA_KEY_SOURCE.keyType} (${NOVADA_KEY_SOURCE.shape}) from ${NOVADA_KEY_SOURCE.url} (${NOVADA_KEY_SOURCE.where})`;
 
 /**
- * Texts shared by /mcp (401 message + agent_instruction) and the consent page (message).
+ * The /mcp 401 texts (message + agent_instruction). The consent page has its own, CONSENT_ERROR_TEXT.
  * They say what IS accepted (key type + shape + page); they never guess which other
  * credential the user sent — every Novada product key tested is accepted (Lane M D1.1).
  */
@@ -679,25 +679,117 @@ export function appLabelFor(validatedRedirectUri: string, hostRules: readonly Ap
 
 // ─── Consent page (Option A: user pastes their own Novada API key) ───────────
 
+/** Why a submitted key was refused on the consent page. */
+export type ConsentError = "empty" | "placeholder" | "malformed" | "upstream_rejected";
+
 /**
- * Full inline-HTML consent page — the first (and only) text/html surface on
- * this endpoint. EVERY interpolation goes through escapeHtml; the page carries
- * no script and is served with a default-src 'none' CSP plus
- * X-Frame-Options DENY (clickjacking).
+ * The consent page's own error texts, one row per class. Fixed strings: nothing the user
+ * submitted is ever quoted back. The /mcp 401 texts (KEY_REJECTION_TEXT and the placeholder
+ * table) are written for a config file or an agent and stay separate.
+ */
+export const CONSENT_ERROR_TEXT: Readonly<Record<ConsentError, string>> = Object.freeze({
+  empty: "Paste your Novada API key to continue.",
+  placeholder: "That looks like a placeholder from our docs, not a real key. Paste your own key from the dashboard.",
+  malformed: "This doesn't look like a Novada API key (32 characters). Check you copied all of it from the dashboard.",
+  upstream_rejected: "We couldn't find an active key like this. Check you copied all of it, and that the key is turned on in the dashboard.",
+});
+
+const NOVADA_SITE_URL = "https://www.novada.com";
+
+/** Shared styles of every /authorize page. System fonts only: the CSP is default-src 'none'. */
+const PAGE_CSS = `
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+           background: #f6f5fb; color: #1d1a2b; margin: 0; padding: 2.5rem 1rem; line-height: 1.5; }
+    .page { max-width: 440px; margin: 0 auto; }
+    .brand { display: flex; align-items: center; justify-content: center; gap: 0.5rem;
+           margin: 0 0 1.25rem; font-size: 1.25rem; font-weight: 700; }
+    main { background: #fff; border: 1px solid #e9e6f3; border-radius: 16px; padding: 1.75rem 1.5rem;
+           box-shadow: 0 8px 30px rgba(41, 24, 97, 0.08); }
+    h1 { font-size: 1.3rem; line-height: 1.3; margin: 0 0 0.5rem; text-align: center; }
+    p { font-size: 0.925rem; margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+    a { color: #5a30c9; }
+    a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid #a98bf5; outline-offset: 2px; }
+    .lead { text-align: center; }
+    .muted { color: #5f5b70; font-size: 0.825rem; }
+    .apps { display: flex; align-items: center; justify-content: center; gap: 0.75rem; margin: 0 0 1rem; color: #5f5b70; }
+    .app-icon { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px;
+           border-radius: 12px; font-size: 1.25rem; font-weight: 700; background: #eceaf4; color: #1d1a2b; }
+    .app-icon.novada { background: #6c3fe0; color: #fff; }
+    .label-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 1rem;
+           margin: 1.25rem 0 0.35rem; font-size: 0.875rem; }
+    label { font-weight: 600; }
+    .key-input { width: 100%; padding: 0.7rem 0.75rem; border: 1px solid #8b869c; border-radius: 10px;
+           font: inherit; font-size: 1rem; background: #fff; color: inherit; }
+    .key-input[aria-invalid="true"] { border-color: #c0271d; box-shadow: 0 0 0 1px #c0271d; }
+    .error { color: #a81d14; font-size: 0.875rem; margin: 0.5rem 0 0; }
+    .hint { margin: 0.5rem 0 0; }
+    .primary { display: block; width: 100%; margin: 1.25rem 0 1rem; padding: 0.75rem; border: 0; border-radius: 10px;
+           background: #6c3fe0; color: #fff; font: inherit; font-weight: 600; text-align: center;
+           text-decoration: none; cursor: pointer; }
+    .primary:hover { background: #5a30c9; }
+    .center { text-align: center; }
+    .last { margin-bottom: 0; }
+    .site { text-align: right; font-size: 0.825rem; margin: 0.9rem 0.25rem 0; }`;
+
+const NOVADA_MARK = `<svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><rect width="28" height="28" rx="8" fill="#6c3fe0"/><path d="M9.5 19.5v-11l9 11v-11" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+/** The frame every /authorize page shares. `title` is escaped here; `main` is markup whose
+ *  interpolations the caller has already escaped. */
+function renderShell(p: { title: string; main: string }): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(p.title)}</title>
+  <style>${PAGE_CSS}
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="brand">${NOVADA_MARK}<span>novada</span></div>
+    <main>
+${p.main}
+    </main>
+    <p class="site"><a href="${NOVADA_SITE_URL}" target="_blank" rel="noopener noreferrer">← novada.com</a></p>
+  </div>
+</body>
+</html>
+`;
+}
+
+/** "[App letter] ⇄ [N]" — letter blocks, never a vendor's logo. */
+function renderAppIcons(app: string): string {
+  const letter = app === UNKNOWN_APP_LABEL ? "A" : app.slice(0, 1);
+  return `      <div class="apps" aria-hidden="true"><span class="app-icon">${escapeHtml(letter)}</span><span>⇄</span><span class="app-icon novada">N</span></div>`;
+}
+
+/**
+ * Full inline-HTML consent page. EVERY interpolation goes through escapeHtml; the page is served
+ * with a default-src 'none' CSP plus X-Frame-Options DENY (clickjacking). It never receives the
+ * submitted key: an error is a class name, and the input is always rendered empty.
  */
 export function renderConsentPage(p: {
-  clientName: string; redirectUri: string; clientId: string; codeChallenge: string;
+  /** Self-declared at registration: shown only as "registered itself as", only for an unrecognised app. */
+  clientName?: string;
+  redirectUri: string; clientId: string; codeChallenge: string;
   codeChallengeMethod: string; state?: string; resource?: string; scope?: string;
-  errorMessage?: string;
+  error?: ConsentError;
+  /** Recognised apps by redirect host (OAuthDeps.appHostRules). */
+  appHostRules?: readonly AppHostRule[];
   /** F9: the resource being authorized is a surface path (e.g. /claude/mcp) — its consent text makes no billing claim. */
   surfaceResource?: boolean;
 }): string {
-  const name = escapeHtml(p.clientName);
+  const app = appLabelFor(p.redirectUri, p.appHostRules);
+  const appHtml = escapeHtml(app);
   let redirectHost: string;
   try {
     const u = new URL(p.redirectUri);
     // A native-app redirect opens an app, not a website: name it by scheme too
-    // (cursor://anysphere.cursor-mcp), never by a bare host that reads like a site.
+    // (scheme://host), never by a bare host that reads like a site.
     redirectHost = escapeHtml(nativeSchemeRow(u) ? `${u.protocol}//${u.host}` : u.host);
   } catch {
     redirectHost = escapeHtml(p.redirectUri);
@@ -712,76 +804,46 @@ export function renderConsentPage(p: {
     ...(p.state ? [hidden("state", p.state)] : []),
     ...(p.resource ? [hidden("resource", p.resource)] : []),
     ...(p.scope ? [hidden("scope", p.scope)] : []),
-  ].join("\n      ");
-  const errorBlock = p.errorMessage
-    ? `<p class="error">${escapeHtml(p.errorMessage)}</p>\n      `
+  ].join("\n        ");
+  const description = p.surfaceResource
+    ? `${appHtml} will use your Novada account to read public web pages.`
+    : `${appHtml} will use your Novada account to search the web and collect web data. Calls bill to your Novada balance.`;
+  const selfDeclared = app === UNKNOWN_APP_LABEL && p.clientName?.trim()
+    ? `\n      <p class="muted center">This app registered itself as “${escapeHtml(p.clientName)}”.</p>`
     : "";
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Authorize ${name} — Novada MCP</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-           background: #f5f6f8; color: #1a1d21; margin: 0; padding: 2rem 1rem; }
-    main { max-width: 26rem; margin: 0 auto; background: #fff; border: 1px solid #e2e5e9;
-           border-radius: 8px; padding: 1.5rem; }
-    h1 { font-size: 1.15rem; margin: 0 0 0.75rem; }
-    p { font-size: 0.9rem; line-height: 1.5; }
-    label { display: block; font-size: 0.85rem; font-weight: 600; margin: 1rem 0 0.25rem; }
-    input[type="password"] { width: 100%; box-sizing: border-box; padding: 0.5rem;
-           border: 1px solid #c9ced4; border-radius: 6px; font-size: 0.9rem; }
-    button { margin-top: 1rem; width: 100%; padding: 0.6rem; border: 0; border-radius: 6px;
-           background: #1a1d21; color: #fff; font-size: 0.9rem; cursor: pointer; }
-    .error { background: #fdecec; border: 1px solid #f5b5b5; border-radius: 6px;
-           padding: 0.5rem 0.75rem; color: #8f1f1f; }
-    .hint { color: #5c6570; font-size: 0.8rem; }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>Authorize access</h1>
-    ${errorBlock}<p><strong>${name}</strong> wants to access Novada MCP on your behalf.${p.surfaceResource ? "" : " Calls will be billed to YOUR Novada account balance."} You will be redirected to <strong>${redirectHost}</strong>.</p>
-    <form method="POST" action="/authorize">
-      <label for="api_key">Your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)}</label>
-      <input type="password" id="api_key" name="api_key" autocomplete="off" required>
-      ${hiddenFields}
-      <button type="submit">Authorize</button>
-    </form>
-    <p class="hint">Get a key: copy your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)} (${escapeHtml(NOVADA_KEY_SOURCE.shape)}) from <a href="${escapeHtml(NOVADA_KEY_SOURCE.url)}">${escapeHtml(NOVADA_KEY_SOURCE.url)}</a> (${escapeHtml(NOVADA_KEY_SOURCE.where)}).</p>
-  </main>
-</body>
-</html>
-`;
+  const errorBlock = p.error
+    ? `\n        <p class="error" id="api_key_error" role="alert">${escapeHtml(CONSENT_ERROR_TEXT[p.error])}</p>`
+    : "";
+  const inputState = p.error
+    ? `aria-invalid="true" aria-describedby="api_key_error api_key_hint"`
+    : `aria-describedby="api_key_hint"`;
+  return renderShell({
+    title: `Connect ${app} to Novada`,
+    main: `${renderAppIcons(app)}
+      <h1>Connect ${appHtml} to Novada</h1>
+      <p class="lead">${description}</p>${selfDeclared}
+      <form method="POST" action="/authorize">
+        <div class="label-row"><label for="api_key">Your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)}</label><a href="${escapeHtml(NOVADA_KEY_SOURCE.url)}" target="_blank" rel="noopener noreferrer">Get my key ↗</a></div>
+        <input class="key-input" type="password" id="api_key" name="api_key" placeholder="32-character key" autocomplete="off" autofocus ${inputState}>${errorBlock}
+        <p class="hint muted" id="api_key_hint">Find it in your ${escapeHtml(NOVADA_KEY_SOURCE.where)}. Paste it as-is — we'll tidy up extra spaces or quotes.</p>
+        ${hiddenFields}
+        <button class="primary" type="submit">Connect ${appHtml}</button>
+      </form>
+      <p class="center">No account yet? <a href="${NOVADA_SITE_URL}" target="_blank" rel="noopener noreferrer">Create one free</a>.</p>
+      <p class="muted center last">After connecting you'll go back to ${redirectHost}.</p>`,
+  });
 }
 
-/** Minimal HTML error page for /authorize failures that must NEVER redirect
- *  (unknown client, unregistered redirect_uri — open-redirect protection). */
-function renderErrorPage(title: string, message: string): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(title)} — Novada MCP</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-           background: #f5f6f8; color: #1a1d21; margin: 0; padding: 2rem 1rem; }
-    main { max-width: 26rem; margin: 0 auto; background: #fff; border: 1px solid #e2e5e9;
-           border-radius: 8px; padding: 1.5rem; }
-    h1 { font-size: 1.15rem; margin: 0 0 0.75rem; }
-    p { font-size: 0.9rem; line-height: 1.5; }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>${escapeHtml(title)}</h1>
-    <p>${escapeHtml(message)}</p>
-  </main>
-</body>
-</html>
-`;
+/** Page for /authorize requests that must NEVER redirect (unknown client, unregistered
+ *  redirect_uri — open-redirect protection). `reason` and `message` are fixed texts: the
+ *  specific cause, kept for support and for agents reading the page. */
+function renderExpiredPage(reason: string, message: string): string {
+  return renderShell({
+    title: "This page has expired — Novada",
+    main: `      <h1>This page has expired</h1>
+      <p class="center">Go back to your AI app and connect again — it opens a fresh page.</p>
+      <p class="muted center last">Details: ${escapeHtml(reason)}. ${escapeHtml(message)}</p>`,
+  });
 }
 
 // ─── Response helpers ─────────────────────────────────────────────────────────
@@ -1310,8 +1372,8 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
   // 1. client_id must reference a registered client — else 400 HTML, no redirect.
   const client = await lookupClient(clientId, deps);
   if (!client) {
-    return htmlResponse(400, renderErrorPage(
-      "Unknown client",
+    return htmlResponse(400, renderExpiredPage(
+      "unknown client",
       "The client_id is missing or not registered. Register the client first via dynamic client registration (POST /register), then restart the authorization flow.",
     ));
   }
@@ -1320,8 +1382,8 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
   //    Exact string equality: prefix/suffix variants of a registered URI are
   //    attacker-controlled destinations and must not receive a redirect.
   if (!redirectUri || !client.redirect_uris.includes(redirectUri)) {
-    return htmlResponse(400, renderErrorPage(
-      "Invalid redirect URI",
+    return htmlResponse(400, renderExpiredPage(
+      "invalid redirect URI",
       "The redirect_uri does not exactly match any URI registered for this client. Update the client registration or fix the authorization request.",
     ));
   }
@@ -1345,7 +1407,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
   // registered redirect_uris) — safe to widen form-action to its origin so
   // the browser follows the eventual cross-origin 302 (see buildAuthorizeCsp).
   return htmlResponse(200, renderConsentPage({
-    clientName: client.client_name || "An MCP client",
+    clientName: client.client_name,
     redirectUri,
     clientId,
     codeChallenge,
@@ -1353,6 +1415,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
     state,
     resource: q.get("resource") || undefined,
     surfaceResource: isSurfaceResource(q.get("resource"), url.host, deps),
+    appHostRules: deps.appHostRules,
     scope: q.get("scope") || undefined,
   }), buildAuthorizeCsp(redirectUri));
 }
@@ -1396,14 +1459,14 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   // Re-run GET-authorize validation steps 1-3 on the hidden fields.
   const client = await lookupClient(clientId, deps);
   if (!client) {
-    return htmlResponse(400, renderErrorPage(
-      "Unknown client",
+    return htmlResponse(400, renderExpiredPage(
+      "unknown client",
       "The client_id is missing or not registered. Register the client first via dynamic client registration (POST /register), then restart the authorization flow.",
     ));
   }
   if (!redirectUri || !client.redirect_uris.includes(redirectUri)) {
-    return htmlResponse(400, renderErrorPage(
-      "Invalid redirect URI",
+    return htmlResponse(400, renderExpiredPage(
+      "invalid redirect URI",
       "The redirect_uri does not exactly match any URI registered for this client. Update the client registration or fix the authorization request.",
     ));
   }
@@ -1417,9 +1480,9 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   const encKey = await loadEncKey(deps);
   if (!encKey) return encKeyMissingResponse();
 
-  const reRender = (errorMessage: string): Response =>
+  const reRender = (error: ConsentError): Response =>
     htmlResponse(200, renderConsentPage({
-      clientName: client.client_name || "An MCP client",
+      clientName: client.client_name,
       redirectUri,
       clientId,
       codeChallenge,
@@ -1427,8 +1490,9 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
       state,
       resource,
       surfaceResource: isSurfaceResource(resource, host, deps),
+      appHostRules: deps.appHostRules,
       scope,
-      errorMessage,
+      error,
       // Same CSP widening as the GET consent page: redirectUri is exact-match
       // validated against the registered client above, and without this the
       // retry-after-typo submit hits the same silently-blocked cross-origin
@@ -1436,15 +1500,13 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
     }), buildAuthorizeCsp(redirectUri));
 
   const pastedKey = (form.get("api_key") ?? "").trim();
-  if (!pastedKey) {
-    return reRender(`Enter your ${NOVADA_KEY_SOURCE.keyType} (${NOVADA_KEY_SOURCE.shape}) to authorize this client — copy it from ${NOVADA_KEY_SOURCE.url} (${NOVADA_KEY_SOURCE.where}).`);
-  }
+  if (!pastedKey) return reRender("empty");
 
   // 0.9.59: documentation placeholders / unexpanded variables / wrappers are caught
-  // locally, BEFORE deps.verifyKey — same table and texts as /mcp (mcp.ts), and the
-  // account API is never asked about a value that cannot be a key.
+  // locally, BEFORE deps.verifyKey — same table as /mcp (mcp.ts), this page's own texts — and
+  // the account API is never asked about a value that cannot be a key.
   const presented = inspectPresentedCredential(pastedKey);
-  if (presented) return reRender(presented.message);
+  if (presented) return reRender(presented.reason);
 
   // Wallet-probe verification via deps (same validateToken path as /mcp auth;
   // an upstream flake yields {valid:true, verified:false} which is accepted).
@@ -1452,7 +1514,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   if (!verdict.valid) {
     // No redirect, no code minted — the user retries on the same page.
     // verified=false on an invalid verdict = the local format check failed (no upstream call).
-    return reRender(verdict.verified ? KEY_REJECTION_TEXT.upstream_rejected.message : KEY_REJECTION_TEXT.malformed.message);
+    return reRender(verdict.verified ? "upstream_rejected" : "malformed");
   }
 
   const nowMs = deps.now?.() ?? Date.now();

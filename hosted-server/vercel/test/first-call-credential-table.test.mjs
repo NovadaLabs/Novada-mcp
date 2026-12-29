@@ -3,10 +3,10 @@
  *   C2  inspectPresentedCredential (_oauth.ts): every placeholder-table row is flagged with
  *       the right reason; mirrors (random keys of every realistic shape, strings merely
  *       containing "key"/"x"/"token") are never flagged; wrapper verdicts never echo a key.
- *   C3/C6  ONE key-source row: the page URL is written once (in _oauth.ts) and the consent
- *       page, the POST /authorize re-render texts and the /mcp 401 texts all come from it.
- *   C6  consent page: placeholder / malformed / upstream-rejected messages; the account
- *       API (deps.verifyKey) is NOT called for a placeholder; "Get a key" links the page.
+ *   C3/C6  ONE key-source row: the page URL is written once (in _oauth.ts); the consent page's
+ *       key link and the /mcp 401 texts all come from it.
+ *   C6  consent page: placeholder / malformed / upstream-rejected classes; the account
+ *       API (deps.verifyKey) is NOT called for a placeholder; "Get my key" links the page.
  *   C1  clientNameFromUserAgent / builders: client_name never null; initialize keeps clientInfo.
  *   C5  migration CHECK list == AUTH_REJECT_REASONS; file marked NOT AUTO-APPLIED.
  *   ASSERT_INVARIANT: placeholder detection precedes upstream verification on /mcp AND
@@ -26,6 +26,7 @@ import {
   KEY_FROM,
   NOVADA_KEY_SOURCE,
   KEY_REJECTION_TEXT,
+  CONSENT_ERROR_TEXT,
   renderConsentPage,
   handleRegister,
   handleAuthorizeGet,
@@ -173,7 +174,7 @@ test("C3/C6 one constant: the key page URL is written once (in NOVADA_KEY_SOURCE
   assert.equal(OAUTH_TS.split("https://dashboard.novada.com/api-key/").length - 1, 1, "_oauth.ts: the URL literal appears exactly once");
   assert.ok(!MCP_TS.includes("dashboard.novada.com/api-key"), "mcp.ts must use NOVADA_KEY_SOURCE, not its own copy of the URL");
   assert.match(MCP_TS, /KEY_REJECTION_TEXT\[rejectReason\]/, "/mcp INVALID_TOKEN texts come from KEY_REJECTION_TEXT");
-  assert.match(OAUTH_TS, /KEY_REJECTION_TEXT\.upstream_rejected\.message : KEY_REJECTION_TEXT\.malformed\.message/, "consent texts come from the same table");
+  assert.match(OAUTH_TS, /escapeHtml\(CONSENT_ERROR_TEXT\[p\.error\]\)/, "consent error texts come from one table");
   for (const t of [KEY_REJECTION_TEXT.upstream_rejected, KEY_REJECTION_TEXT.malformed]) {
     assert.ok(t.message.includes(NOVADA_KEY_SOURCE.url) && t.message.includes(NOVADA_KEY_SOURCE.keyType));
     assert.ok(t.instruction.includes(NOVADA_KEY_SOURCE.url));
@@ -340,14 +341,13 @@ async function submit(deps, apiKey) {
 }
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-test("C6 consent GET: 'Get a key' links the API-key page from the constant (not https://novada.com)", async () => {
+test("C6 consent GET: 'Get my key' links the API-key page from the constant (not https://novada.com)", async () => {
   const deps = makeDeps();
   const clientId = await register(deps);
   const u = new URL("https://mcp.novada.com/authorize");
   for (const [k, v] of Object.entries({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT, code_challenge: RFC_CHALLENGE, code_challenge_method: "S256" })) u.searchParams.set(k, v);
   const html = await (await handleAuthorizeGet(u, deps)).text();
-  assert.match(html, /Get a key: copy your Novada API key \(32 hex characters\) from <a href="https:\/\/dashboard\.novada\.com\/api-key\/">/);
-  assert.ok(html.includes(`<a href="${NOVADA_KEY_SOURCE.url}">`));
+  assert.ok(html.includes(`<a href="${NOVADA_KEY_SOURCE.url}" target="_blank" rel="noopener noreferrer">Get my key ↗</a>`));
   assert.ok(!html.includes('href="https://novada.com"'), "the old generic link is gone");
   assert.ok(html.includes(`<label for="api_key">Your ${NOVADA_KEY_SOURCE.keyType}</label>`));
 });
@@ -358,7 +358,7 @@ for (const [label, input, row] of [
   ["doubled Bearer + placeholder", "Bearer your_key", "documentation_placeholder"],
   ["quoted key", `"${fakeKey()}"`, "surrounding_quotes"],
 ]) {
-  test(`C6 consent POST: ${label} → re-render with the /mcp message, account API NOT called, no code minted`, async () => {
+  test(`C6 consent POST: ${label} → re-render with the class's text, account API NOT called, no code minted`, async () => {
     const deps = makeDeps();
     const res = await submit(deps, input);
     assert.equal(res.status, 200);
@@ -366,28 +366,28 @@ for (const [label, input, row] of [
     const html = await res.text();
     const v = inspectPresentedCredential(input);
     assert.equal(v.row, row);
-    assert.ok(html.includes(`<p class="error">${esc(v.message)}</p>`), "the consent page shows exactly the /mcp message");
+    assert.ok(html.includes(`role="alert">${esc(CONSENT_ERROR_TEXT[v.reason])}</p>`), "the consent page shows the text of the verdict's class");
     assert.equal(deps.calls.verifyKey, 0, "deps.verifyKey (account API) must NOT be called for a placeholder");
     assert.equal([...deps.store.keys()].filter((k) => String(k).startsWith("oauthcode:")).length, 0);
   });
 }
 
-test("C6 consent POST: upstream-rejected key → the shared upstream_rejected message (key type + page), verifyKey called once", async () => {
+test("C6 consent POST: upstream-rejected key → the upstream_rejected text, verifyKey called once", async () => {
   const deps = makeDeps({ valid: false, verified: true });
   const html = await (await submit(deps, fakeKey())).text();
-  assert.ok(html.includes(esc(KEY_REJECTION_TEXT.upstream_rejected.message)));
+  assert.ok(html.includes(esc(CONSENT_ERROR_TEXT.upstream_rejected)));
   assert.equal(deps.calls.verifyKey, 1);
 });
 
-test("C6 consent POST: malformed key (format check, verified:false) → the shared malformed message", async () => {
+test("C6 consent POST: malformed key (format check, verified:false) → the malformed text", async () => {
   const deps = makeDeps({ valid: false, verified: false });
   const html = await (await submit(deps, "short key")).text();
-  assert.ok(html.includes(esc(KEY_REJECTION_TEXT.malformed.message)));
+  assert.ok(html.includes(esc(CONSENT_ERROR_TEXT.malformed)));
 });
 
-test("C6 consent POST: empty key → asks for the key type and names the page", async () => {
+test("C6 consent POST: empty key → asks for the key", async () => {
   const html = await (await submit(makeDeps(), "   ")).text();
-  assert.ok(html.includes(esc(`Enter your ${NOVADA_KEY_SOURCE.keyType} (${NOVADA_KEY_SOURCE.shape}) to authorize this client — copy it from ${NOVADA_KEY_SOURCE.url}`)));
+  assert.ok(html.includes(esc(CONSENT_ERROR_TEXT.empty)));
 });
 
 test("C6 renderConsentPage: every interpolation of the key source is escaped (no raw markup from the constant)", () => {

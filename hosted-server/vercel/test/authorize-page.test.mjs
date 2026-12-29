@@ -105,3 +105,124 @@ test("app label: the ChatGPT hosts are the openai surface's own list, not a seco
   const openai = SURFACE_REDIRECT_DOMAIN_RULES.filter((r) => r.surface === "openai").flatMap((r) => r.domains);
   assert.deepEqual(APP_LABEL_HOST_RULES.find((r) => r.label === "ChatGPT").hosts, openai);
 });
+
+// ─── Default state ───────────────────────────────────────────────────────────
+for (const [redirectUri, app, host] of [
+  [CLAUDE_CB, "Claude", "claude.ai"], [CHATGPT_CB, "ChatGPT", "chatgpt.com"],
+  [CURSOR_CB, "Cursor", "cursor://anysphere.cursor-mcp"], [LOOPBACK_CB, "Your AI app", "localhost:4747"],
+]) {
+  test(`consent page, default endpoint, ${redirectUri.split("/", 3).join("/")}: every text of the default state`, async () => {
+    const { res, html } = await getPage({ redirectUri });
+    assert.equal(res.status, 200);
+    assert.ok(html.includes(`<title>Connect ${app} to Novada</title>`));
+    assert.ok(html.includes(`<h1>Connect ${app} to Novada</h1>`));
+    const text = visible(html);
+    for (const t of [
+      `${app} will use your Novada account to search the web and collect web data. Calls bill to your Novada balance.`,
+      "Your Novada API key", "Get my key ↗",
+      `Find it in your ${oauth.NOVADA_KEY_SOURCE.where}. Paste it as-is — we'll tidy up extra spaces or quotes.`,
+      `Connect ${app}`, "No account yet? Create one free.", `After connecting you'll go back to ${host}.`, "← novada.com",
+    ]) assert.ok(text.includes(t), `missing: ${t}`);
+    assert.ok(html.includes(`<span class="app-icon">${app === "Your AI app" ? "A" : app[0]}</span>`));
+    const input = html.match(/<input [^>]*name="api_key"[^>]*>/)[0];
+    for (const attr of ['type="password"', 'autocomplete="off"', " autofocus", 'placeholder="32-character key"']) assert.ok(input.includes(attr), attr);
+    assert.ok(!/ required| value=/.test(input), "no required attribute (the server answers an empty submit), no value");
+    assert.ok(!html.includes('role="alert"') && !html.includes('aria-invalid="true" '), "no error on first view");
+    for (const a of html.match(/<a [^>]*>/g)) assert.ok(a.includes('target="_blank" rel="noopener noreferrer"'), a);
+    assert.ok(!/<(img|link|iframe)\b| src=/.test(html), "no external resource");
+  });
+}
+
+test("consent page: a client that calls itself Claude but redirects elsewhere is 'Your AI app'; its name appears only in the 'registered itself as' line, escaped", async () => {
+  for (const name of ["Claude", `<script>alert("x")</script>'"&`]) {
+    const { html } = await getPage({ redirectUri: OTHER_CB, clientName: name });
+    assert.ok(html.includes("<h1>Connect Your AI app to Novada</h1>"));
+    const line = `This app registered itself as “${oauth.escapeHtml(name)}”.`;
+    assert.equal(html.split(line).length, 2, "the declared name is shown once, escaped");
+    assert.ok(!html.replace(line, "").includes(oauth.escapeHtml(name)), "and nowhere else");
+    assert.ok(!html.includes("<script>alert"));
+  }
+});
+
+test("consent page: a recognised app, or an unnamed one, gets no 'registered itself as' line", async () => {
+  for (const o of [{ redirectUri: CLAUDE_CB, clientName: "Zebra" }, { redirectUri: OTHER_CB }, { redirectUri: OTHER_CB, clientName: "  " }]) {
+    const { html } = await getPage(o);
+    assert.ok(!html.includes("registered itself as") && !html.includes("Zebra"), JSON.stringify(o));
+  }
+});
+
+// ─── Inline errors ───────────────────────────────────────────────────────────
+// [class, submitted value, account-API verdict]. Values are fake.
+const REJECTED = "0badc0de0badc0de0badc0de0badc0de";
+const ERROR_ROWS = [
+  ["empty", "   ", undefined],
+  ["placeholder", "YOUR_API_KEY", undefined],
+  ["placeholder", "${env:SOME_SECRET_NAME}", undefined],
+  ["malformed", "sk-proj-abcdefgh12345678", undefined],
+  ["malformed", `<${REJECTED}>`, undefined],
+  ["malformed", "q".repeat(600), undefined],
+  ["malformed", "tooshort", { valid: false, verified: false }],
+  ["upstream_rejected", REJECTED, { valid: false, verified: true }],
+];
+const ERROR_TEXT = {
+  empty: "Paste your Novada API key to continue.",
+  placeholder: "That looks like a placeholder from our docs, not a real key. Paste your own key from the dashboard.",
+  malformed: "This doesn't look like a Novada API key (32 characters). Check you copied all of it from the dashboard.",
+  upstream_rejected: "We couldn't find an active key like this. Check you copied all of it, and that the key is turned on in the dashboard.",
+};
+for (const [cls, value, verdict] of ERROR_ROWS) {
+  test(`consent error ${cls} (${value.slice(0, 12).trim() || "blank"}): its text under an empty input, nothing submitted in the response, nothing minted`, async () => {
+    const { res, html, deps } = await submit(value, { deps: makeDeps(verdict) });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("location"), null);
+    assert.match(html, /<input [^>]*name="api_key"[^>]*aria-invalid="true"[^>]*>\s*<p class="error" id="api_key_error" role="alert">/);
+    assert.equal(unescape(html.match(/role="alert">([^<]*)</)[1]), ERROR_TEXT[cls]);
+    assert.ok(!/ value=/.test(html.match(/<input [^>]*name="api_key"[^>]*>/)[0]), "the input is rendered empty");
+    if (value.trim()) {
+      const whole = unescape(html) + JSON.stringify([...res.headers]);
+      for (const part of [value, value.replace(/^<|>$/g, "")]) assert.ok(!whole.includes(part), "the submitted value is not in the response");
+    }
+    for (const [n, v] of Object.entries(fieldsFor("", CLAUDE_CB))) if (n !== "client_id") assert.ok(html.includes(`name="${n}" value="${v}"`), `${n} is carried over`);
+    assert.equal([...deps.store.keys()].filter((k) => k.startsWith("oauthcode:")).length, 0);
+  });
+}
+
+// ─── Surface endpoint (/claude/mcp) ──────────────────────────────────────────
+const SURFACE_BANNED = /search|scrape|prox|bill|balance/i;
+test("consent page, surface endpoint: its own description; none of the banned words in the default state or any error", async () => {
+  const pages = [["default", (await getPage({ resource: SURFACE_RESOURCE })).html]];
+  for (const [cls, value, verdict] of ERROR_ROWS) pages.push([cls, (await submit(value, { resource: SURFACE_RESOURCE, deps: makeDeps(verdict) })).html]);
+  for (const [state, html] of pages) {
+    assert.ok(visible(html).includes("Claude will use your Novada account to read public web pages."), state);
+    assert.doesNotMatch(html, SURFACE_BANNED, state);
+  }
+});
+
+// ─── Expired / invalid request ───────────────────────────────────────────────
+test("expired page: 400, never a redirect, the specific reason kept in the details line (GET and POST)", async () => {
+  const deps = makeDeps();
+  const clientId = await register(deps, CLAUDE_CB);
+  for (const [fields, detail] of [
+    [fieldsFor("nope", CLAUDE_CB), /Details: unknown client\. The client_id is missing or not registered\./],
+    [fieldsFor("", CLAUDE_CB), /Details: unknown client\./],
+    [fieldsFor(clientId, OTHER_CB), /Details: invalid redirect URI\. The redirect_uri does not exactly match/],
+    [fieldsFor(clientId, ""), /Details: invalid redirect URI\./],
+  ]) {
+    const url = new URL(`${HOST}/authorize`);
+    for (const [k, v] of Object.entries({ response_type: "code", ...fields })) url.searchParams.set(k, v);
+    const get = await oauth.handleAuthorizeGet(url, deps);
+    const post = await oauth.handleAuthorizePost(new Request(`${HOST}/authorize`, {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ api_key: REJECTED, ...fields }).toString(),
+    }), "203.0.113.9", deps);
+    for (const res of [get, post]) {
+      assert.equal(res.status, 400);
+      assert.equal(res.headers.get("location"), null);
+      const html = await res.text();
+      assert.ok(html.includes("<h1>This page has expired</h1>"));
+      assert.ok(visible(html).includes("Go back to your AI app and connect again — it opens a fresh page."));
+      assert.match(visible(html), detail);
+      assert.ok(!html.includes(REJECTED) && !html.includes(OTHER_CB) && !/http-equiv/.test(html), "no key, no foreign URL, no refresh");
+      assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+    }
+  }
+});

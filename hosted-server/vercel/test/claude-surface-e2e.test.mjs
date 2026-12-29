@@ -36,6 +36,7 @@ const REFUSED = [
 /** SUCCESS_WHEN 6 word list (+ billing claims, coordinator item 2). */
 const BANNED = /proxy|residential|unblock|captcha|stealth|anti-bot|bypass|rotat|render="(render|browser)"|npx|local (mcp )?server|free credit|novada_(?!extract\b|crawl\b|map\b|account\b)[a-z_]+/i;
 const BILLING = /\bbill|charg/i;
+const CONSENT_BANNED = /search|scrape|prox|bill|balance/i; // the whole consent page on this surface, markup included
 const REJECTED_KEY = "surfaceRejectedKey0123456789"; // gitleaks:allow — synthetic test fixture, not a real key (gateway-valid via cached verdict; the wallet stub answers 401)
 
 let srv, upstreamLog, telemetry = [], sink, scanned = {};
@@ -350,7 +351,7 @@ test("R6: consent drops the billing sentence only for this server's own /claude/
     `${own}?x=1`,
     `${srv.base}/mcp`,
   ]) {
-    assert.match(await authorizeHtml(resource), /Calls will be billed to YOUR Novada account balance\./, resource);
+    assert.match(await authorizeHtml(resource), /Calls bill to your Novada balance\./, resource);
   }
 });
 
@@ -395,7 +396,7 @@ const SCAN_TABLE = [
   ["405-get", async () => { const r = await fetch(`${srv.base}${CLAUDE}`, { headers: { authorization: `Bearer ${FAKE_API_KEY}`, accept: "application/json, text/event-stream" } }); const t = await r.text(); assert.equal(r.status, 405); assert.match(t, /this URL/); return t; }],
   ["tools-filter", async () => { const t = textOf(await rpc(srv.base, `${CLAUDE}?tools=novada_extract`, FAKE_API_KEY, "tools/call", { name: "novada_unblock", arguments: {} })); assert.match(t, /TOOL_NOT_ENABLED/); assert.ok(!t.includes("novada_unblock")); return t; }],
   ["tools-filter-listed", async () => textOf(await rpc(srv.base, `${CLAUDE}?tools=novada_extract`, FAKE_API_KEY, "tools/call", { name: "novada_crawl", arguments: {} }))],
-  ["consent-claude", async () => { const t = await authorizeHtml(`${srv.base}${CLAUDE}`); assert.match(t, /wants to access/); assert.doesNotMatch(t, BILLING); return t.replace(/<[^>]+>/g, " "); }],
+  ["consent-claude", async () => { const t = await authorizeHtml(`${srv.base}${CLAUDE}`); assert.match(t, /<h1>Connect Claude to Novada<\/h1>/); assert.match(t, /to read public web pages\./); assert.doesNotMatch(t, CONSENT_BANNED); assert.doesNotMatch(t, BILLING); return t.replace(/<[^>]+>/g, " "); }],
 ];
 for (const [kind, produce] of SCAN_TABLE) {
   test(`S6 table: ${kind} — no banned words`, async () => {
@@ -411,7 +412,7 @@ test("F6/F9: default-path texts unchanged — /mcp 404, 405 and consent", async 
   assert.match(r404.text, /The MCP endpoint is POST\/GET \/mcp\./);
   const r405 = await fetch(`${srv.base}/mcp`, { headers: { authorization: `Bearer ${FAKE_API_KEY}`, accept: "application/json, text/event-stream" } });
   assert.match(await r405.text(), /Send JSON-RPC requests with POST \/mcp\./);
-  assert.match(await authorizeHtml(`${srv.base}/mcp`), /Calls will be billed to YOUR Novada account balance\./);
+  assert.match(await authorizeHtml(`${srv.base}/mcp`), /Calls bill to your Novada balance\./);
 });
 
 test("S6 evidence dump (all scanned texts incl. table rows)", () => {
