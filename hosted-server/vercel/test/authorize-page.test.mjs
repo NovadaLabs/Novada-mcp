@@ -410,3 +410,52 @@ test("endpoint binding: a record written by the previous build stays valid and u
     assert.equal(await oauth.resolveAccessTokenRecord("nvo_bad", deps), null, JSON.stringify(bad));
   }
 });
+
+// ─── Request hardening ───────────────────────────────────────────────────────
+/** GET and POST /authorize for fields as given. */
+async function both(deps, fields, headers = {}) {
+  const url = new URL(`${HOST}/authorize`);
+  for (const [k, v] of Object.entries({ response_type: "code", ...fields })) url.searchParams.set(k, v);
+  const post = new Request(`${HOST}/authorize`, {
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ api_key: GOOD_KEY, ...fields }).toString(),
+  });
+  return [await oauth.handleAuthorizeGet(url, deps), await oauth.handleAuthorizePost(post, "203.0.113.9", deps)];
+}
+const minted = (deps) => [...deps.store.keys()].filter((k) => k.startsWith("oauthcode:")).length;
+
+test("a stored native redirect that is not its row's pinned callback gets the expired page on GET and POST: no Location, no refresh, no code", async () => {
+  for (const uri of ["cursor://other-host/path", "cursor://anysphere.cursor-mcp/other", "cursor://anysphere.cursor-deeplink/mcp/install?name=x", "myapp://x/cb", "javascript:alert(1)"]) {
+    const deps = makeDeps();
+    deps.store.set("oauthclient:stored", { client_id: "stored", client_name: "x", redirect_uris: [uri], token_endpoint_auth_method: "none", created_at: 1 });
+    // a missing code_challenge would otherwise 302 the error into the app
+    for (const fields of [fieldsFor("stored", uri), { client_id: "stored", redirect_uri: uri }]) {
+      for (const res of await both(deps, fields)) {
+        assert.equal(res.status, 400, uri);
+        assert.equal(res.headers.get("location"), null);
+        const html = await res.text();
+        assert.ok(html.includes("<h1>This page has expired</h1>") && !/http-equiv/i.test(html) && !html.includes(uri));
+      }
+    }
+    assert.deepEqual([minted(deps), deps.verified.length], [0, 0]);
+  }
+  // mirror: the pinned callback, with or without a query, and web redirects are unaffected
+  for (const uri of [CURSOR_CB, `${CURSOR_CB}?src=app`, CLAUDE_CB, LOOPBACK_CB]) {
+    const deps = makeDeps();
+    const [get, post] = await both(deps, fieldsFor(await register(deps, uri), uri));
+    assert.equal(get.status, 200, uri);
+    assert.ok([200, 302].includes(post.status) && minted(deps) === 1, uri);
+  }
+});
+
+test("POST /authorize labelled Sec-Fetch-Site: cross-site is refused before the key is read; every other value proceeds", async () => {
+  for (const [value, ok] of [["cross-site", false], ["Cross-Site", false], [undefined, true], ["same-origin", true], ["same-site", true], ["none", true]]) {
+    const deps = makeDeps();
+    const [, res] = await both(deps, fieldsFor(await register(deps, CLAUDE_CB), CLAUDE_CB), value === undefined ? {} : { "sec-fetch-site": value });
+    assert.equal(res.status, ok ? 302 : 400, String(value));
+    assert.deepEqual([minted(deps), deps.verified.length], ok ? [1, 1] : [0, 0], String(value));
+    if (!ok) {
+      assert.equal(res.headers.get("location"), null);
+      assert.match(visible(await res.text()), /This page has expired .*Details: cross-site request\./);
+    }
+  }
+});

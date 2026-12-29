@@ -1462,6 +1462,16 @@ export async function handleRegister(request: Request, deps: OAuthDeps): Promise
   });
 }
 
+/**
+ * True when /authorize may use `redirectUri` for this client: it equals a registered URI, and a
+ * native-app URI is ALSO still exactly the callback its NATIVE_REDIRECT_SCHEMES row pins — checked
+ * again here so a stored record can never hand a code to an app URI the table does not admit.
+ */
+function isRegisteredRedirect(client: ClientRecord, redirectUri: string): boolean {
+  if (!redirectUri || !client.redirect_uris.includes(redirectUri)) return false;
+  return /^https?:/i.test(redirectUri) || validateRedirectUri(redirectUri);
+}
+
 // ─── GET /authorize — validation + consent page ──────────────────────────────
 
 /**
@@ -1488,7 +1498,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
   // 2. redirect_uri must EXACTLY match a registered entry — else 400 HTML.
   //    Exact string equality: prefix/suffix variants of a registered URI are
   //    attacker-controlled destinations and must not receive a redirect.
-  if (!redirectUri || !client.redirect_uris.includes(redirectUri)) {
+  if (!isRegisteredRedirect(client, redirectUri)) {
     return htmlResponse(400, renderExpiredPage(
       "invalid redirect URI",
       "The redirect_uri does not exactly match any URI registered for this client. Update the client registration or fix the authorization request.",
@@ -1539,7 +1549,8 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
  * redirect_uri, code_challenge} and unusable without the attacker-unknowable
  * code_verifier. Residual UI risks are covered by X-Frame-Options DENY +
  * frame-ancestors 'none' (clickjacking) and exact redirect_uri matching (no
- * open redirect).
+ * open redirect). As a second layer, a browser that labels the POST cross-site
+ * (Sec-Fetch-Site) is refused: the form is only ever submitted from our own page.
  *
  * The hidden form fields are UNTRUSTED input — a forged POST re-runs the full
  * GET-authorize validation and must fail identically.
@@ -1550,6 +1561,10 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   if (!requestHost) { try { host = new URL(request.url).host; } catch { /* unknown host → never a surface resource */ } }
   if (await oauthRateLimited(deps, ip, GRANT_RATE_LIMIT_PER_MIN)) {
     return rateLimitedResponse(GRANT_RATE_LIMIT_PER_MIN);
+  }
+
+  if (request.headers.get("sec-fetch-site")?.trim().toLowerCase() === "cross-site") {
+    return htmlResponse(400, renderExpiredPage("cross-site request", "This form was submitted from another website."));
   }
 
   // Form-urlencoded body. Do NOT read nodeCtx.parsedBody in mcp.ts — the Node
@@ -1571,7 +1586,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
       "The client_id is missing or not registered. Register the client first via dynamic client registration (POST /register), then restart the authorization flow.",
     ));
   }
-  if (!redirectUri || !client.redirect_uris.includes(redirectUri)) {
+  if (!isRegisteredRedirect(client, redirectUri)) {
     return htmlResponse(400, renderExpiredPage(
       "invalid redirect URI",
       "The redirect_uri does not exactly match any URI registered for this client. Update the client registration or fix the authorization request.",
