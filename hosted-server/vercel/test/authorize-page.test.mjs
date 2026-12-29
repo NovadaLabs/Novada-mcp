@@ -226,3 +226,60 @@ test("expired page: 400, never a redirect, the specific reason kept in the detai
     }
   }
 });
+
+// ─── Tidying the pasted key ──────────────────────────────────────────────────
+const TIDY_ROWS = [
+  ["abc", "abc"], ["  abc \n", "abc"], ["\u00a0abc\t", "abc"],
+  ['"abc"', "abc"], ["'abc'", "abc"], ["`abc`", "abc"],
+  ['"abc', "abc"], ["abc'", "abc"], ['" abc "', "abc"], [`'"abc"'`, "abc"],
+  ["Bearer x", "x"], ["bearer   x", "x"], ["BEARER\tx", "x"],
+  ['"Bearer abc"', "abc"], ['Bearer "abc"', "abc"], ['" Bearer  `abc` "', "abc"],
+  ['"', ""], [`"'\``, ""], ['""', ""], ["", ""], ["   ", ""],
+  ["<abc>", "<abc>"], ['"<abc>"', "<abc>"],
+  // kept: only the ends are touched, one "Bearer" is removed, "Bearer" glued to a value is not a prefix
+  ['a"b c', 'a"b c'], ["Bearer", "Bearer"], ["Bearerabc", "Bearerabc"], ["Bearer Bearer x", "Bearer x"], ["xBearer y", "xBearer y"],
+];
+test("tidyPastedKey table", () => {
+  for (const [raw, want] of TIDY_ROWS) assert.equal(oauth.tidyPastedKey(raw), want, JSON.stringify(raw));
+});
+
+test("tidyPastedKey is linear on attacker-sized input", () => {
+  const n = 2_000_000;
+  for (const raw of ['"'.repeat(n) + "x" + '"'.repeat(n), "a" + '"'.repeat(n) + "b", "bearer" + " ".repeat(n) + "x", " ".repeat(n)]) {
+    const t0 = performance.now();
+    oauth.tidyPastedKey(raw);
+    assert.ok(performance.now() - t0 < 5_000, "a quadratic scan of this input takes minutes");
+  }
+});
+
+test("consent POST: the tidied key is what gets verified and stored; a decorated key connects", async () => {
+  const key = "c0ffee00c0ffee00c0ffee00c0ffee00";
+  for (const raw of [key, `  ${key}\n`, `"${key}"`, `'${key}'`, `\`${key}\``, `Bearer ${key}`, `"Bearer ${key}"`]) {
+    const { res, html, deps } = await submit(raw);
+    assert.equal(res.status, 302, JSON.stringify(raw.replace(key, "<key>")));
+    assert.equal(html, "");
+    assert.deepEqual(deps.verified, [key], "the account API is asked about the tidied value");
+    const enc = [...deps.store].find(([k]) => k.startsWith("oauthcode:"))[1].enc;
+    assert.equal(await oauth.decryptApiKey(enc, await oauth.importEncKey(deps.encKeyB64)), key, "and it is the value that is stored");
+    assert.ok(!JSON.stringify([...res.headers]).includes(key));
+  }
+});
+
+test("consent POST: neither the submitted nor the tidied key reaches the response or the logs", async () => {
+  const key = "deadbeefdeadbeefdeadbeefdeadbeef";
+  const logged = [];
+  const saved = { log: console.log, error: console.error, warn: console.warn };
+  for (const k of Object.keys(saved)) console[k] = (...a) => { logged.push(a.join(" ")); };
+  const seen = [];
+  try {
+    for (const verdict of [undefined, { valid: false, verified: true }, { valid: false, verified: false }]) {
+      for (const redirectUri of [CLAUDE_CB, CURSOR_CB]) {
+        const { res, html } = await submit(`"Bearer ${key}"`, { redirectUri, deps: makeDeps(verdict) });
+        seen.push(html + JSON.stringify([...res.headers]));
+      }
+    }
+  } finally { Object.assign(console, saved); }
+  assert.equal(seen.length, 6);
+  assert.ok(logged.length > 0, "the capture works");
+  for (const s of [...seen, ...logged]) assert.ok(!s.includes(key));
+});

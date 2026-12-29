@@ -356,7 +356,7 @@ for (const [label, input, row] of [
   ["documentation placeholder", "YOUR_API_KEY", "documentation_placeholder"],
   ["unexpanded variable", "${env:NOVADA_API_KEY}", "vscode_env_variable"],
   ["doubled Bearer + placeholder", "Bearer your_key", "documentation_placeholder"],
-  ["quoted key", `"${fakeKey()}"`, "surrounding_quotes"],
+  ["key in angle brackets", `<${fakeKey()}>`, "angle_brackets"],
 ]) {
   test(`C6 consent POST: ${label} → re-render with the class's text, account API NOT called, no code minted`, async () => {
     const deps = makeDeps();

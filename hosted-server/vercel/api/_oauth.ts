@@ -651,6 +651,29 @@ function inspectOnce(start: string): CredentialInputVerdict | null {
   };
 }
 
+// ─── Tidying a pasted key ────────────────────────────────────────────────────
+
+/** Whitespace and straight quote characters at either end. */
+const trimAndUnquote = (s: string): string => {
+  const strippable = (c: string): boolean => c === '"' || c === "'" || c === "`" || c.trim() === "";
+  let start = 0;
+  let end = s.length;
+  while (start < end && strippable(s[start])) start++;
+  while (end > start && strippable(s[end - 1])) end--;
+  return s.slice(start, end);
+};
+
+/**
+ * Undo what copying a key out of a config file or a code block adds around it: whitespace, quote
+ * characters, and one leading "Bearer " (case-insensitive). Consent page only — /mcp still tells
+ * the caller to fix the header. Angle brackets stay: they mark a docs placeholder. Linear in the
+ * input length (index scans, no backtracking), because the form body is attacker-sized.
+ */
+export function tidyPastedKey(raw: string): string {
+  const outer = trimAndUnquote(raw);
+  return trimAndUnquote(outer.replace(/^bearer\s+/i, ""));
+}
+
 // ─── App label ───────────────────────────────────────────────────────────────
 
 /** One recognised web app: the exact https hosts its OAuth callback uses. */
@@ -1499,7 +1522,8 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
       // redirect this fix exists to prevent (TOW2-377).
     }), buildAuthorizeCsp(redirectUri));
 
-  const pastedKey = (form.get("api_key") ?? "").trim();
+  // Everything below (classification, verification, encryption) sees only the tidied value.
+  const pastedKey = tidyPastedKey(form.get("api_key") ?? "");
   if (!pastedKey) return reRender("empty");
 
   // 0.9.59: documentation placeholders / unexpanded variables / wrappers are caught
