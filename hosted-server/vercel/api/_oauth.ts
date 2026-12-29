@@ -517,6 +517,8 @@ export interface CredentialInputVerdict {
    *  quoted key). False for placeholders, other providers' keys and oversized values — the
    *  caller must not forward such a value anywhere (e.g. the HQ identity ciphertext). */
   mayCarryNovadaKey: boolean;
+  /** Consent page only: a more exact error class than `reason`. */
+  consentError?: ConsentError;
 }
 
 const PLACEHOLDER_INSTRUCTION = `This is not a real key, so nothing was sent to Novada. Ask the user for their ${KEY_FROM} and put the key itself in the MCP client configuration in place of the placeholder; do not retry until it is replaced.`;
@@ -560,15 +562,17 @@ const CREDENTIAL_PLACEHOLDER_ROWS: ReadonlyArray<{
   id: string; match: RegExp; explain: (m: RegExpExecArray) => string;
   /** Default "placeholder"; another provider's key is a real secret of the wrong kind → "malformed". */
   reason?: "placeholder" | "malformed";
+  /** The consent page's text for this row, when the reason's own text would mislead. */
+  consentError?: ConsentError;
   instruction?: string;
 }> = [
-  { id: "vscode_env_variable", match: /\$\{env:[^}]*\}/i,
+  { id: "vscode_env_variable", match: /\$\{env:[^}]*\}/i, consentError: "variable",
     explain: (m) => `${quoteName(m[0])} reached the server unexpanded: the MCP client did not substitute this environment variable (it is unset where the client runs, or this config field does not expand \${env:…}). Put the key itself in the config, or set the variable in the environment the client starts from.` },
-  { id: "vscode_input_variable", match: /\$\{input:[^}]*\}/i,
+  { id: "vscode_input_variable", match: /\$\{input:[^}]*\}/i, consentError: "variable",
     explain: (m) => `${quoteName(m[0])} reached the server unexpanded: the MCP client never resolved this input variable (no prompt was answered, or this config field does not expand \${input:…}). Put the key itself in the config, or answer the client's input prompt.` },
-  { id: "shell_variable", match: /\$\{[^}]*\}|^\$[A-Za-z_][A-Za-z0-9_]*$|^\$env:[A-Za-z_][A-Za-z0-9_]*$/i,
+  { id: "shell_variable", match: /\$\{[^}]*\}|^\$[A-Za-z_][A-Za-z0-9_]*$|^\$env:[A-Za-z_][A-Za-z0-9_]*$/i, consentError: "variable",
     explain: (m) => `${quoteName(m[0])} is an unexpanded variable reference — it was sent literally, so no key reached Novada. Put the key itself in the config, or set the variable where your client reads it.` },
-  { id: "template_variable", match: /\{\{[^}]*\}\}|^%[A-Za-z_][A-Za-z0-9_]*%$/,
+  { id: "template_variable", match: /\{\{[^}]*\}\}|^%[A-Za-z_][A-Za-z0-9_]*%$/, consentError: "variable",
     explain: (m) => `${quoteName(m[0])} is an unrendered template variable — it was sent literally, so no key reached Novada. Put the key itself in the config.` },
   { id: "unset_variable", match: /^(undefined|null|none|nil|NaN)$/i,
     explain: (m) => `The key was sent as the literal ${quote(m[0])}: the environment variable that should hold your key was empty when the client built the header.` },
@@ -578,7 +582,7 @@ const CREDENTIAL_PLACEHOLDER_ROWS: ReadonlyArray<{
     explain: (m) => `${quote(m[0])} is a placeholder, not a real key.` },
   { id: "runs_of_x", match: /^x{3,}(?:[_\-. ]x{3,})*$/i, // separator REQUIRED: an optional one makes this exponential (review 2026-12-21)
     explain: (m) => `${quote(m[0])} is a placeholder (a run of x), not a real key.` },
-  { id: "masked_key", match: /[*•●…]/,
+  { id: "masked_key", match: /[*•●…]/, consentError: "masked",
     explain: () => "This looks like a masked or shortened key as a dashboard displays it (it contains *, • or …), not the full key. Use the copy button to copy the whole key." },
   // Another provider's key (Lane M D1.2: 4 of 72 first-call failures). Only the PREFIX is echoed —
   // the rest is somebody's live secret. A 32-hex Novada key can never start with these.
@@ -642,6 +646,7 @@ function inspectOnce(start: string): CredentialInputVerdict | null {
       row: row.id,
       message: `${row.explain(m)} ${row.reason === "malformed" ? "Use" : "Replace it with"} your ${KEY_FROM}.${also}`,
       instruction: row.instruction ?? PLACEHOLDER_INSTRUCTION,
+      ...(row.consentError ? { consentError: row.consentError } : {}),
       mayCarryNovadaKey: false,
     };
   }
@@ -659,9 +664,10 @@ function inspectOnce(start: string): CredentialInputVerdict | null {
 
 // ─── Tidying a pasted key ────────────────────────────────────────────────────
 
-/** Whitespace and straight quote characters at either end. */
+const QUOTE_CHARS: ReadonlySet<string> = new Set(["\"", "'", "`", "‘", "’", "“", "”"]);
+/** Whitespace and quote characters (straight or curly) at either end. */
 const trimAndUnquote = (s: string): string => {
-  const strippable = (c: string): boolean => c === '"' || c === "'" || c === "`" || c.trim() === "";
+  const strippable = (c: string): boolean => QUOTE_CHARS.has(c) || c.trim() === "";
   let start = 0;
   let end = s.length;
   while (start < end && strippable(s[start])) start++;
@@ -685,8 +691,14 @@ export function tidyPastedKey(raw: string): string {
 /** One recognised web app: the exact https hosts its OAuth callback uses. */
 export interface AppHostRule { readonly label: string; readonly hosts: readonly string[] }
 
+/** An app's name as the pages write it: at the start of a sentence, inside one, and as an icon. */
+export interface AppLabel { readonly start: string; readonly mid: string; readonly letter: string }
+
 /** Shown for every redirect URI no table recognises (loopback included). */
-export const UNKNOWN_APP_LABEL = "Your AI app";
+export const UNKNOWN_APP: AppLabel = Object.freeze({ start: "Your AI app", mid: "your AI app", letter: "A" });
+
+/** A proper name reads the same everywhere. */
+const namedApp = (name: string): AppLabel => ({ start: name, mid: name, letter: name.slice(0, 1) });
 
 /**
  * The app name the consent page shows, derived ONLY from the validated redirect URI — where the
@@ -694,31 +706,34 @@ export const UNKNOWN_APP_LABEL = "Your AI app";
  * call itself "Claude"), so it is deliberately not a parameter here. The https host is compared
  * exactly, port included; a native-app callback takes its row's `client`.
  */
-export function appLabelFor(validatedRedirectUri: string, hostRules: readonly AppHostRule[] = []): string {
+export function appLabelFor(validatedRedirectUri: string, hostRules: readonly AppHostRule[] = []): AppLabel {
   try {
     const url = new URL(validatedRedirectUri);
-    if (url.protocol === "https:") {
-      return hostRules.find((r) => r.hosts.includes(url.host))?.label ?? UNKNOWN_APP_LABEL;
-    }
-    return nativeSchemeRow(url)?.client ?? UNKNOWN_APP_LABEL;
+    const name = url.protocol === "https:"
+      ? hostRules.find((r) => r.hosts.includes(url.host))?.label
+      : nativeSchemeRow(url)?.client;
+    return name === undefined ? UNKNOWN_APP : namedApp(name);
   } catch {
-    return UNKNOWN_APP_LABEL;
+    return UNKNOWN_APP;
   }
 }
 
 // ─── Consent page (Option A: user pastes their own Novada API key) ───────────
 
 /** Why a submitted key was refused on the consent page. */
-export type ConsentError = "empty" | "placeholder" | "malformed" | "upstream_rejected";
+export type ConsentError = "empty" | "placeholder" | "masked" | "variable" | "malformed" | "upstream_rejected";
 
 /**
- * The consent page's own error texts, one row per class. Fixed strings: nothing the user
+ * The consent page's own error texts, one row per class. A recognised value takes its table row's
+ * `consentError` (CREDENTIAL_PLACEHOLDER_ROWS), else its reason. Fixed strings: nothing the user
  * submitted is ever quoted back. The /mcp 401 texts (KEY_REJECTION_TEXT and the placeholder
  * table) are written for a config file or an agent and stay separate.
  */
 export const CONSENT_ERROR_TEXT: Readonly<Record<ConsentError, string>> = Object.freeze({
   empty: "Paste your Novada API key to continue.",
   placeholder: "That looks like a placeholder from our docs, not a real key. Paste your own key from the dashboard.",
+  masked: "This key is shortened — part of it is hidden. Use the copy button in the dashboard to copy all of it.",
+  variable: "That is the name of a variable, not the key itself. Paste the key from the dashboard.",
   malformed: "This doesn't look like a Novada API key (32 characters). Check you copied all of it from the dashboard.",
   upstream_rejected: "We couldn't find an active key like this. Check you copied all of it, and that the key is turned on in the dashboard.",
 });
@@ -740,7 +755,7 @@ const PAGE_CSS = `
     h1 { font-size: 1.3rem; line-height: 1.3; margin: 0 0 0.5rem; text-align: center; }
     p { font-size: 0.925rem; margin: 0 0 0.75rem; overflow-wrap: anywhere; }
     a { color: #5a30c9; }
-    a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid #a98bf5; outline-offset: 2px; }
+    a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid #6c3fe0; outline-offset: 2px; }
     .lead { text-align: center; }
     .muted { color: #5f5b70; font-size: 0.825rem; }
     .apps { display: flex; align-items: center; justify-content: center; gap: 0.75rem; margin: 0 0 1rem; color: #5f5b70; }
@@ -823,10 +838,18 @@ ${p.main}
 `;
 }
 
+const CLIENT_NAME_DISPLAY_CHARS = 60;
+/** A self-declared client_name as it may be displayed: one line, no control, bidirectional or
+ *  zero-width characters (Unicode Cc, Cf), at most 60 characters. The stored name is unchanged. */
+function displayClientName(name: string): string {
+  const clean = name.replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").replace(/\p{Cc}/gu, "").replace(/ {2,}/g, " ").trim();
+  const chars = [...clean];
+  return chars.length > CLIENT_NAME_DISPLAY_CHARS ? `${chars.slice(0, CLIENT_NAME_DISPLAY_CHARS - 1).join("")}…` : clean;
+}
+
 /** "[App letter] ⇄ [N]" — letter blocks, never a vendor's logo. */
-function renderAppIcons(app: string): string {
-  const letter = app === UNKNOWN_APP_LABEL ? "A" : app.slice(0, 1);
-  return `      <div class="apps" aria-hidden="true"><span class="app-icon">${escapeHtml(letter)}</span><span>⇄</span><span class="app-icon novada">N</span></div>`;
+function renderAppIcons(app: AppLabel): string {
+  return `      <div class="apps" aria-hidden="true"><span class="app-icon">${escapeHtml(app.letter)}</span><span>⇄</span><span class="app-icon novada">N</span></div>`;
 }
 
 /**
@@ -846,7 +869,7 @@ export function renderConsentPage(p: {
   surfaceResource?: boolean;
 }): string {
   const app = appLabelFor(p.redirectUri, p.appHostRules);
-  const appHtml = escapeHtml(app);
+  const [appStart, appMid] = [escapeHtml(app.start), escapeHtml(app.mid)];
   let redirectHost: string;
   try {
     const u = new URL(p.redirectUri);
@@ -868,10 +891,13 @@ export function renderConsentPage(p: {
     ...(p.scope ? [hidden("scope", p.scope)] : []),
   ].join("\n        ");
   const description = p.surfaceResource
-    ? `${appHtml} will use your Novada account to read public web pages.`
-    : `${appHtml} will use your Novada account to search the web and collect web data. Calls bill to your Novada balance.`;
-  const selfDeclared = app === UNKNOWN_APP_LABEL && p.clientName?.trim()
-    ? `\n      <p class="muted center">This app registered itself as “${escapeHtml(p.clientName)}”.</p>`
+    ? `${appStart} will use your Novada account to read public web pages.`
+    : `${appStart} will use your Novada account to search the web and collect web data. Calls bill to your Novada balance.`;
+  // An app no table recognises: where the code goes is the only trustworthy fact about it.
+  const destination = app === UNKNOWN_APP ? ` It will send you back to <strong>${redirectHost}</strong>.` : "";
+  const declaredName = app === UNKNOWN_APP ? displayClientName(p.clientName ?? "") : "";
+  const selfDeclared = declaredName
+    ? `\n      <p class="muted center">This app registered itself as “${escapeHtml(declaredName)}”.</p>`
     : "";
   const errorBlock = p.error
     ? `\n        <p class="error" id="api_key_error" role="alert">${escapeHtml(CONSENT_ERROR_TEXT[p.error])}</p>`
@@ -880,19 +906,19 @@ export function renderConsentPage(p: {
     ? `aria-invalid="true" aria-describedby="api_key_error api_key_hint"`
     : `aria-describedby="api_key_hint"`;
   return renderShell({
-    title: `Connect ${app} to Novada`,
+    title: `Connect ${app.mid} to Novada`,
     main: `${renderAppIcons(app)}
-      <h1>Connect ${appHtml} to Novada</h1>
-      <p class="lead">${description}</p>${selfDeclared}
+      <h1>Connect ${appMid} to Novada</h1>
+      <p class="lead">${description}${destination}</p>${selfDeclared}
       <form method="POST" action="/authorize">
         <div class="label-row"><label for="api_key">Your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)}</label><a href="${escapeHtml(NOVADA_KEY_SOURCE.url)}" target="_blank" rel="noopener noreferrer">Get my key ↗</a></div>
         <div class="key-row">
-          <input class="key-input" type="password" id="api_key" name="api_key" placeholder="32-character key" autocomplete="off" autofocus ${inputState}>
+          <input class="key-input" type="password" id="api_key" name="api_key" placeholder="32-character key" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" autofocus ${inputState}>
           <button class="toggle" type="button" id="toggle_key" aria-label="Show key" aria-pressed="false" aria-controls="api_key" hidden>${EYE_ICON}</button>
         </div>${errorBlock}
         <p class="hint muted" id="api_key_hint">Find it in your ${escapeHtml(NOVADA_KEY_SOURCE.where)}. Paste it as-is — we'll tidy up extra spaces or quotes.</p>
         ${hiddenFields}
-        <button class="primary" type="submit">Connect ${appHtml}</button>
+        <button class="primary" type="submit">Connect ${appMid}</button>
       </form>
       <p class="center">No account yet? <a href="${NOVADA_SITE_URL}" target="_blank" rel="noopener noreferrer">Create one free</a>.</p>
       <p class="muted center last">After connecting you'll go back to ${redirectHost}.</p>`,
@@ -913,25 +939,26 @@ function renderExpiredPage(reason: string, message: string): string {
 }
 
 /**
- * Shown after a native-app client connects. A redirect to an app leaves the browser tab where it
+ * Shown once the code for a native-app client is minted. The page cannot know whether the app
+ * opened or finished connecting, so it does not say so. A redirect to an app leaves the browser tab where it
  * was, so the hand-off is a page instead of a bare 302: it opens the callback at once (meta
  * refresh) and offers the same URL as a link. Only called for a redirect_uri that matched a
  * NATIVE_REDIRECT_SCHEMES row, so the URL can only be that row's pinned callback.
  */
-function renderConnectedPage(p: { callback: string; app: string; surfaceResource: boolean }): string {
-  const app = escapeHtml(p.app);
+function renderConnectedPage(p: { callback: string; app: AppLabel; surfaceResource: boolean }): string {
+  const appMid = escapeHtml(p.app.mid);
   const callback = escapeHtml(p.callback);
   const note = p.surfaceResource
-    ? `To disconnect ${app}, delete or disable this key in your dashboard.`
-    : `Calls from ${app} now bill to your Novada balance. To stop them, delete or disable this key in your dashboard.`;
+    ? `To disconnect ${appMid}, delete or disable this key in your dashboard.`
+    : `Calls from ${appMid} will bill to your Novada balance. To stop them, delete or disable this key in your dashboard.`;
   return renderShell({
-    title: `${p.app} is connected`,
+    title: `Opening ${p.app.mid}…`,
     refreshTo: p.callback,
     main: `${renderAppIcons(p.app)}
-      <h1>${app} is connected</h1>
-      <p class="center">You can close this tab and go back to ${app}.</p>
+      <h1>Opening ${appMid}…</h1>
+      <p class="center">If ${appMid} does not open, use the button below. You can close this tab once ${appMid} shows Novada as connected.</p>
       <p class="note">${note}</p>
-      <a class="primary last" href="${callback}">Open ${app}</a>`,
+      <a class="primary last" href="${callback}">Open ${appMid}</a>`,
   });
 }
 
@@ -1630,7 +1657,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   // locally, BEFORE deps.verifyKey — same table as /mcp (mcp.ts), this page's own texts — and
   // the account API is never asked about a value that cannot be a key.
   const presented = inspectPresentedCredential(pastedKey);
-  if (presented) return reRender(presented.reason);
+  if (presented) return reRender(presented.consentError ?? presented.reason);
 
   // Wallet-probe verification via deps (same validateToken path as /mcp auth;
   // an upstream flake yields {valid:true, verified:false} which is accepted).

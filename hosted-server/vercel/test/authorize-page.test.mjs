@@ -100,8 +100,8 @@ const LABEL_ROWS = [
   ["not a url", "Your AI app"],
 ];
 test("app label: table keyed by the redirect URI (exact https host or native row); everything else is 'Your AI app'", () => {
-  for (const [uri, want] of LABEL_ROWS) assert.equal(oauth.appLabelFor(uri, APP_LABEL_HOST_RULES), want, uri);
-  assert.equal(oauth.appLabelFor(CLAUDE_CB), "Your AI app", "no table → the generic label");
+  for (const [uri, want] of LABEL_ROWS) assert.equal(oauth.appLabelFor(uri, APP_LABEL_HOST_RULES).start, want, uri);
+  assert.equal(oauth.appLabelFor(CLAUDE_CB).start, "Your AI app", "no table → the generic label");
 });
 
 test("app label: the ChatGPT hosts are the openai surface's own list, not a second copy", () => {
@@ -117,18 +117,26 @@ for (const [redirectUri, app, host] of [
   test(`consent page, default endpoint, ${redirectUri.split("/", 3).join("/")}: every text of the default state`, async () => {
     const { res, html } = await getPage({ redirectUri });
     assert.equal(res.status, 200);
-    assert.ok(html.includes(`<title>Connect ${app} to Novada</title>`));
-    assert.ok(html.includes(`<h1>Connect ${app} to Novada</h1>`));
+    const mid = app === "Your AI app" ? "your AI app" : app;
+    assert.ok(html.includes(`<title>Connect ${mid} to Novada</title>`));
+    assert.ok(html.includes(`<h1>Connect ${mid} to Novada</h1>`));
+    assert.ok(html.includes(`<button class="primary" type="submit">Connect ${mid}</button>`));
+    assert.ok(html.includes('<a href="https://www.novada.com" target="_blank" rel="noopener noreferrer">Create one free</a>'));
+    assert.ok(html.includes('<a href="https://www.novada.com" target="_blank" rel="noopener noreferrer">← novada.com</a>'));
+    // where the code goes: stated in bold above the form for an unrecognised app only
+    const aboveForm = html.slice(0, html.indexOf("<form"));
+    assert.equal(aboveForm.includes(`It will send you back to <strong>${host}</strong>.`), app === "Your AI app");
+    assert.equal(aboveForm.includes("<strong>"), app === "Your AI app");
     const text = visible(html);
     for (const t of [
       `${app} will use your Novada account to search the web and collect web data. Calls bill to your Novada balance.`,
       "Your Novada API key", "Get my key ↗",
       `Find it in your ${oauth.NOVADA_KEY_SOURCE.where}. Paste it as-is — we'll tidy up extra spaces or quotes.`,
-      `Connect ${app}`, "No account yet? Create one free.", `After connecting you'll go back to ${host}.`, "← novada.com",
+      "No account yet? Create one free.", `After connecting you'll go back to ${host}.`, "← novada.com",
     ]) assert.ok(text.includes(t), `missing: ${t}`);
     assert.ok(html.includes(`<span class="app-icon">${app === "Your AI app" ? "A" : app[0]}</span>`));
     const input = html.match(/<input [^>]*name="api_key"[^>]*>/)[0];
-    for (const attr of ['type="password"', 'autocomplete="off"', " autofocus", 'placeholder="32-character key"']) assert.ok(input.includes(attr), attr);
+    for (const attr of ['type="password"', 'autocomplete="off"', 'spellcheck="false"', 'autocapitalize="off"', 'autocorrect="off"', " autofocus", 'placeholder="32-character key"']) assert.ok(input.includes(attr), attr);
     assert.ok(!/ required| value=/.test(input), "no required attribute (the server answers an empty submit), no value");
     assert.ok(!html.includes('role="alert"') && !html.includes('aria-invalid="true" '), "no error on first view");
     for (const a of html.match(/<a [^>]*>/g)) assert.ok(a.includes('target="_blank" rel="noopener noreferrer"'), a);
@@ -139,7 +147,7 @@ for (const [redirectUri, app, host] of [
 test("consent page: a client that calls itself Claude but redirects elsewhere is 'Your AI app'; its name appears only in the 'registered itself as' line, escaped", async () => {
   for (const name of ["Claude", `<script>alert("x")</script>'"&`]) {
     const { html } = await getPage({ redirectUri: OTHER_CB, clientName: name });
-    assert.ok(html.includes("<h1>Connect Your AI app to Novada</h1>"));
+    assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>"));
     const line = `This app registered itself as “${oauth.escapeHtml(name)}”.`;
     assert.equal(html.split(line).length, 2, "the declared name is shown once, escaped");
     assert.ok(!html.replace(line, "").includes(oauth.escapeHtml(name)), "and nowhere else");
@@ -154,13 +162,32 @@ test("consent page: a recognised app, or an unnamed one, gets no 'registered its
   }
 });
 
+test("consent page: the declared name is shown on one line without control, bidirectional or zero-width characters, at most 60 characters", async () => {
+  for (const [name, shown] of [
+    ["\u202eedualC\u202c \u2066x\u2069", "edualC x"], ["\u202dA\u200bB\u200d\ufeffC\u00ad", "ABC"], ["a\n\t b\u0000\u0007c\u2028d", "a bc d"],
+    ["n".repeat(60), "n".repeat(60)], ["n".repeat(61), `${"n".repeat(59)}…`], ["\u200b\u202e", null],
+  ]) {
+    const { html } = await getPage({ redirectUri: OTHER_CB, clientName: name });
+    assert.equal(html.match(/registered itself as “([^”]*)”/)?.[1] ?? null, shown, JSON.stringify(name));
+    assert.doesNotMatch(html, /[\p{Cf}]|[^\P{Cc}\n]/u, JSON.stringify(name));
+  }
+});
+
 // ─── Inline errors ───────────────────────────────────────────────────────────
 // [class, submitted value, account-API verdict]. Values are fake.
 const REJECTED = "0badc0de0badc0de0badc0de0badc0de";
 const ERROR_ROWS = [
   ["empty", "   ", undefined],
   ["placeholder", "YOUR_API_KEY", undefined],
-  ["placeholder", "${env:SOME_SECRET_NAME}", undefined],
+  ["placeholder", "undefined", undefined],
+  ["masked", "c0ffee12****", undefined],
+  ["masked", "••••••••9876", undefined],
+  ["variable", "${env:SOME_SECRET_NAME}", undefined],
+  ["variable", "${input:some_secret_name}", undefined],
+  ["variable", "${SOME_SECRET_NAME}", undefined],
+  ["variable", "$SOME_SECRET_NAME", undefined],
+  ["variable", "{{SOME_SECRET_NAME}}", undefined],
+  ["variable", "%SOME_SECRET_NAME%", undefined],
   ["malformed", "sk-proj-abcdefgh12345678", undefined],
   ["malformed", `<${REJECTED}>`, undefined],
   ["malformed", "q".repeat(600), undefined],
@@ -170,6 +197,8 @@ const ERROR_ROWS = [
 const ERROR_TEXT = {
   empty: "Paste your Novada API key to continue.",
   placeholder: "That looks like a placeholder from our docs, not a real key. Paste your own key from the dashboard.",
+  masked: "This key is shortened — part of it is hidden. Use the copy button in the dashboard to copy all of it.",
+  variable: "That is the name of a variable, not the key itself. Paste the key from the dashboard.",
   malformed: "This doesn't look like a Novada API key (32 characters). Check you copied all of it from the dashboard.",
   upstream_rejected: "We couldn't find an active key like this. Check you copied all of it, and that the key is turned on in the dashboard.",
 };
@@ -191,13 +220,20 @@ for (const [cls, value, verdict] of ERROR_ROWS) {
 }
 
 // ─── Surface endpoint (/claude/mcp) ──────────────────────────────────────────
+// The rule covers Novada's own text in every state. Text that comes from the client (the declared
+// name of an unrecognised app, the redirect host) is exempt: it is shown as the client's, not ours.
 const SURFACE_BANNED = /search|scrape|prox|bill|balance/i;
 test("consent page, surface endpoint: its own description; none of the banned words in the default state, any error or the success page", async () => {
   const pages = [["default", (await getPage({ resource: SURFACE_RESOURCE })).html]];
   for (const [cls, value, verdict] of ERROR_ROWS) pages.push([cls, (await submit(value, { resource: SURFACE_RESOURCE, deps: makeDeps(verdict) })).html]);
   const { html: connected } = await submit(REJECTED, { redirectUri: CURSOR_CB, resource: SURFACE_RESOURCE });
-  assert.ok(connected.includes("<h1>Cursor is connected</h1>"));
+  assert.ok(connected.includes("<h1>Opening Cursor…</h1>"));
   assert.doesNotMatch(connected, SURFACE_BANNED, "success page");
+  const { html: unknown } = await getPage({ redirectUri: OTHER_CB, clientName: "Some Client", resource: SURFACE_RESOURCE });
+  assert.ok(visible(unknown).includes("Your AI app will use your Novada account to read public web pages. It will send you back to evil.example."));
+  assert.doesNotMatch(unknown, SURFACE_BANNED, "unrecognised app");
+  for (const t of Object.values(oauth.CONSENT_ERROR_TEXT)) assert.doesNotMatch(t, SURFACE_BANNED);
+  assert.deepEqual(new Set(ERROR_ROWS.map((r) => r[0])), new Set(Object.keys(oauth.CONSENT_ERROR_TEXT)), "every error class is exercised");
   for (const [state, html] of pages) {
     assert.ok(visible(html).includes("Claude will use your Novada account to read public web pages."), state);
     assert.doesNotMatch(html, SURFACE_BANNED, state);
@@ -236,7 +272,7 @@ test("expired page: 400, never a redirect, the specific reason kept in the detai
 // ─── Tidying the pasted key ──────────────────────────────────────────────────
 const TIDY_ROWS = [
   ["abc", "abc"], ["  abc \n", "abc"], ["\u00a0abc\t", "abc"],
-  ['"abc"', "abc"], ["'abc'", "abc"], ["`abc`", "abc"],
+  ['"abc"', "abc"], ["'abc'", "abc"], ["`abc`", "abc"], ["“abc”", "abc"], ["‘abc’", "abc"], ["”Bearer ‘abc", "abc"],
   ['"abc', "abc"], ["abc'", "abc"], ['" abc "', "abc"], [`'"abc"'`, "abc"],
   ["Bearer x", "x"], ["bearer   x", "x"], ["BEARER\tx", "x"],
   ['"Bearer abc"', "abc"], ['Bearer "abc"', "abc"], ['" Bearer  `abc` "', "abc"],
@@ -351,9 +387,10 @@ test("native success page: 200, no-store, one immediate hand-off with the code a
   for (const [h, v] of [["cache-control", "no-store"], ["referrer-policy", "no-referrer"], ["x-frame-options", "DENY"],
     ["content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"]]) assert.equal(res.headers.get(h), v);
   assert.ok(html.includes("&amp;state=") && !html.includes("&state="), "the URL is HTML-escaped");
+  assert.doesNotMatch(visible(html), /is connected/, "the page cannot know that");
   assert.ok(!html.includes("<script"));
-  for (const t of ["Cursor is connected", "You can close this tab and go back to Cursor.", "Open Cursor",
-    "Calls from Cursor now bill to your Novada balance. To stop them, delete or disable this key in your dashboard."]) assert.ok(visible(html).includes(t), t);
+  for (const t of ["Opening Cursor…", "If Cursor does not open, use the button below. You can close this tab once Cursor shows Novada as connected.", "Open Cursor",
+    "Calls from Cursor will bill to your Novada balance. To stop them, delete or disable this key in your dashboard."]) assert.ok(visible(html).includes(t), t);
 });
 
 test("native success page, surface endpoint: its own note, no billing", async () => {

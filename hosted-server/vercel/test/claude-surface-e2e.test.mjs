@@ -161,6 +161,14 @@ test("endpoint binding: a sign-in for /claude/mcp is accepted there and refused 
   assert.deepEqual(rows().map((t) => t.reject_reason), Array(9).fill("oauth_unknown"));
 });
 
+test("POST /authorize labelled cross-site is refused by the built server (the header reaches the check)", async () => {
+  const res = await fetch(`${srv.base}/authorize`, {
+    method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "cross-site", ...from("198.51.100.105") }, body: "api_key=x",
+  });
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /Details: cross-site request\./);
+});
+
 test("endpoint binding: refusals are bounded by the per-IP pre-auth limit even though the linked key is verified", async () => {
   const token = await oauthToken(srv.base, CLAUDE_AI_REDIRECT, { resource: `${srv.base}${CLAUDE}` });
   const statuses = [];

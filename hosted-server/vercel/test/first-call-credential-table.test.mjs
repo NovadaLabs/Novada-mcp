@@ -366,7 +366,7 @@ for (const [label, input, row] of [
     const html = await res.text();
     const v = inspectPresentedCredential(input);
     assert.equal(v.row, row);
-    assert.ok(html.includes(`role="alert">${esc(CONSENT_ERROR_TEXT[v.reason])}</p>`), "the consent page shows the text of the verdict's class");
+    assert.ok(html.includes(`role="alert">${esc(CONSENT_ERROR_TEXT[v.consentError ?? v.reason])}</p>`), "the consent page shows the text of the verdict's class");
     assert.equal(deps.calls.verifyKey, 0, "deps.verifyKey (account API) must NOT be called for a placeholder");
     assert.equal([...deps.store.keys()].filter((k) => String(k).startsWith("oauthcode:")).length, 0);
   });
