@@ -326,8 +326,8 @@ test("D7.2 authorize GET: consent page 200 with CSP `cursor:`, the app named by 
   assert.match(res.headers.get("content-security-policy"), /form-action 'self' cursor:;/);
   const html = await res.text();
   assert.ok(html.includes(`name="redirect_uri" value="${CURSOR_CB}"`), "hidden redirect_uri is the registered string");
-  assert.ok(html.includes("After connecting you'll go back to cursor://anysphere.cursor-mcp."),
-    "a native-app redirect is shown with its scheme (it opens an app, not a website)");
+  assert.ok(html.includes("After connecting you'll go back to the Cursor app."),
+    "a native-app redirect names the app (it opens an app, not a website)");
   // An HTTPS redirect is named by its host.
   assert.ok(oauth.renderConsentPage({ clientName: "A", redirectUri: "https://claude.ai/api/mcp/auth_callback", clientId: "c", codeChallenge: RFC_CHALLENGE, codeChallengeMethod: "S256" })
     .includes("After connecting you'll go back to claude.ai."));

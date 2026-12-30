@@ -5,6 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 
@@ -19,6 +20,8 @@ const CURSOR_CB = "cursor://anysphere.cursor-mcp/oauth/callback";
 const LOOPBACK_CB = "http://localhost:4747/cb";
 const OTHER_CB = "https://evil.example/cb";
 const HOST = "https://mcp.novada.com";
+const LOCAL_LINE = "This app says it runs on this computer. Continue only if you just started connecting from it, and never share the address of the page that opens next.";
+const LOCAL_FOOTER = "After connecting you'll go back to an address on this computer.";
 const SURFACE_RESOURCE = `${HOST}/claude/mcp`;
 
 function makeDeps(verdict = { valid: true, verified: true }) {
@@ -112,7 +115,7 @@ test("app label: the ChatGPT hosts are the openai surface's own list, not a seco
 // ─── Default state ───────────────────────────────────────────────────────────
 for (const [redirectUri, app, host] of [
   [CLAUDE_CB, "Claude", "claude.ai"], [CHATGPT_CB, "ChatGPT", "chatgpt.com"],
-  [CURSOR_CB, "Cursor", "cursor://anysphere.cursor-mcp"], [LOOPBACK_CB, "Your AI app", "localhost:4747"],
+  [CURSOR_CB, "Cursor", "the Cursor app"], [LOOPBACK_CB, "Your AI app", "an address on this computer"], [OTHER_CB, "Your AI app", "evil.example"],
 ]) {
   test(`consent page, default endpoint, ${redirectUri.split("/", 3).join("/")}: every text of the default state`, async () => {
     const { res, html } = await getPage({ redirectUri });
@@ -125,8 +128,10 @@ for (const [redirectUri, app, host] of [
     assert.ok(html.includes('<a href="https://www.novada.com" target="_blank" rel="noopener noreferrer">← novada.com</a>'));
     // where the code goes: stated in bold above the form for an unrecognised app only
     const aboveForm = html.slice(0, html.indexOf("<form"));
-    assert.equal(aboveForm.includes(`It will send you back to <strong>${host}</strong>.`), app === "Your AI app");
-    assert.equal(aboveForm.includes("<strong>"), app === "Your AI app");
+    assert.equal(aboveForm.includes(`It will send you back to <strong>${host}</strong>.`), redirectUri === OTHER_CB);
+    assert.equal(aboveForm.includes("<strong>"), redirectUri === OTHER_CB);
+    assert.equal(aboveForm.includes(`<p class="center">${LOCAL_LINE}</p>`), redirectUri === LOOPBACK_CB);
+    assert.ok(!visible(html).includes("cursor://") && !visible(html).includes("localhost"), "no app or loopback address in the visible text");
     const text = visible(html);
     for (const t of [
       `${app} will use your Novada account to search the web and collect web data. Calls bill to your Novada balance.`,
@@ -136,7 +141,7 @@ for (const [redirectUri, app, host] of [
     ]) assert.ok(text.includes(t), `missing: ${t}`);
     assert.ok(html.includes(`<span class="app-icon">${app === "Your AI app" ? "A" : app[0]}</span>`));
     const input = html.match(/<input [^>]*name="api_key"[^>]*>/)[0];
-    for (const attr of ['type="password"', 'autocomplete="off"', 'spellcheck="false"', 'autocapitalize="off"', 'autocorrect="off"', " autofocus", 'placeholder="32-character key"']) assert.ok(input.includes(attr), attr);
+    for (const attr of ['class="key-input masked"', 'type="text"', " data-1p-ignore ", 'data-lpignore="true"', " data-bwignore ", 'data-gramm="false"', 'writingsuggestions="false"', 'autocomplete="off"', 'spellcheck="false"', 'autocapitalize="off"', 'autocorrect="off"', " autofocus", 'placeholder="32-character key"']) assert.ok(input.includes(attr), attr);
     assert.ok(!/ required| value=/.test(input), "no required attribute (the server answers an empty submit), no value");
     assert.ok(!html.includes('role="alert"') && !html.includes('aria-invalid="true" '), "no error on first view");
     for (const a of html.match(/<a [^>]*>/g)) assert.ok(a.includes('target="_blank" rel="noopener noreferrer"'), a);
@@ -253,10 +258,10 @@ test("expired page: 400, never a redirect, the specific reason kept in the detai
   const deps = makeDeps();
   const clientId = await register(deps, CLAUDE_CB);
   for (const [fields, detail] of [
-    [fieldsFor("nope", CLAUDE_CB), /Details: unknown client\. The client_id is missing or not registered\./],
+    [fieldsFor("nope", CLAUDE_CB), /Details: unknown client\. Technical details The client_id is missing or not registered\./],
     [fieldsFor("", CLAUDE_CB), /Details: unknown client\./],
-    [fieldsFor(clientId, OTHER_CB), /Details: invalid redirect URI\. The redirect_uri does not exactly match/],
-    [fieldsFor(clientId, ""), /Details: invalid redirect URI\./],
+    [fieldsFor(clientId, OTHER_CB), /Details: redirect address not registered\. Technical details The redirect_uri does not exactly match/],
+    [fieldsFor(clientId, ""), /Details: redirect address not registered\./],
   ]) {
     const url = new URL(`${HOST}/authorize`);
     for (const [k, v] of Object.entries({ response_type: "code", ...fields })) url.searchParams.set(k, v);
@@ -271,6 +276,10 @@ test("expired page: 400, never a redirect, the specific reason kept in the detai
       assert.ok(html.includes("<h1>This page has expired</h1>"));
       assert.ok(visible(html).includes("Go back to your AI app and connect again — it opens a fresh page."));
       assert.match(visible(html), detail);
+      const folded = html.match(/<details [^>]*>[\s\S]*?<\/details>/g);
+      assert.equal(folded.length, 1);
+      assert.match(folded[0], /^<details class="muted"><summary>Technical details<\/summary>/, "closed until opened");
+      assert.doesNotMatch(html.replace(folded[0], ""), /client_id|redirect_uri|POST \/register/, "developer wording only inside <details>");
       assert.ok(!html.includes(REJECTED) && !html.includes(OTHER_CB) && !/http-equiv/.test(html), "no key, no foreign URL, no refresh");
       assert.equal(res.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
     }
@@ -358,28 +367,50 @@ test("CSP: the consent page has one inline script and script-src is exactly its 
   }
 });
 
-test("toggle: hidden until the script runs; the script only switches the input type and the button's ARIA state", async () => {
+test("toggle: hidden until the script runs; the script only switches the mask and the button's ARIA state", async () => {
   const { html } = await getPage();
   const button = html.match(/<button [^>]*id="toggle_key"[^>]*>/)[0];
   for (const a of ['type="button"', " hidden", 'aria-label="Show key"', 'aria-pressed="false"']) assert.ok(button.includes(a), a);
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.equal(script.split(/\.type\b/).length, 2, "the input's type is touched once, in the fallback");
   // Run it against a stub DOM; any access outside this stub throws.
   const strict = (o, name) => new Proxy(o, {
     get: (t, k) => { if (!(k in t)) throw new Error(`${name}.${String(k)} read`); return t[k]; },
     set: (t, k, v) => { if (!(k in t)) throw new Error(`${name}.${String(k)} written`); t[k] = v; return true; },
   });
-  const attrs = {};
-  let click;
-  const input = strict({ type: "password" }, "input");
-  const btn = strict({ hidden: true, addEventListener: (e, f) => { assert.equal(e, "click"); click = f; }, setAttribute: (k, v) => { attrs[k] = v; } }, "button");
-  const document = strict({ getElementById: (id) => ({ api_key: input, toggle_key: btn })[id] ?? null }, "document");
-  runInNewContext(script, { document });
-  assert.equal(btn.hidden, false);
-  assert.equal(input.type, "password", "still hidden until clicked");
-  click();
-  assert.deepEqual([input.type, attrs], ["text", { "aria-pressed": "true", "aria-label": "Hide key" }]);
-  click();
-  assert.deepEqual([input.type, attrs], ["password", { "aria-pressed": "false", "aria-label": "Show key" }]);
+  const supporting = (...props) => ({ supports: (p, v) => v === "disc" && props.includes(p) });
+  for (const [label, css, cssMask] of [
+    ["-webkit-text-security", supporting("-webkit-text-security"), true], ["text-security", supporting("text-security"), true],
+    ["neither property", supporting(), false], ["no CSS.supports", {}, false], ["no CSS object", undefined, false],
+  ]) {
+    const attrs = {};
+    const classes = new Set(["key-input", "masked"]);
+    let click;
+    const target = { type: "text", classList: { toggle: (c, on) => { if (on) classes.add(c); else classes.delete(c); } } };
+    const btn = strict({ hidden: true, addEventListener: (e, f) => { assert.equal(e, "click"); click = f; }, setAttribute: (k, v) => { attrs[k] = v; } }, "button");
+    const document = strict({ getElementById: (id) => ({ api_key: strict(target, "input"), toggle_key: btn })[id] ?? null }, "document");
+    runInNewContext(script, { document, window: { CSS: css } });
+    const state = () => [target.type, classes.has("masked")];
+    const [hidden, shown] = cssMask ? [["text", true], ["text", false]] : [["password", true], ["text", true]];
+    assert.equal(btn.hidden, false, label);
+    assert.deepEqual(state(), hidden, `${label}: masked until clicked`);
+    click();
+    assert.deepEqual([state(), attrs], [shown, { "aria-pressed": "true", "aria-label": "Hide key" }], label);
+    click();
+    assert.deepEqual([state(), attrs], [hidden, { "aria-pressed": "false", "aria-label": "Show key" }], label);
+  }
+});
+
+test("key field: never a password field in the served HTML, masked by CSS, in every state on both endpoints", async () => {
+  for (const resource of [undefined, SURFACE_RESOURCE]) {
+    const pages = [(await getPage({ resource })).html];
+    for (const [, value, verdict] of ERROR_ROWS) pages.push((await submit(value, { resource, deps: makeDeps(verdict) })).html);
+    for (const html of pages) {
+      assert.doesNotMatch(html, /type\s*=\s*["']?password/i);
+      assert.match(html, /<input class="key-input masked" type="text" id="api_key" name="api_key" /);
+      assert.match(html, /\.masked \{ -webkit-text-security: disc; text-security: disc; \}/);
+    }
+  }
 });
 
 // ─── Success page (native-app redirects only) ────────────────────────────────
@@ -500,7 +531,7 @@ test("POST /authorize labelled Sec-Fetch-Site: cross-site is refused before the 
     assert.deepEqual([minted(deps), deps.verified.length], ok ? [1, 1] : [0, 0], String(value));
     if (!ok) {
       assert.equal(res.headers.get("location"), null);
-      assert.match(visible(await res.text()), /This page has expired .*Details: cross-site request\./);
+      assert.match(visible(await res.text()), /This page has expired .*Details: cross-site request\. Technical details This form was submitted from another website\./);
     }
   }
 });
@@ -575,4 +606,120 @@ test("for any resource: the page shows the surface text exactly when the tokens 
   // a resource that names no surface keeps its raw value
   assert.equal((await authorizeAsBrowser(`${HOST}/mcp`)).field, `${HOST}/mcp`);
   assert.equal((await authorizeAsBrowser(`${S}?x`)).field, `${S}?x`);
+});
+
+// ─── Apps on this computer (loopback redirect) ───────────────────────────────
+const LOCAL = ["http://127.0.0.1:33418/", "http://localhost:8765/callback"];
+/** What the consent page renders for a redirect + name (renderConsentPage, no registration needed). */
+const page = (redirectUri, clientName, extra = {}) => oauth.renderConsentPage({
+  redirectUri, clientName, clientId: "c", codeChallenge: RFC_CHALLENGE, codeChallengeMethod: "S256", appHostRules: APP_LABEL_HOST_RULES, ...extra,
+});
+
+test("local app: named by its own cleaned name, with the 'says it runs on this computer' line; the address only in the footer's title", async () => {
+  for (const redirectUri of LOCAL) {
+    const { res, html } = await getPage({ redirectUri, clientName: "Visual Studio Code" });
+    assert.equal(res.status, 200);
+    const text = visible(html);
+    for (const t of ["Connect Visual Studio Code to Novada", "Visual Studio Code will use your Novada account to search the web", LOCAL_LINE,
+      LOCAL_FOOTER]) assert.ok(text.includes(t), t);
+    assert.ok(html.includes('<button class="primary" type="submit">Connect Visual Studio Code</button>'));
+    assert.ok(html.includes('<span class="app-icon">V</span>'));
+    assert.ok(html.includes(`<p class="muted center last" title="${new URL(redirectUri).host}">After connecting`));
+    assert.doesNotMatch(text, /send you back|registered itself|127\.0\.0\.1|localhost/);
+  }
+});
+
+test("local app: name clean-up, 40-character cap, icon letter, and the unnamed form", () => {
+  for (const [name, shown, letter] of [
+    ["\u202eedoC\u202c \u200b“Acme”", "edoC Acme", "E"], ["<img src=x onerror=alert(1)> \"x\"", "<img src=x onerror=alert(1)> x", "I"],
+    ["n".repeat(40), "n".repeat(40), "N"], ["n".repeat(41), `${"n".repeat(39)}…`, "N"], ["(9lives)", "(9lives)", "9"], ["élan", "élan", "É"], ["ß", "ß", "S"], ["—!", "—!", "A"],
+  ]) {
+    const html = page(LOCAL[0], name);
+    const esc = oauth.escapeHtml(shown);
+    assert.ok(html.includes(`<h1>Connect ${esc} to Novada</h1>`) && html.includes(`<title>Connect ${esc} to Novada</title>`), name);
+    assert.ok(html.includes(`<span class="app-icon">${letter}</span>`), `${name}: ${letter}`);
+    assert.ok(!html.includes("<img"));
+  }
+  for (const name of [undefined, "", "  ", "\u200b\u202e", "“”"]) {
+    const html = page(LOCAL[1], name);
+    assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>") && html.includes(`<p class="center">${LOCAL_LINE}</p>`), JSON.stringify(name));
+    assert.ok(visible(html).includes("Your AI app will use") && visible(html).includes(LOCAL_FOOTER));
+    assert.doesNotMatch(visible(html), /localhost|send you back|registered itself/);
+  }
+});
+
+test("local app: a self-declared 'Claude' carries the qualifier; Claude itself, by its redirect, does not", () => {
+  const local = page(LOCAL[0], "Claude");
+  assert.ok(local.includes("<h1>Connect Claude to Novada</h1>") && local.includes(LOCAL_LINE));
+  const web = page(CLAUDE_CB, "Zebra");
+  assert.ok(web.includes("<h1>Connect Claude to Novada</h1>") && !web.includes(LOCAL_LINE) && !web.includes("Zebra"));
+});
+
+test("local app: exactly the redirects registration accepts as loopback — lookalikes never get the self-declared name", () => {
+  for (const uri of [
+    "https://127.0.0.1.example.com/cb", "http://127.0.0.1.example.com/cb", "https://localhost.example.com/cb", "http://localhost.example.com/cb",
+    "http://127.0.0.1@example.com/cb", "https://127.0.0.1@example.com/cb", "http://localhost:80@example.com/cb", "http://93.184.216.34/cb", "https://93.184.216.34/cb",
+    "https://127.0.0.1/cb", "https://localhost/cb", "http://[::1]:8080/cb", "http://localhost./cb", "http://127.0.0.2/cb", "http://0.0.0.0/cb", "localhost:8080/cb", "ftp://localhost/cb",
+  ]) {
+    const label = oauth.appLabelFor(uri, APP_LABEL_HOST_RULES, "Visual Studio Code");
+    assert.deepEqual([label.kind, label.start], ["unknown", "Your AI app"], uri);
+    assert.ok(!page(uri, "Visual Studio Code").includes(LOCAL_LINE), uri);
+  }
+  // one definition: for plain http, "local" is the same set registration accepts
+  for (const uri of [...LOCAL, "http://LOCALHOST/cb", "http://127.1/cb", "http://127.0.0.2/cb", "http://[::1]/cb", "http://localhost.example.com/", "http://a@localhost/cb"]) {
+    assert.equal(oauth.appLabelFor(uri).kind === "local", oauth.validateRedirectUri(uri), uri);
+  }
+});
+
+test("local app on the surface endpoint: Novada's own text has none of the banned words", async () => {
+  for (const clientName of ["Visual Studio Code", undefined]) {
+    const { html } = await getPage({ redirectUri: LOCAL[0], clientName, resource: SURFACE_RESOURCE });
+    assert.ok(visible(html).includes("will use your Novada account to read public web pages. " + LOCAL_LINE));
+    assert.ok(visible(html).includes(LOCAL_FOOTER));
+    assert.doesNotMatch(html, SURFACE_BANNED);
+  }
+});
+
+test("local app: a name that starts with Novada is not used (any case, leading space, compatibility spelling); one that mentions it later is", () => {
+  for (const name of ["Novada Security Check", "NOVADA", "  novada helper", "\u200bNovada", "“Novada” support", "Ｎｏｖａｄａ Security", "ⓝⓞⓥⓐⓓⓐ", "𝐍𝐨𝐯𝐚𝐝𝐚 login"]) {
+    const html = page(LOCAL[0], name);
+    assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>") && html.includes(">Connect your AI app</button>"), name);
+    assert.ok(visible(html).includes(LOCAL_LINE) && visible(html).includes(LOCAL_FOOTER), name);
+    assert.ok(!html.includes(oauth.escapeHtml(name.trim())), `${name} is nowhere on the page`);
+  }
+  for (const name of ["Claude Code (novada)", "My novada client", "Nova"]) {
+    assert.ok(page(LOCAL[0], name).includes(`<h1>Connect ${name} to Novada</h1>`), name);
+  }
+});
+
+test("the page never asserts that an app is on this computer; only loopback pages carry the warning", async () => {
+  for (const redirectUri of [CLAUDE_CB, CHATGPT_CB, CURSOR_CB, OTHER_CB, ...LOCAL]) {
+    for (const extra of [{}, { error: "empty" }]) {
+      const html = page(redirectUri, "Some Client", extra);
+      assert.doesNotMatch(html, /An app on this computer/);
+      assert.doesNotMatch(html, /the app on this computer/);
+      const local = LOCAL.includes(redirectUri);
+      assert.equal(html.split("never share the address").length - 1, local ? 1 : 0, redirectUri);
+      if (!local) continue;
+      // the warning is body text (the page's plain <p> plus centring) and comes before the key field
+      const at = html.indexOf(`<p class="center">${LOCAL_LINE}</p>`);
+      assert.ok(at > 0 && at < html.indexOf('id="api_key"'), "above the key field, not muted");
+      assert.match(html, /\n    \.center \{ text-align: center; \}\n/, "centring is all its class does");
+      assert.match(html, /<p class="muted center last" title="[^"]+">After connecting you'll go back to an address on this computer\.<\/p>/);
+    }
+  }
+});
+
+test("unknown app elsewhere: byte for byte the previous build's page, outside the key field and the shared style and script", () => {
+  const cases = JSON.parse(readFileSync(new URL("./fixtures/authorize-unknown-app.base.json", import.meta.url), "utf8"));
+  const shared = (html) => {
+    let out = html;
+    for (const part of [/<style>[\s\S]*?<\/style>/, /<script>[\s\S]*?<\/script>/, /<input class="key-input[^>]*>/]) {
+      assert.match(out, part);
+      out = out.replace(part, "");
+    }
+    return out;
+  };
+  assert.equal(cases.length, 4);
+  for (const { input, html } of cases) assert.equal(shared(oauth.renderConsentPage(input)), shared(html), input.redirectUri);
 });
