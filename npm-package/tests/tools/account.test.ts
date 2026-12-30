@@ -61,7 +61,7 @@ function makeSummaryJson(opts: {
 
   const perProduct: Record<string, unknown> = {};
   for (const p of active) {
-    perProduct[p] = { status: "ok", balance: { balance_mb: 10240 }, expired: false, expires_at: "2026-12-31" };
+    perProduct[p] = { status: "ok", balance: { balance_mb: 10240 }, expired: false, expires_at: "2099-12-31" };
   }
   for (const p of expired) {
     perProduct[p] = { status: "ok", balance: { balance_mb: 0 }, expired: true, expires_at: "2025-01-01" };
@@ -108,7 +108,7 @@ function makePlansJson(): string {
     status: "ok",
     summary: { active_products: ["residential"], expired_products: ["isp"], unavailable_products: ["mobile", "datacenter", "static", "capture"] },
     per_product: {
-      residential: { status: "ok", balance: { balance_mb: 10240 }, expired: false, expires_at: "2026-12-31" },
+      residential: { status: "ok", balance: { balance_mb: 10240 }, expired: false, expires_at: "2099-12-31" },
       isp: { status: "ok", balance: { balance_mb: 0 }, expired: true, expires_at: "2025-01-01" },
       mobile: { status: "error", unavailable: true, see_errors: true },
       datacenter: { status: "error", unavailable: true, see_errors: true },
@@ -858,9 +858,9 @@ function makePlansJsonRealExpiry(): string {
     per_product: {
       residential: {
         status: "ok",
-        balance: { balance: 9_999_919_335, expire_time: 1783500119 },
+        balance: { balance: 9_999_919_335, expire_time: 4087180800 },
         expired: false,
-        expires_at_human: "2026-07-08",   // real field from live API
+        expires_at_human: "2099-07-08",   // real field from live API
         // expires_at is NOT present
       },
       isp: {
@@ -871,9 +871,9 @@ function makePlansJsonRealExpiry(): string {
       },
       datacenter: {
         status: "ok",
-        balance: { balance: 5_000_000_000, expire_time: 1785397759 },
+        balance: { balance: 5_000_000_000, expire_time: 4089081600 },
         expired: false,
-        expires_at_human: "2026-07-30",
+        expires_at_human: "2099-07-30",
       },
     },
     errors: [],
@@ -891,7 +891,7 @@ describe("TOW2-256 — plans card expires_at_human (live-caught regression)", ()
     expect(residentialRow).toBeTruthy();
     const cols = residentialRow!.split("|").map(s => s.trim());
     // cols[4] is Expires
-    expect(cols[4]).toBe("2026-07-08");
+    expect(cols[4]).toBe("2099-07-08");
   });
 
   it("expired ISP row shows correct expiry date (not '—')", async () => {
@@ -905,7 +905,7 @@ describe("TOW2-256 — plans card expires_at_human (live-caught regression)", ()
     const result = await novadaAccount(validateAccountParams({ section: "plans", format: "card" }));
     const dcRow = result.split("\n").find(l => l.startsWith("| Datacenter"));
     expect(dcRow).toBeTruthy();
-    expect(dcRow).toContain("2026-07-30");
+    expect(dcRow).toContain("2099-07-30");
   });
 
   it("no Expires cell shows '—' when expires_at_human is present on all products", async () => {

@@ -1,7 +1,7 @@
 import { z, ZodError } from "zod";
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaPlanBalanceAll, validatePlanBalanceAllParams } from "./plan_balance_all.js";
-import { parseCaptureBalance } from "./balance_notices.js";
+import { deriveBalanceNotices, parseCaptureBalance, renderNotices, type BalanceNoticeOptions } from "./balance_notices.js";
 import { NovadaError, NovadaErrorCode } from "../_core/errors.js";
 import { VERSION } from "../config.js";
 
@@ -66,6 +66,8 @@ interface Validation {
    * Drives the wording — "did not respond" is only said when it is true.
    */
   noResponse?: boolean;
+  /** The wallet endpoint's data, when it was read — for the balance notices. */
+  wallet?: unknown;
   /** Wallet ledger balance, when known — for the machine-readable `## Agent` block. */
   walletBalance?: number;
   /** Capture ledger balance, when known — see fetchCaptureLine's doc comment. */
@@ -155,6 +157,8 @@ interface ProductReadiness {
   line: string;
   /** Machine-readable status per product key, in response order. */
   statuses: Record<string, ProductStatus>;
+  /** The per-product entries the line was built from — for the balance notices. */
+  perProduct: Record<string, PerProductEntry>;
 }
 
 /**
@@ -224,7 +228,7 @@ async function fetchProductReadiness(effectiveKey: string | undefined): Promise<
       parts.push(`${key} ${PRODUCT_STATUS_ICON[status]} ${label}${detail ? ` (${detail})` : ""}`);
     }
     if (parts.length === 0) return null;
-    return { line: parts.join(" · "), statuses };
+    return { line: parts.join(" · "), statuses, perProduct: per };
   } catch {
     return null;
   }
@@ -256,7 +260,7 @@ async function validateKey(effectiveKey: string | undefined): Promise<Validation
       const balanceLine = balance > 0
         ? `Wallet balance: ${currency}${balance.toFixed(2)} (currency as shown in your dashboard) — enough to start testing.${capture.line}${identitySuffix(effectiveKey)}`
         : `Wallet balance: ${currency}0.00 (currency as shown in your dashboard) — top up at ${URL_DASHBOARD} to run pay-per-use tools.${capture.line}${identitySuffix(effectiveKey)}`;
-      return { state: "ready", balanceLine, walletBalance: balance, captureBalance: capture.balance };
+      return { state: "ready", balanceLine, wallet: parsed.data, walletBalance: balance, captureBalance: capture.balance };
     }
     // Key was accepted (no auth error) but balance shape was unexpected — still
     // "ready" (the credential works); just can't show a number.
@@ -314,6 +318,7 @@ export async function novadaSetup(
   // Tools this session can actually call (hosted passes its filtered set). Omitted = all
   // visible (local stdio). Orientation text must never name a tool the session can't call.
   visibleTools?: ReadonlySet<string>,
+  options: BalanceNoticeOptions = {},
 ): Promise<string> {
   const isVisible = (tool: string): boolean => !visibleTools || visibleTools.has(tool);
   const browserVisible = isVisible("novada_browser");
@@ -370,6 +375,14 @@ export async function novadaSetup(
     );
   }
   L.push("");
+  if (state === "ready" && options.balanceNotices !== false) {
+    // The balance line above already says so, with a link, when the wallet or Capture is at 0.
+    const statedAbove: Readonly<Record<string, number | undefined>> = { wallet: validation.walletBalance, capture: validation.captureBalance };
+    L.push(...renderNotices(
+      deriveBalanceNotices({ wallet: validation.wallet, perProduct: readiness?.perProduct })
+        .filter((n) => !(n.kind === "used_up" && (statedAbove[n.product] ?? 1) <= 0)),
+    ));
+  }
 
   // ─── (b) Next action for this state ───────────────────────────────────────
   if (state === "not_set") {

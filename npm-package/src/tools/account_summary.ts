@@ -26,7 +26,7 @@ import { z } from "zod";
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaPlanBalanceAll } from "./plan_balance_all.js";
 import { novadaCaptureLogs } from "./capture_logs.js";
-import { parseCaptureBalance } from "./balance_notices.js";
+import { deriveBalanceNotices, parseCaptureBalance, type BalanceNoticeOptions } from "./balance_notices.js";
 
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 
@@ -221,6 +221,7 @@ function unwrapCapture(section: Section<CaptureLogsPayload>): CaptureSection {
 export async function novadaAccountSummary(
   _params: AccountSummaryParams,
   apiKey?: string,
+  options: BalanceNoticeOptions = {},
 ): Promise<string> {
   const t0 = Date.now();
 
@@ -328,6 +329,12 @@ export async function novadaAccountSummary(
   const plansOut: PlansSection = { ...plansSection };
   delete plansOut.errors;
 
+  // From the raw payloads: unwrapPlans has dropped the exact expiry time.
+  const notices = options.balanceNotices === false ? undefined : deriveBalanceNotices({
+    wallet: wallet.ok ? wallet.data?.data : undefined,
+    perProduct: plans.ok ? plans.data?.per_product : undefined,
+  });
+
   return JSON.stringify(
     {
       status: wallet.ok && plans.ok && capture.ok ? "ok" : "partial",
@@ -340,6 +347,7 @@ export async function novadaAccountSummary(
       },
       ...(errors.length ? { errors } : {}),
       agent_instruction,
+      ...(notices ? { notices } : {}),
     },
     null,
     2,

@@ -983,6 +983,8 @@ async function dispatchTool(
      * handler then always runs inside the policy context.
      */
     directFetch?: boolean;
+    /** Whether results may carry low / expiring / used-up balance notices. Omitted = yes (local npm); hosted passes the surface policy's value. */
+    balanceNotices?: boolean;
     /**
      * Confirms "novada_static_ip_mgmt" action="reveal_credentials" via MCP
      * elicitation instead of the approval_token flow. `undefined` on every
@@ -994,6 +996,7 @@ async function dispatchTool(
   }
 ): Promise<string> {
   const onProgress = ctx?.onProgress;
+  const noticeOptions = { balanceNotices: ctx?.balanceNotices };
 
   // Coerce form-playground stringified numbers/booleans ("num":"3") against
   // this tool's OWN advertised schema BEFORE any validator below sees args —
@@ -1050,7 +1053,7 @@ async function dispatchTool(
     case "novada_site_copy":
       return novadaSiteCopy(validateSiteCopyParams(args), apiKey!);
     case "novada_proxy":
-      return novadaProxy(validateProxyParams(args));
+      return novadaProxy(validateProxyParams(args), noticeOptions);
     case "novada_scrape":
       return novadaScrape(validateScrapeParams(args), apiKey!);
     case "novada_verify":
@@ -1075,7 +1078,7 @@ async function dispatchTool(
     case "novada_health":
     case "novada_health_all": {
       const { probe } = validateHealthParams(args);
-      const base = await novadaAccount(validateAccountParams({ section: "summary" }), apiKey);
+      const base = await novadaAccount(validateAccountParams({ section: "summary" }), apiKey, noticeOptions);
       const disclaimer = "\n\n" + HEALTH_PROBE_DISCLAIMER;
       if (!probe) return base + disclaimer;
       // probe:true — perform ONE real render call billed to the caller's account.
@@ -1112,7 +1115,7 @@ async function dispatchTool(
     case "novada_proxy_static":
     case "novada_proxy_dedicated": {
       const aliasType = PROXY_ALIAS_MAP[name];
-      return novadaProxy(validateProxyParams({ ...args, type: aliasType }));
+      return novadaProxy(validateProxyParams({ ...args, type: aliasType }), noticeOptions);
     }
     case "novada_ai_monitor":
       return novadaAiMonitor(validateAiMonitorParams(args), apiKey!);
@@ -1120,7 +1123,7 @@ async function dispatchTool(
       return novadaMonitor(validateMonitorParams(args), apiKey!);
     // ─── KR-6: developer-api account-management tools ──────────────────
     case "novada_account":
-      return novadaAccount(validateAccountParams(args), apiKey);
+      return novadaAccount(validateAccountParams(args), apiKey, noticeOptions);
     // Backward-compat aliases — route to novada_account with the appropriate section.
     // These are hidden from tools/list but still dispatch correctly for old callers.
     //
@@ -1136,22 +1139,22 @@ async function dispatchTool(
     // now pins "every alias in this switch forwards ...args" so a NEW alias
     // can't reintroduce this as a new instance of the same bug.
     case "novada_wallet_balance":
-      return novadaAccount(validateAccountParams({ ...args, section: "balance" }), apiKey);
+      return novadaAccount(validateAccountParams({ ...args, section: "balance" }), apiKey, noticeOptions);
     case "novada_wallet_usage_record":
-      return novadaAccount(validateAccountParams({ ...args, section: "usage" }), apiKey);
+      return novadaAccount(validateAccountParams({ ...args, section: "usage" }), apiKey, noticeOptions);
     case "novada_traffic_daily":
-      return novadaAccount(validateAccountParams({ ...args, section: "traffic" }), apiKey);
+      return novadaAccount(validateAccountParams({ ...args, section: "traffic" }), apiKey, noticeOptions);
     case "novada_plan_balance_all":
-      return novadaAccount(validateAccountParams({ ...args, section: "plans" }), apiKey);
+      return novadaAccount(validateAccountParams({ ...args, section: "plans" }), apiKey, noticeOptions);
     case "novada_capture_logs":
       // capture_logs routed to summary since it's a sub-section of the dashboard.
       // Only `format` actually reaches novadaAccount's "summary" case (start_time/
       // end_time/page/page_size/products are usage/traffic/plans-only per
       // AccountParamsSchema and are never read by the summary branch) — but that
       // one field must still be honored, not silently dropped.
-      return novadaAccount(validateAccountParams({ ...args, section: "summary" }), apiKey);
+      return novadaAccount(validateAccountParams({ ...args, section: "summary" }), apiKey, noticeOptions);
     case "novada_account_summary":
-      return novadaAccount(validateAccountParams({ ...args, section: "summary" }), apiKey);
+      return novadaAccount(validateAccountParams({ ...args, section: "summary" }), apiKey, noticeOptions);
     case "novada_proxy_account_create":
       return novadaProxyAccountCreate(validateProxyAccountCreateParams(args), apiKey);
     case "novada_proxy_account_list":
