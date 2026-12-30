@@ -31,11 +31,22 @@ export function mbToHuman(mb: number): string {
 
 /**
  * The Capture (scraping credits) balance, from either shape: the live API returns a bare number;
- * `{ balance: <number> }` is accepted too. Undefined = not a readable balance.
+ * `{ balance: <number> }` is accepted too. Undefined = not a readable balance, a negative bare number
+ * included: the API is not known to send one, so it is no ground for "Capture is 0, top up".
  */
 export function parseCaptureBalance(raw: unknown): number | undefined {
+  if (typeof raw === "number" && raw < 0) return undefined;
   const value = raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>).balance : raw;
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * The Capture balance for the notices. Only a bare 0 goes through plan_balance_all's zero check, so an
+ * empty balance in any other shape is unconfirmed, and an unconfirmed zero is no reason to ask for money.
+ */
+function captureForNotice(raw: unknown): number | undefined {
+  const credits = parseCaptureBalance(raw);
+  return credits !== undefined && credits <= 0 && raw !== 0 ? undefined : credits;
 }
 
 const balanceField = (raw: unknown): number | undefined => {
@@ -109,7 +120,7 @@ const BALANCE_RULES: readonly AmountRule[] = [
   trafficRule("datacenter", "Rotating datacenter proxy traffic"),
   {
     product: "capture", label: "Scraping credits", verb: "are", unit: "credits",
-    read: parseCaptureBalance,
+    read: captureForNotice,
     decimals: 2,
     show: (credits) => `${showPositive(credits, 2)} credits`,
     lowBelow: CAPTURE_LOW_CREDITS,

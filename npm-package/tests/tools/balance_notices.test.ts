@@ -17,7 +17,7 @@ vi.mock("../../src/tools/proxy_verify.js", async (importOriginal) => ({
 }));
 
 import { devApiParallel, devApiPost } from "../../src/_core/developer_api.js";
-import { deriveBalanceNotices, parseCaptureBalance } from "../../src/tools/balance_notices.js";
+import { deriveBalanceNotices, hasBalanceReading, parseCaptureBalance } from "../../src/tools/balance_notices.js";
 import { novadaAccount, validateAccountParams } from "../../src/tools/account.js";
 import { novadaSetup } from "../../src/tools/setup.js";
 import { novadaProxy } from "../../src/tools/proxy.js";
@@ -109,8 +109,8 @@ describe("scraping credits and wallet", () => {
     }
   });
   it("parseCaptureBalance reads the live bare number and the object shape, nothing else", () => {
-    expect([12.5, 0, { balance: 3 }, "12", { balance: "3" }, {}, null, undefined, NaN].map(parseCaptureBalance))
-      .toEqual([12.5, 0, 3, undefined, undefined, undefined, undefined, undefined, undefined]);
+    expect([12.5, 0, { balance: 3 }, -1, "12", { balance: "3" }, {}, null, undefined, NaN].map(parseCaptureBalance))
+      .toEqual([12.5, 0, 3, undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
   });
 });
 
@@ -122,6 +122,9 @@ describe("unread data never yields a notice", () => {
     ["null balance", { residential: ok(null) }],
     ["string balance", { residential: ok({ balance: "0", expire_time: String(NOW_S + 1) }) }],
     ["unverified Capture", { capture: ok(0, { balance_unverified: true }) }],
+    ["Capture 0 in an object (skips the zero check)", { capture: ok({ balance: 0 }) }],
+    ["negative Capture (skips the zero check)", { capture: ok(-1) }],
+    ["negative Capture in an object", { capture: ok({ balance: -1 }) }],
     ["mobile 0/0", { mobile: ok({ balance: 0, times: 0, total: 0, used: 0 }) }],
     ["mobile with a balance", { mobile: ok({ balance: GB, times: 1, total: 100, used: 99 }) }],
     ["mobile used up", { mobile: ok({ balance: 0, times: 1, total: 100, used: 100 }) }],
@@ -138,6 +141,10 @@ describe("unread data never yields a notice", () => {
 });
 
 describe("static ISP", () => {
+  it("an account without static IPs was read; a reply that does not say so was not", () => {
+    const read = (page: unknown) => hasBalanceReading({ perProduct: { static: ok({ raw: page }) } });
+    expect([{ list: null, total: 0 }, { list: [], total: 0 }, { list: null, total: 4 }, {}].map(read)).toEqual([true, true, false, false]);
+  });
   it("counts the IPs inside the window whose auto-renew is off, and names the earliest date", () => {
     const list = [
       ip(NOW_S + 70 * HOUR, 0), ip(NOW_S + 50 * HOUR, 0), ip(NOW_S + 72 * HOUR, 0),
@@ -361,6 +368,16 @@ describe("novada_setup", () => {
     expect(text).toContain("Top up Capture at");
     expect(bullets(text)).toEqual([`- Residential proxy traffic is used up. Tell the user they can add more at ${URL}.`]);
   });
+});
+
+it.each([[{ balance: 0 }], [-1]])("Capture %j: no notice, no zero check, no new top-up text", async (capture) => {
+  const zeroCheck = () => vi.mocked(devApiPost).mock.calls.filter(([path]) => path === "/v1/capture/get_balance");
+  serve({ ...HEALTHY, capture: capture as never });
+  expect(await account("summary", "card")).not.toContain("Notices");
+  const setup = await novadaSetup({}, KEY);
+  expect(setup).not.toContain("Notices");
+  if (capture === -1) expect(setup).toContain("Capture balance: unavailable right now");
+  expect(zeroCheck()).toHaveLength(0);
 });
 
 describe("novada_proxy", () => {
