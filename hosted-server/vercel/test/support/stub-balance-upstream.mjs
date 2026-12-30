@@ -4,7 +4,9 @@
  * $BALANCE_SCENARIO_FILE (re-read on every request, so one server serves every scenario) and
  * appends one line per upstream request to $UPSTREAM_LOG: "<path> <status filter if any>".
  * The scraper API answers with one inline record, or "Insufficient balance" when the request mentions
- * "no-balance", or a server error when it mentions "search-down". Nothing leaves the machine: any other host is refused. Shapes are the live API's, values are
+ * "no-balance", a server error when it mentions "search-down", or a code no table knows for "unknown-code". Web
+ * Unblocker (page render) refuses for the balance when the page URL contains "no-balance". Page fetches
+ * themselves are answered with 403. Nothing leaves the machine: any other host is refused. Shapes are the live API's, values are
  * synthetic. The clock is FROZEN at BALANCE_NOW so two captures can be compared byte for byte.
  * Test support only.
  */
@@ -76,17 +78,19 @@ function answer(path, body) {
 function scrape(body) {
   if (body.includes("no-balance")) return { status: 200, data: { code: 11004, msg: "Insufficient balance", data: null } };
   if (body.includes("search-down")) return { status: 200, data: { code: 500, msg: "server error", data: null } };
+  if (body.includes("unknown-code")) return { status: 200, data: { code: 99999, msg: "something new", data: null } };
   const json = [{ spider_code: 200, rest: { organic_results: [{ title: "Example", url: "https://example.com/a", description: "Example text" }] } }];
   return ok({ code: 200, msg: "success", data: { json, task_id: "t1" } });
 }
 
 axios.defaults.adapter = async (config) => {
   const url = new URL(String(config.url));
+  if (url.hostname === "blocked.example.com") return Promise.reject(new axios.AxiosError("Request failed with status code 403", "ERR_BAD_REQUEST", config, {}, { status: 403, statusText: "", headers: {}, config, data: "Forbidden" }));
   if (!/(^|\.)novada\.com$/.test(url.hostname)) throw new Error(`stub: ${url.hostname} refused — tests run offline`);
   const body = config.data ? Buffer.from(config.data).toString("utf8") : "";
   const status = url.pathname === "/v1/static_house/list" ? ` status=${STATIC_STATUS_RE.exec(body)?.[1]}` : "";
   log(url.pathname + status);
-  const a = url.hostname === "scraper.novada.com" ? scrape(body) : answer(url.pathname, body);
+  const a = ["scraper.novada.com", "webunlocker.novada.com"].includes(url.hostname) ? scrape(body) : answer(url.pathname, body);
   return { status: a.status, statusText: String(a.status), headers: { "content-type": "application/json" }, config, request: {}, data: a.data };
 };
 

@@ -5,7 +5,7 @@
  * (WRITE_BALANCE_BASE=1), with a frozen clock and a stubbed account API. It holds, per surface,
  * tool call and account state: the result content and the upstream requests that were made.
  *   - openai: results equal the base byte for byte, except the two Capture-zero corrections, the
- *     traffic amounts and the one result with no credits left below, each pinned with its old and new text.
+ *     traffic amounts and the results with no credits left below, each pinned with its old and new text.
  *   - claude: results equal the base byte for byte.
  *   - default: the notices appear; the account tools' upstream requests are the base's, in the same
  *     order. A tool that spends scraping credits makes one extra Capture read per key per hour.
@@ -36,7 +36,9 @@ const CALLS = {
 /** Calls whose answer does not depend on the account state: run in the "healthy" state only. */
 const ONCE = {
   openai: [acct("traffic", "card"), acct("traffic", "json"), ["novada_proxy_account_list", { product: "1" }],
-    ["novada_ai_monitor", { brand: "no-balance" }], ["novada_ai_monitor", { brand: "search-down" }]],
+    ["novada_ai_monitor", { brand: "no-balance" }], ["novada_ai_monitor", { brand: "search-down" }],
+    ["novada_research", { question: "no-balance example" }], ["novada_research", { question: "search-down example" }], ["novada_search", { query: "no-balance example" }],
+    ["novada_extract", { url: "https://blocked.example.com/no-balance", render: "render" }], ["novada_crawl", { url: "https://blocked.example.com/no-balance", render: "render" }]],
 };
 const casesOf = (surface, scenario) => [...CALLS[surface], ...(scenario === "healthy" ? ONCE[surface] ?? [] : [])];
 const PATHS = { default: "/mcp", openai: "/mcp", claude: "/claude/mcp" };
@@ -100,8 +102,8 @@ if (WRITE) {
   const UNCHECKED_NOTE = " NOTE: the Capture balance endpoint read 0, but the checks that would confirm it could not run — do NOT report Capture as exhausted or push a top-up; tell the user to verify the real balance at https://dashboard.novada.com.";
   const SNAPSHOT_HINT = "Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.";
   const CAPTURE_ZERO_HINT = "Capture balance is 0.00 — novada_search, novada_scrape (+ every platform scraper), novada_verify, novada_ai_monitor, and the JS-render/Browser escalation inside novada_extract/crawl/research/site_copy/monitor will fail with insufficient funds even though Wallet has 120.50. Wallet and Capture are DIFFERENT ledgers — top up Capture specifically at https://dashboard.novada.com; Wallet funds do not cover it.";
-  const NO_CREDITS = [
-    "Error [INSUFFICIENT_BALANCE]: Scraper search submit error (code 11004): Insufficient balance",
+  const noCredits = (message) => [
+    `Error [INSUFFICIENT_BALANCE]: ${message}`,
     "failure_class: permanent",
     "retry_recommended: false",
     `agent_instruction: "Your Novada balance for this product's ledger is insufficient — the upstream refused the request. Do NOT retry: this is a billing state, not a transient failure; retrying cannot succeed until the balance is topped up.`,
@@ -112,6 +114,7 @@ if (WRITE) {
     '  3. Retry the original call only after the matching ledger shows a positive balance."',
     'detail: "code 11004"',
   ].join("\n");
+  const NO_CREDITS = noCredits("Scraper search submit error (code 11004): Insufficient balance");
   const EXCEPTIONS = {
     // (b) a confirmed Capture 0 (a bare number) now triggers the existing warning
     "openai capture_zero_confirmed novada_account summary json": [[SNAPSHOT_HINT, CAPTURE_ZERO_HINT]],
@@ -132,14 +135,15 @@ if (WRITE) {
   }
 
   /**
-   * Results replaced as a whole. With no scraping credits left, novada_ai_monitor called it a service
-   * issue, in a normal result; it now fails with the error the other credit-spending tools give.
+   * Results replaced as a whole: with no scraping credits left, these tools gave a general failure
+   * (novada_ai_monitor in a normal result). They now fail with the error the other credit-spending
+   * tools give. novada_search is in the same cases and has no row: it already did.
    */
   const REPLACED = {
-    "openai healthy novada_ai_monitor no-balance": {
-      was: "**All 3 searches failed or timed out.** This is a service issue, not a genuine \"0 mentions\" result.",
-      now: { content: [{ type: "text", text: NO_CREDITS }], isError: true },
-    },
+    "openai healthy novada_ai_monitor no-balance": { wasError: false, was: "**All 3 searches failed or timed out.** This is a service issue", now: NO_CREDITS },
+    "openai healthy novada_research no-balance example": { wasError: true, was: "likely a temporary upstream issue", now: NO_CREDITS },
+    "openai healthy novada_extract https://blocked.example.com/no-balance render": { wasError: true, was: "## Extract Failed", now: noCredits("Web Unblocker error (code 11004): Insufficient balance") },
+    "openai healthy novada_crawl https://blocked.example.com/no-balance render": { wasError: true, was: "no pages could be fetched", now: noCredits("Web Unblocker error (code 11004): Insufficient balance") },
   };
 
   /**
@@ -172,8 +176,10 @@ if (WRITE) {
             const want = structuredClone(base[id]);
             assert.ok(want, `no base capture for ${id}`);
             if (REPLACED[id]) {
-              assert.ok(want.result.content[0].text.includes(REPLACED[id].was) && !want.result.isError);
-              want.result = REPLACED[id].now;
+              const { was, wasError, now: text } = REPLACED[id];
+              assert.ok(want.result.content[0].text.includes(was));
+              assert.equal(want.result.isError === true, wasError);
+              want.result = { content: [{ type: "text", text }], isError: true };
             }
             for (const [oldText, newText] of EXCEPTIONS[id] ?? []) {
               assert.equal(want.result.content[0].text.split(oldText).length - 1, 1, `the base has the old text once: ${oldText}`);

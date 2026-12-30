@@ -111,6 +111,7 @@ const SENTRY_SUPPRESS_CODES: ReadonlySet<string> = new Set<string>([
   NovadaErrorCode.INVALID_PARAMS,
   NovadaErrorCode.PRODUCT_UNAVAILABLE,
   NovadaErrorCode.INVALID_API_KEY,
+  NovadaErrorCode.INSUFFICIENT_BALANCE,
   NovadaErrorCode.PROXY_AUTH_FAILURE,
 ]);
 

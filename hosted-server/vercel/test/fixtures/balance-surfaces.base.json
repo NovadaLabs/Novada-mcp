@@ -3573,5 +3573,97 @@
    "/request",
    "/request"
   ]
+ },
+ "openai healthy novada_research no-balance example": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Research Incomplete\n\nAll search queries returned 0 results — likely a temporary upstream issue (timeout, rate-limit, or a query that matched nothing), not an account problem.\n\n**Cannot complete research on:** \"no-balance example\"\n\n**Fix:**\n- Retry this call once — transient search failures usually clear on retry\n- If it persists, run `novada_account(section=\"summary\")` to confirm the Scraper API is active\n\n**Alternatives right now:**\n- Use `novada_extract` with specific URLs you already know\n- Use `novada_map` on a relevant site, then `novada_extract` on discovered pages\n\n## Agent Action\nagent_instruction: status:search_temporarily_failed | action: retry_once; if it persists call novada_account(section=\"summary\") | question_not_answered: true\n\n---\ngateway: usage is billed to your Novada account — balance and charges at dashboard.novada.com"
+    }
+   ],
+   "isError": true
+  },
+  "requests": [
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request"
+  ]
+ },
+ "openai healthy novada_research search-down example": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Research Incomplete\n\nAll search queries returned 0 results — likely a temporary upstream issue (timeout, rate-limit, or a query that matched nothing), not an account problem.\n\n**Cannot complete research on:** \"search-down example\"\n\n**Fix:**\n- Retry this call once — transient search failures usually clear on retry\n- If it persists, run `novada_account(section=\"summary\")` to confirm the Scraper API is active\n\n**Alternatives right now:**\n- Use `novada_extract` with specific URLs you already know\n- Use `novada_map` on a relevant site, then `novada_extract` on discovered pages\n\n## Agent Action\nagent_instruction: status:search_temporarily_failed | action: retry_once; if it persists call novada_account(section=\"summary\") | question_not_answered: true\n\n---\ngateway: usage is billed to your Novada account — balance and charges at dashboard.novada.com"
+    }
+   ],
+   "isError": true
+  },
+  "requests": [
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request",
+   "/request"
+  ]
+ },
+ "openai healthy novada_search no-balance example": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Error [INSUFFICIENT_BALANCE]: Scraper search submit error (code 11004): Insufficient balance\nfailure_class: permanent\nretry_recommended: false\nagent_instruction: \"Your Novada balance for this product's ledger is insufficient — the upstream refused the request. Do NOT retry: this is a billing state, not a transient failure; retrying cannot succeed until the balance is topped up.\n\nAction:\n  1. Top up at https://dashboard.novada.com — note that Wallet and Capture are SEPARATE ledgers: novada_search / novada_scrape / render escalation bill the Capture ledger, so a funded Wallet alone does not unblock them.\n  2. Verify per-product balances with novada_account(section=\"plans\").\n  3. Retry the original call only after the matching ledger shows a positive balance.\"\ndetail: \"code 11004\""
+    }
+   ],
+   "isError": true
+  },
+  "requests": [
+   "/request"
+  ]
+ },
+ "openai healthy novada_extract https://blocked.example.com/no-balance render": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Extract Failed\nurl: https://blocked.example.com/no-balance\n\nError: Web Unblocker error: Insufficient balance\n\n## Agent Hints\n- If the URL returns JSON or binary data, it cannot be extracted as HTML.\n- If the URL is unreachable, check the domain and try novada_map first.\n- render=\"render\" was already attempted for this URL and failed — do not re-send it (see Agent Action below).\n\n## Agent Action\nagent_instruction: status:failed | suggested_fix: the Web Unblocker (render tier) itself failed — do not re-send render=\"render\". Verify the key/entitlement (novada_account section=\"summary\", or https://dashboard.novada.com/overview/web-unblocker/), then try render=\"static\" for a plain fetch, render=\"browser\" with NOVADA_BROWSER_WS configured, or novada_extract(url=\"https://blocked.example.com/no-balance\", format=\"html\") for raw HTML\n\n---\ngateway: usage is billed to your Novada account — balance and charges at dashboard.novada.com"
+    }
+   ],
+   "isError": true
+  },
+  "requests": [
+   "/request"
+  ]
+ },
+ "openai healthy novada_crawl https://blocked.example.com/no-balance render": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Error [URL_UNREACHABLE]: Failed to crawl https://blocked.example.com/no-balance — no pages could be fetched. Check the URL is accessible and try novada_extract on the URL directly to diagnose connectivity.\nfailure_class: transient\nretry_recommended: true\nretry_after_ms: 10000\nagent_instruction: \"The target URL could not be reached. This may be temporary.\n\nAction: Verify the URL is publicly accessible (not localhost, not behind auth, not a PDF redirect).\nRetry: Yes — try once more after a 10-second wait.\nAlternative: Use novada_extract with render=\"render\" (or render=\"browser\") if the URL is protected by anti-bot measures.\"\ndetail: \"no_pages_fetched\""
+    }
+   ],
+   "isError": true
+  },
+  "requests": [
+   "/request"
+  ]
  }
 }
