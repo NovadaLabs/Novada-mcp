@@ -768,6 +768,8 @@ const PAGE_CSS = `
     .key-input { width: 100%; padding: 0.7rem 0.75rem; border: 1px solid #8b869c; border-radius: 10px;
            font: inherit; font-size: 1rem; background: #fff; color: inherit; }
     .key-input[aria-invalid="true"] { border-color: #c0271d; box-shadow: 0 0 0 1px #c0271d; }
+    .masked { -webkit-text-security: disc; text-security: disc; }
+    .masked::placeholder { -webkit-text-security: none; text-security: none; }
     .key-row { position: relative; }
     .key-row .key-input { padding-right: 3rem; }
     .toggle { position: absolute; top: 0; right: 0; bottom: 0; width: 2.75rem; border: 0; border-radius: 10px;
@@ -786,18 +788,31 @@ const PAGE_CSS = `
     .site { text-align: right; font-size: 0.825rem; margin: 0.9rem 0.25rem 0; }`;
 
 /**
- * The consent page's only script: it un-hides the show/hide button and switches the key input
- * between password and text. No network, no storage, never reads the key. The page works without it.
+ * The consent page's only script: it un-hides the show/hide button, which masks and unmasks the
+ * key input. No network, no storage, never reads the key. The page works without it.
+ *
+ * The input is served as type="text" and masked by CSS (.masked), because browsers offer to save
+ * whatever is submitted from a password field as the site's password. In a browser with neither
+ * text-security property the script falls back to a password field; there, with scripts off as
+ * well, the key is visible while it is typed — accepted.
  */
 const CONSENT_SCRIPT = `
 (function () {
   var input = document.getElementById("api_key");
   var button = document.getElementById("toggle_key");
   if (!input || !button) return;
+  var masked = true;
+  var setMask = function () { input.classList.toggle("masked", masked); };
+  var css = window.CSS;
+  if (!(css && css.supports && (css.supports("-webkit-text-security", "disc") || css.supports("text-security", "disc")))) {
+    setMask = function () { input.type = masked ? "password" : "text"; };
+    setMask();
+  }
   button.hidden = false;
   button.addEventListener("click", function () {
-    var show = input.type === "password";
-    input.type = show ? "text" : "password";
+    var show = masked;
+    masked = !masked;
+    setMask();
     button.setAttribute("aria-pressed", show ? "true" : "false");
     button.setAttribute("aria-label", show ? "Hide key" : "Show key");
   });
@@ -916,7 +931,7 @@ export function renderConsentPage(p: {
       <form method="POST" action="/authorize">
         <div class="label-row"><label for="api_key">Your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)}</label><a href="${escapeHtml(NOVADA_KEY_SOURCE.url)}" target="_blank" rel="noopener noreferrer">Get my key ↗</a></div>
         <div class="key-row">
-          <input class="key-input" type="password" id="api_key" name="api_key" placeholder="32-character key" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" autofocus ${inputState}>
+          <input class="key-input masked" type="text" id="api_key" name="api_key" placeholder="32-character key" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" data-bwignore autofocus ${inputState}>
           <button class="toggle" type="button" id="toggle_key" aria-label="Show key" aria-pressed="false" aria-controls="api_key" hidden>${EYE_ICON}</button>
         </div>${errorBlock}
         <p class="hint muted" id="api_key_hint">Find it in your ${escapeHtml(NOVADA_KEY_SOURCE.where)}. Paste it as-is — we'll tidy up extra spaces or quotes.</p>

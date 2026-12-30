@@ -136,7 +136,7 @@ for (const [redirectUri, app, host] of [
     ]) assert.ok(text.includes(t), `missing: ${t}`);
     assert.ok(html.includes(`<span class="app-icon">${app === "Your AI app" ? "A" : app[0]}</span>`));
     const input = html.match(/<input [^>]*name="api_key"[^>]*>/)[0];
-    for (const attr of ['type="password"', 'autocomplete="off"', 'spellcheck="false"', 'autocapitalize="off"', 'autocorrect="off"', " autofocus", 'placeholder="32-character key"']) assert.ok(input.includes(attr), attr);
+    for (const attr of ['class="key-input masked"', 'type="text"', " data-1p-ignore ", 'data-lpignore="true"', " data-bwignore ", 'autocomplete="off"', 'spellcheck="false"', 'autocapitalize="off"', 'autocorrect="off"', " autofocus", 'placeholder="32-character key"']) assert.ok(input.includes(attr), attr);
     assert.ok(!/ required| value=/.test(input), "no required attribute (the server answers an empty submit), no value");
     assert.ok(!html.includes('role="alert"') && !html.includes('aria-invalid="true" '), "no error on first view");
     for (const a of html.match(/<a [^>]*>/g)) assert.ok(a.includes('target="_blank" rel="noopener noreferrer"'), a);
@@ -358,28 +358,50 @@ test("CSP: the consent page has one inline script and script-src is exactly its 
   }
 });
 
-test("toggle: hidden until the script runs; the script only switches the input type and the button's ARIA state", async () => {
+test("toggle: hidden until the script runs; the script only switches the mask and the button's ARIA state", async () => {
   const { html } = await getPage();
   const button = html.match(/<button [^>]*id="toggle_key"[^>]*>/)[0];
   for (const a of ['type="button"', " hidden", 'aria-label="Show key"', 'aria-pressed="false"']) assert.ok(button.includes(a), a);
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.equal(script.split(/\.type\b/).length, 2, "the input's type is touched once, in the fallback");
   // Run it against a stub DOM; any access outside this stub throws.
   const strict = (o, name) => new Proxy(o, {
     get: (t, k) => { if (!(k in t)) throw new Error(`${name}.${String(k)} read`); return t[k]; },
     set: (t, k, v) => { if (!(k in t)) throw new Error(`${name}.${String(k)} written`); t[k] = v; return true; },
   });
-  const attrs = {};
-  let click;
-  const input = strict({ type: "password" }, "input");
-  const btn = strict({ hidden: true, addEventListener: (e, f) => { assert.equal(e, "click"); click = f; }, setAttribute: (k, v) => { attrs[k] = v; } }, "button");
-  const document = strict({ getElementById: (id) => ({ api_key: input, toggle_key: btn })[id] ?? null }, "document");
-  runInNewContext(script, { document });
-  assert.equal(btn.hidden, false);
-  assert.equal(input.type, "password", "still hidden until clicked");
-  click();
-  assert.deepEqual([input.type, attrs], ["text", { "aria-pressed": "true", "aria-label": "Hide key" }]);
-  click();
-  assert.deepEqual([input.type, attrs], ["password", { "aria-pressed": "false", "aria-label": "Show key" }]);
+  const supporting = (...props) => ({ supports: (p, v) => v === "disc" && props.includes(p) });
+  for (const [label, css, cssMask] of [
+    ["-webkit-text-security", supporting("-webkit-text-security"), true], ["text-security", supporting("text-security"), true],
+    ["neither property", supporting(), false], ["no CSS.supports", {}, false], ["no CSS object", undefined, false],
+  ]) {
+    const attrs = {};
+    const classes = new Set(["key-input", "masked"]);
+    let click;
+    const target = { type: "text", classList: { toggle: (c, on) => { if (on) classes.add(c); else classes.delete(c); } } };
+    const btn = strict({ hidden: true, addEventListener: (e, f) => { assert.equal(e, "click"); click = f; }, setAttribute: (k, v) => { attrs[k] = v; } }, "button");
+    const document = strict({ getElementById: (id) => ({ api_key: strict(target, "input"), toggle_key: btn })[id] ?? null }, "document");
+    runInNewContext(script, { document, window: { CSS: css } });
+    const state = () => [target.type, classes.has("masked")];
+    const [hidden, shown] = cssMask ? [["text", true], ["text", false]] : [["password", true], ["text", true]];
+    assert.equal(btn.hidden, false, label);
+    assert.deepEqual(state(), hidden, `${label}: masked until clicked`);
+    click();
+    assert.deepEqual([state(), attrs], [shown, { "aria-pressed": "true", "aria-label": "Hide key" }], label);
+    click();
+    assert.deepEqual([state(), attrs], [hidden, { "aria-pressed": "false", "aria-label": "Show key" }], label);
+  }
+});
+
+test("key field: never a password field in the served HTML, masked by CSS, in every state on both endpoints", async () => {
+  for (const resource of [undefined, SURFACE_RESOURCE]) {
+    const pages = [(await getPage({ resource })).html];
+    for (const [, value, verdict] of ERROR_ROWS) pages.push((await submit(value, { resource, deps: makeDeps(verdict) })).html);
+    for (const html of pages) {
+      assert.doesNotMatch(html, /type\s*=\s*["']?password/i);
+      assert.match(html, /<input class="key-input masked" type="text" id="api_key" name="api_key" /);
+      assert.match(html, /\.masked \{ -webkit-text-security: disc; text-security: disc; \}/);
+    }
+  }
 });
 
 // ─── Success page (native-app redirects only) ────────────────────────────────
