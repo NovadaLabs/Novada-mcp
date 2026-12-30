@@ -184,8 +184,8 @@ test.before(() => {
   JOBS = parseJobs(raw);
 });
 
-test("ci.yml structure: exactly the two expected jobs exist (build, distribution)", () => {
-  assert.deepEqual(Object.keys(JOBS).sort(), ["build", "distribution"]);
+test("ci.yml structure: exactly the three expected jobs exist (build, distribution, docker-image)", () => {
+  assert.deepEqual(Object.keys(JOBS).sort(), ["build", "distribution", "docker-image"]);
 });
 
 test("ci.yml structure: the 'build' job no longer contains ANY distribution step — restored to its exact pre-brief-J shape", () => {
@@ -236,9 +236,9 @@ test("GitHub Actions semantics simulation: a hypothetical failing product step (
   assert.deepEqual(ran, ["Setup Node.js ${{ matrix.node-version }}", "Install dependencies", "Build"], "a real failure must still stop later steps IN THE SAME JOB — the fix only isolates CROSS-job skipping, not normal within-job fail-fast semantics");
 });
 
-test("ci.yml structure (brief-L L4): neither 'build' nor 'distribution' declares a job-level `needs:` key — the two-job split stays genuinely independent/parallel, not sequential", () => {
+test("ci.yml structure (brief-L L4): none of 'build', 'distribution', 'docker-image' declares a job-level `needs:` key — the jobs stay genuinely independent/parallel, not sequential", () => {
   const jobKeys = parseJobTopLevelKeys(readFileSync(CI_YML_PATH, "utf8"));
-  for (const jobName of ["build", "distribution"]) {
+  for (const jobName of ["build", "distribution", "docker-image"]) {
     assert.ok(jobKeys[jobName], `expected a parsed job named "${jobName}"`);
     assert.ok(
       !jobKeys[jobName].has("needs"),

@@ -473,7 +473,7 @@ is scoped to the throwaway `/tmp/verify-copy` copy only, precisely so this verif
 can never itself commit or stage anything in the repository you're actually working in.
 
 **CI job layout (brief-K K3, 2026-10-15):** `.github/workflows/ci.yml` runs this as TWO
-independent jobs, not two steps in one job — `build` (checkout, install, build, `npm run
+independent jobs, not two steps in one job (a third job, `docker-image`, builds the Docker image and is unrelated to this gate) — `build` (checkout, install, build, `npm run
 test:coverage`, `npm run lint` — its EXACT pre-brief-J shape, no distribution step in it at all)
 and `distribution` (its own checkout/install/build, then `Distribution tests` then `Distribution
 gate`, running in parallel with `build`, no `needs:` between them). Before this fix, both
