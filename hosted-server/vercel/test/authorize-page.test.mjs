@@ -20,6 +20,8 @@ const CURSOR_CB = "cursor://anysphere.cursor-mcp/oauth/callback";
 const LOOPBACK_CB = "http://localhost:4747/cb";
 const OTHER_CB = "https://evil.example/cb";
 const HOST = "https://mcp.novada.com";
+const LOCAL_LINE = "This app says it runs on this computer. Continue only if you just started connecting from it.";
+const LOCAL_FOOTER = "After connecting you'll go back to the app on this computer. Never share the address of the page that opens next.";
 const SURFACE_RESOURCE = `${HOST}/claude/mcp`;
 
 function makeDeps(verdict = { valid: true, verified: true }) {
@@ -128,7 +130,7 @@ for (const [redirectUri, app, host] of [
     const aboveForm = html.slice(0, html.indexOf("<form"));
     assert.equal(aboveForm.includes(`It will send you back to <strong>${host}</strong>.`), redirectUri === OTHER_CB);
     assert.equal(aboveForm.includes("<strong>"), redirectUri === OTHER_CB);
-    assert.equal(aboveForm.includes('<p class="muted center">An app on this computer.</p>'), redirectUri === LOOPBACK_CB);
+    assert.equal(aboveForm.includes(`<p class="muted center">${LOCAL_LINE}</p>`), redirectUri === LOOPBACK_CB);
     assert.ok(!visible(html).includes("cursor://") && !visible(html).includes("localhost"), "no app or loopback address in the visible text");
     const text = visible(html);
     for (const t of [
@@ -139,7 +141,7 @@ for (const [redirectUri, app, host] of [
     ]) assert.ok(text.includes(t), `missing: ${t}`);
     assert.ok(html.includes(`<span class="app-icon">${app === "Your AI app" ? "A" : app[0]}</span>`));
     const input = html.match(/<input [^>]*name="api_key"[^>]*>/)[0];
-    for (const attr of ['class="key-input masked"', 'type="text"', " data-1p-ignore ", 'data-lpignore="true"', " data-bwignore ", 'autocomplete="off"', 'spellcheck="false"', 'autocapitalize="off"', 'autocorrect="off"', " autofocus", 'placeholder="32-character key"']) assert.ok(input.includes(attr), attr);
+    for (const attr of ['class="key-input masked"', 'type="text"', " data-1p-ignore ", 'data-lpignore="true"', " data-bwignore ", 'data-gramm="false"', 'writingsuggestions="false"', 'autocomplete="off"', 'spellcheck="false"', 'autocapitalize="off"', 'autocorrect="off"', " autofocus", 'placeholder="32-character key"']) assert.ok(input.includes(attr), attr);
     assert.ok(!/ required| value=/.test(input), "no required attribute (the server answers an empty submit), no value");
     assert.ok(!html.includes('role="alert"') && !html.includes('aria-invalid="true" '), "no error on first view");
     for (const a of html.match(/<a [^>]*>/g)) assert.ok(a.includes('target="_blank" rel="noopener noreferrer"'), a);
@@ -613,13 +615,13 @@ const page = (redirectUri, clientName, extra = {}) => oauth.renderConsentPage({
   redirectUri, clientName, clientId: "c", codeChallenge: RFC_CHALLENGE, codeChallengeMethod: "S256", appHostRules: APP_LABEL_HOST_RULES, ...extra,
 });
 
-test("local app: named by its own cleaned name, with 'An app on this computer.'; the address only in the footer's title", async () => {
+test("local app: named by its own cleaned name, with the 'says it runs on this computer' line; the address only in the footer's title", async () => {
   for (const redirectUri of LOCAL) {
     const { res, html } = await getPage({ redirectUri, clientName: "Visual Studio Code" });
     assert.equal(res.status, 200);
     const text = visible(html);
-    for (const t of ["Connect Visual Studio Code to Novada", "Visual Studio Code will use your Novada account to search the web", "An app on this computer.",
-      "After connecting you'll go back to the app on this computer."]) assert.ok(text.includes(t), t);
+    for (const t of ["Connect Visual Studio Code to Novada", "Visual Studio Code will use your Novada account to search the web", LOCAL_LINE,
+      LOCAL_FOOTER]) assert.ok(text.includes(t), t);
     assert.ok(html.includes('<button class="primary" type="submit">Connect Visual Studio Code</button>'));
     assert.ok(html.includes('<span class="app-icon">V</span>'));
     assert.ok(html.includes(`<p class="muted center last" title="${new URL(redirectUri).host}">After connecting`));
@@ -640,17 +642,17 @@ test("local app: name clean-up, 40-character cap, icon letter, and the unnamed f
   }
   for (const name of [undefined, "", "  ", "\u200b\u202e", "“”"]) {
     const html = page(LOCAL[1], name);
-    assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>") && html.includes('<p class="muted center">An app on this computer.</p>'), JSON.stringify(name));
-    assert.ok(visible(html).includes("Your AI app will use") && visible(html).includes("go back to the app on this computer."));
+    assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>") && html.includes(`<p class="muted center">${LOCAL_LINE}</p>`), JSON.stringify(name));
+    assert.ok(visible(html).includes("Your AI app will use") && visible(html).includes(LOCAL_FOOTER));
     assert.doesNotMatch(visible(html), /localhost|send you back|registered itself/);
   }
 });
 
 test("local app: a self-declared 'Claude' carries the qualifier; Claude itself, by its redirect, does not", () => {
   const local = page(LOCAL[0], "Claude");
-  assert.ok(local.includes("<h1>Connect Claude to Novada</h1>") && local.includes("An app on this computer."));
+  assert.ok(local.includes("<h1>Connect Claude to Novada</h1>") && local.includes(LOCAL_LINE));
   const web = page(CLAUDE_CB, "Zebra");
-  assert.ok(web.includes("<h1>Connect Claude to Novada</h1>") && !web.includes("An app on this computer.") && !web.includes("Zebra"));
+  assert.ok(web.includes("<h1>Connect Claude to Novada</h1>") && !web.includes(LOCAL_LINE) && !web.includes("Zebra"));
 });
 
 test("local app: exactly the redirects registration accepts as loopback — lookalikes never get the self-declared name", () => {
@@ -661,7 +663,7 @@ test("local app: exactly the redirects registration accepts as loopback — look
   ]) {
     const label = oauth.appLabelFor(uri, APP_LABEL_HOST_RULES, "Visual Studio Code");
     assert.deepEqual([label.kind, label.start], ["unknown", "Your AI app"], uri);
-    assert.ok(!page(uri, "Visual Studio Code").includes("An app on this computer."), uri);
+    assert.ok(!page(uri, "Visual Studio Code").includes(LOCAL_LINE), uri);
   }
   // one definition: for plain http, "local" is the same set registration accepts
   for (const uri of [...LOCAL, "http://LOCALHOST/cb", "http://127.1/cb", "http://127.0.0.2/cb", "http://[::1]/cb", "http://localhost.example.com/", "http://a@localhost/cb"]) {
@@ -672,8 +674,31 @@ test("local app: exactly the redirects registration accepts as loopback — look
 test("local app on the surface endpoint: Novada's own text has none of the banned words", async () => {
   for (const clientName of ["Visual Studio Code", undefined]) {
     const { html } = await getPage({ redirectUri: LOCAL[0], clientName, resource: SURFACE_RESOURCE });
-    assert.ok(visible(html).includes("will use your Novada account to read public web pages. An app on this computer."));
+    assert.ok(visible(html).includes("will use your Novada account to read public web pages. " + LOCAL_LINE));
+    assert.ok(visible(html).includes(LOCAL_FOOTER));
     assert.doesNotMatch(html, SURFACE_BANNED);
+  }
+});
+
+test("local app: a name that starts with Novada is not used (any case, leading space, compatibility spelling); one that mentions it later is", () => {
+  for (const name of ["Novada Security Check", "NOVADA", "  novada helper", "\u200bNovada", "“Novada” support", "Ｎｏｖａｄａ Security", "ⓝⓞⓥⓐⓓⓐ", "𝐍𝐨𝐯𝐚𝐝𝐚 login"]) {
+    const html = page(LOCAL[0], name);
+    assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>") && html.includes(">Connect your AI app</button>"), name);
+    assert.ok(visible(html).includes(LOCAL_LINE) && visible(html).includes(LOCAL_FOOTER), name);
+    assert.ok(!html.includes(oauth.escapeHtml(name.trim())), `${name} is nowhere on the page`);
+  }
+  for (const name of ["Claude Code (novada)", "My novada client", "Nova"]) {
+    assert.ok(page(LOCAL[0], name).includes(`<h1>Connect ${name} to Novada</h1>`), name);
+  }
+});
+
+test("the page never asserts that an app is on this computer; only loopback pages carry the warning", async () => {
+  for (const redirectUri of [CLAUDE_CB, CHATGPT_CB, CURSOR_CB, OTHER_CB, ...LOCAL]) {
+    for (const extra of [{}, { error: "empty" }]) {
+      const html = page(redirectUri, "Some Client", extra);
+      assert.doesNotMatch(html, /An app on this computer/);
+      assert.equal(html.includes("Never share the address"), LOCAL.includes(redirectUri), redirectUri);
+    }
   }
 });
 

@@ -716,12 +716,20 @@ const namedApp = (kind: AppKind, name: string): AppLabel => {
 
 const LOCAL_NAME_DISPLAY_CHARS = 40;
 
+/** A self-declared name that opens with our own would make the page read as if Novada itself asked
+ *  ("Connect Novada Security Check"). "Starts with", not "contains": clients commonly add the server's
+ *  name after their own — "Claude Code (novada)" — and those names are honest and useful. NFKC folds
+ *  full-width and other compatibility spellings. */
+const claimsToBeNovada = (name: string): boolean => name.normalize("NFKC").trimStart().toLowerCase().startsWith("novada");
+
 /**
  * The app the consent page names. The redirect URI — where the code really goes — decides; the
  * https host is compared exactly, port included, and a native-app callback takes its row's
  * `client`. client_name is self-declared at registration (any client can call itself "Claude"), so
- * it names the app in ONE case only: a loopback redirect, where the code reaches nothing but a
- * program on the user's own computer, and the page then says "An app on this computer".
+ * it names the app in ONE case only: a loopback redirect, where the code is sent to the user's own
+ * computer. Even that proves nothing about the app: anyone can register a loopback redirect and
+ * send the link, and when no program listens there the code stays in the address bar, ready to be
+ * asked for. So the page only reports what the app says, and warns against sharing that address.
  */
 export function appLabelFor(validatedRedirectUri: string, hostRules: readonly AppHostRule[] = [], clientName = ""): AppLabel {
   try {
@@ -730,7 +738,7 @@ export function appLabelFor(validatedRedirectUri: string, hostRules: readonly Ap
     if (native) return namedApp("native", native.client);
     if (isLoopbackRedirect(url)) {
       const name = displayClientName(clientName, LOCAL_NAME_DISPLAY_CHARS);
-      return name ? namedApp("local", name) : unnamedApp("local");
+      return name && !claimsToBeNovada(name) ? namedApp("local", name) : unnamedApp("local");
     }
     const row = url.protocol === "https:" ? hostRules.find((r) => r.hosts.includes(url.host)) : undefined;
     return row ? namedApp("web", row.label) : unnamedApp("unknown");
@@ -937,7 +945,7 @@ export function renderConsentPage(p: {
   // An app no table recognises: where the code goes is the only trustworthy fact about it.
   const destination = app.kind === "unknown" ? ` It will send you back to <strong>${redirectHost}</strong>.` : "";
   const declaredName = app.kind === "unknown" ? displayClientName(p.clientName ?? "", QUOTED_NAME_DISPLAY_CHARS) : "";
-  const aboutApp = app.kind === "local" ? "An app on this computer."
+  const aboutApp = app.kind === "local" ? "This app says it runs on this computer. Continue only if you just started connecting from it."
     : declaredName ? `This app registered itself as “${escapeHtml(declaredName)}”.`
     : "";
   const aboutLine = aboutApp ? `\n      <p class="muted center">${aboutApp}</p>` : "";
@@ -945,7 +953,7 @@ export function renderConsentPage(p: {
     web: `>After connecting you'll go back to ${redirectHost}.`,
     unknown: `>After connecting you'll go back to ${redirectHost}.`,
     native: `>After connecting you'll go back to the ${appMid} app.`,
-    local: ` title="${redirectHost}">After connecting you'll go back to the app on this computer.`,
+    local: ` title="${redirectHost}">After connecting you'll go back to the app on this computer. Never share the address of the page that opens next.`,
   };
   const errorBlock = p.error
     ? `\n        <p class="error" id="api_key_error" role="alert">${escapeHtml(CONSENT_ERROR_TEXT[p.error])}</p>`
@@ -961,7 +969,7 @@ export function renderConsentPage(p: {
       <form method="POST" action="/authorize">
         <div class="label-row"><label for="api_key">Your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)}</label><a href="${escapeHtml(NOVADA_KEY_SOURCE.url)}" target="_blank" rel="noopener noreferrer">Get my key ↗</a></div>
         <div class="key-row">
-          <input class="key-input masked" type="text" id="api_key" name="api_key" placeholder="32-character key" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" data-bwignore autofocus ${inputState}>
+          <input class="key-input masked" type="text" id="api_key" name="api_key" placeholder="32-character key" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" data-bwignore data-gramm="false" writingsuggestions="false" autofocus ${inputState}>
           <button class="toggle" type="button" id="toggle_key" aria-label="Show key" aria-pressed="false" aria-controls="api_key" hidden>${EYE_ICON}</button>
         </div>${errorBlock}
         <p class="hint muted" id="api_key_hint">Find it in your ${escapeHtml(NOVADA_KEY_SOURCE.where)}. Paste it as-is — we'll tidy up extra spaces or quotes.</p>
