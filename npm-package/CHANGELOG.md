@@ -6,6 +6,12 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+---
+
+## [0.9.61] — 2026-12-30
+
+The search, scrape, brand-monitoring and fact-checking tools now say when your scraping credits are running low, and a call that gets nothing done because they are used up says so instead of advising a retry. Traffic is shown in decimal units, as plans are sold, so a 10 GB plan reads 10.0 GB; the wallet no longer gets a "running low" or "used up" notice. Tool names and counts are unchanged.
+
 ### Added
 - **Tools that spend scraping credits say when the credits are running low (local and hosted `/mcp`).** `novada_search`, `novada_scrape`, the dedicated `novada_scrape_*` tools, `novada_ai_monitor` and `novada_verify` add one line after their result when fewer than 10 are left, with the amount and a link. It is a separate text block, so a JSON result still parses.
   - To know the balance they read it at most once per hour per API key; every other call makes the same requests as before. The read runs beside the tool and can hold a finished result for at most half a second. If it fails or takes too long there is no line, and the next read is an hour later. On the hosted server the hour is kept in the shared store; when the store does not answer, the balance is not read. The local server keeps it in the memory of its process: a restart starts it again, and two clients that each run the local server with the same key each make their own read.
