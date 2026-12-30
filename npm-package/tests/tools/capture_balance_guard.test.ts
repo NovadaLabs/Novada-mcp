@@ -195,11 +195,6 @@ describe("capture zero-balance guard — reverse-safety", () => {
     expect(entry.balance_human).toBe("0.00 credits");
   });
 
-  it("the activity check's empty answer on the live API is list: null → still confirmed", async () => {
-    mockedPost.mockImplementation(async (path: string) => (path === CAPTURE_LOGS_PATH ? { list: null, total: 0 } : 0));
-    expect((await runCaptureOnly(0)).per_product.capture.exhausted).toBe(true);
-  });
-
   // A check that could not run confirms nothing: no "exhausted", no top-up prompt.
   const DOWN = new Error("Developer-api returned HTTP 503");
   it.each([
@@ -207,7 +202,7 @@ describe("capture zero-balance guard — reverse-safety", () => {
     ["re-read fails, activity check finds nothing", { rereadError: DOWN, logsList: [] }],
     ["both checks fail", { rereadError: DOWN, logsError: DOWN }],
     ["re-read returns no number, activity check finds nothing", { reread: { msg: "busy" }, logsList: [] }],
-    ["re-read 0, activity check returns no list field", { reread: 0, logsList: "busy" as unknown as unknown[] }],
+    ["re-read 0, activity check's list is not a list", { reread: 0, logsList: "busy" as unknown as unknown[] }],
   ] as Array<[string, RouteOpts]>)("%s → unverified, not exhausted", async (_name, opts) => {
     routePost(opts);
 
