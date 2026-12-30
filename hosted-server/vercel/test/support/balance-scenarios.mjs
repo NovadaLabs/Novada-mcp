@@ -59,4 +59,7 @@ export const SCENARIOS = {
   capture_zero_reread_failed: { ...healthy, capture: 0, captureReread: "fail", captureLogs: [] },
   capture_zero_activity_failed: { ...healthy, capture: 0, captureLogs: "fail" },
   capture_zero_both_failed: { ...healthy, capture: 0, captureReread: "fail", captureLogs: "fail" },
+  /** Shapes the live API has not been seen to send; they do not go through the zero check. */
+  capture_zero_object: { ...healthy, capture: { balance: 0 }, captureLogs: [] },
+  capture_negative: { ...healthy, capture: -1, captureLogs: [] },
 };

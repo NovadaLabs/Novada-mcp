@@ -145,6 +145,15 @@ if (WRITE) {
     }
   });
 
+  test("default: a Capture zero that did not go through the zero check yields no notice", { skip }, async () => {
+    for (const scenario of ["capture_zero_object", "capture_negative"]) {
+      for (const c of [...ACCOUNT_CALLS, ["novada_setup", {}]]) {
+        assert.doesNotMatch(textOf(await call("default", scenario, c)), /Scraping credits/, caseId("default", scenario, c));
+      }
+    }
+    assert.match(textOf(await call("default", "capture_zero_confirmed", acct("plans", "card"))), /Scraping credits are used up/);
+  });
+
   test("default: novada_account, novada_setup and novada_proxy carry the notices; JSON stays JSON", { skip }, async () => {
     const LOW = "Residential proxy traffic is running low: 1.5 GB left. Tell the user they can add more at https://dashboard.novada.com.";
     for (const c of [acct("summary", "card"), acct("plans", "card"), ["novada_setup", {}], ["novada_proxy", { type: "residential", verify: false }]]) {
