@@ -11,6 +11,7 @@
 
 import { devApiPost } from "../_core/developer_api.js";
 import { isToolFailure } from "../_core/errors.js";
+import { aiMonitorAllSearchesFailed } from "./ai_monitor.js";
 import { deriveBalanceNotices, type BalanceNoticeOptions } from "./balance_notices.js";
 import { FLOW_BALANCE_ENDPOINTS } from "./plan_balance_all.js";
 import { LEDGER_TOOL_NAMES } from "./registry.js";
@@ -73,7 +74,7 @@ export function startLowCreditNotice(
   if (options.balanceNotices === false || !apiKey || !CREDIT_TOOLS.has(tool)) return async () => null;
   const read = readLowNotice(apiKey, claimHour);
   return async (result) => {
-    if (isToolFailure(result)) return null;
+    if (isToolFailure(result) || (tool === "novada_ai_monitor" && aiMonitorAllSearchesFailed(result))) return null;
     let timer: NodeJS.Timeout | undefined;
     const giveUp = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), NOTICE_GRACE_MS); });
     try {

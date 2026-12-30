@@ -30,6 +30,16 @@ interface BrandMention {
   /** M6: set when the underlying search failed for an auth reason (invalid key) —
    *  distinct from a transient timeout/service issue. */
   error_class?: "auth" | "transient";
+  /** Set when the search was refused for an insufficient balance: the error itself, so its text can be reported as it is. */
+  balance_error?: NovadaError;
+}
+
+/** The headline of both "every search failed" results below, which are not marked as errors. */
+const ALL_FAILED_RE = /^\*\*All (?:\d+ )?searches failed/m;
+
+/** Whether `result` is a novada_ai_monitor result in which every search failed. */
+export function aiMonitorAllSearchesFailed(result: string): boolean {
+  return ALL_FAILED_RE.test(result);
 }
 
 // ─── Model domains for site-scoped search ────────────────────────────────────
@@ -207,11 +217,16 @@ export async function novadaAiMonitor(params: AiMonitorParams, apiKey: string): 
           ? "Search failed: invalid or missing API key."
           : "Search timed out or failed for this query.",
         error_class: isAuth ? "auth" : "transient",
+        ...(err instanceof NovadaError && err.code === NovadaErrorCode.INSUFFICIENT_BALANCE ? { balance_error: err } : {}),
       };
     }
   }
 
   const mentions = await Promise.all(queryTasks.map(t => runSingleQuery(t)));
+
+  // No credits: not a service issue. Same error as novada_search gives.
+  const balanceError = mentions.find(m => m.balance_error)?.balance_error;
+  if (balanceError && mentions.every(m => m.error_class !== undefined)) throw balanceError;
 
   // Aggregate
   const allCompetitors = [...new Set(mentions.flatMap(m => m.competitor_mentions))];

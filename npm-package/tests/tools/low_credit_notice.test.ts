@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import axios from "axios";
 import { claimInMemory, startLowCreditNotice, NOTICE_GRACE_MS, type ClaimHour } from "../../src/tools/low_credit_notice.js";
 import { toolFailure } from "../../src/_core/errors.js";
+import { novadaAiMonitor } from "../../src/tools/ai_monitor.js";
 import { LEDGER_TOOL_NAMES, TOOL_REGISTRY } from "../../src/tools/registry.js";
 
 const KEY = "sk-test-CREDIT01";
@@ -135,6 +136,23 @@ describe("what is said", () => {
   });
   it("nothing on a result the tool marked as failed", async () => {
     expect(await run(claimInMemory(), { result: toolFailure("## Search unavailable") })).toBeNull();
+  });
+  it("nothing on a novada_ai_monitor result in which every search failed; one that only partly failed keeps it", async () => {
+    const monitor = async (reply: (n: number) => unknown) => {
+      let n = 0;
+      answer = () => reply(n++);
+      const result = await novadaAiMonitor({ brand: "Example", models: ["chatgpt", "claude"] }, KEY);
+      answer = () => ({ code: 0, data: 6.4 });
+      return { result, notice: await run(claimInMemory(), { tool: "novada_ai_monitor", result }) };
+    };
+    const found = { code: 0, data: { code: 200, data: { json: [{ rest: { organic_results: [{ title: "Example", url: "https://example.com", description: "Example is good" }] } }] } } };
+    const down = await monitor(() => ({ code: 500, msg: "server error" }));
+    expect(down.result).toContain("**All 2 searches failed or timed out.**");
+    expect(down.notice).toBeNull();
+    const badKey = await monitor(() => ({ code: 50001, msg: "auth" }));
+    expect(badKey.result).toContain("**All searches failed: invalid or missing API key.**");
+    expect(badKey.notice).toBeNull();
+    expect((await monitor((n) => (n === 0 ? { code: 500 } : found))).notice).toBe(LOW);
   });
   it("switched off, or without a key: the store and the balance are not touched", async () => {
     const claim = vi.fn(() => true);
