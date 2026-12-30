@@ -11,7 +11,7 @@ import { z } from "zod";
 import { devApiParallel, devApiPost, maskCredentials, staticHouseStatusTotal } from "../_core/developer_api.js";
 import { NovadaError } from "../_core/errors.js";
 import { novadaCaptureLogs } from "./capture_logs.js";
-import { mbToHuman, parseCaptureBalance } from "./balance_notices.js";
+import { parseCaptureBalance, trafficToHuman } from "./balance_notices.js";
 // ─── Endpoint table ──────────────────────────────────────────────────────────
 //
 // THE product → flow-ledger table — the single source of truth for every
@@ -81,7 +81,7 @@ export function deriveBalanceEvidence(raw) {
         return { exhausted: b.total > 0 && b.used >= b.total, balance_human: `${b.used}/${b.total} req` };
     }
     if (typeof b.balance === "number") {
-        return { exhausted: b.balance <= 0, balance_human: mbToHuman(b.balance / (1024 * 1024)) };
+        return { exhausted: b.balance <= 0, balance_human: trafficToHuman(b.balance) };
     }
     return {};
 }

@@ -20,7 +20,7 @@ import { novadaWalletUsageRecord } from "./wallet_usage_record.js";
 import { novadaPlanBalanceAll } from "./plan_balance_all.js";
 import { novadaTrafficDaily } from "./traffic_daily.js";
 import { novadaHealth } from "./health.js";
-import { deriveBalanceNotices, hasBalanceReading, mbToHuman, renderNotices } from "./balance_notices.js";
+import { deriveBalanceNotices, hasBalanceReading, renderNotices, trafficToHuman } from "./balance_notices.js";
 import { NovadaError, NovadaErrorCode, sanitizeServerMsg } from "../_core/errors.js";
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 export const AccountParamsSchema = z
@@ -132,6 +132,8 @@ function planIcon(expired, unavailable, isError, exhausted, unverified) {
         return "⚠️ exhausted";
     return "✅ active";
 }
+/** For amounts that arrive in MB. */
+const BYTES_PER_MB = 1e6;
 /**
  * Normalize the polymorphic `balance` field returned by the developer API.
  *
@@ -156,15 +158,15 @@ function extractBalanceInfo(balance) {
     // ── Legacy test-fixture keys (balance_mb / remaining_mb / plan_mb) ──────
     if (typeof b.balance_mb === "number") {
         const mb = b.balance_mb;
-        return { display: mbToHuman(mb), exhausted: mb <= 0 };
+        return { display: trafficToHuman(mb * BYTES_PER_MB), exhausted: mb <= 0 };
     }
     if (typeof b.remaining_mb === "number") {
         const mb = b.remaining_mb;
-        return { display: mbToHuman(mb), exhausted: mb <= 0 };
+        return { display: trafficToHuman(mb * BYTES_PER_MB), exhausted: mb <= 0 };
     }
     if (typeof b.plan_mb === "number") {
         const mb = b.plan_mb;
-        return { display: mbToHuman(mb), exhausted: mb <= 0 };
+        return { display: trafficToHuman(mb * BYTES_PER_MB), exhausted: mb <= 0 };
     }
     // ── 2. Mobile: request-count exhaustion (used >= total) ──────────────────
     // total=0 means unprovisioned/fresh — not exhausted; only flag when total>0 && used>=total
@@ -172,8 +174,7 @@ function extractBalanceInfo(balance) {
         const exhausted = b.total > 0 && b.used >= b.total;
         let display;
         if (typeof b.balance === "number") {
-            const mb = b.balance / (1024 * 1024);
-            display = mb >= 1 ? `${mbToHuman(mb)} (${b.used}/${b.total} req)` : `${b.used}/${b.total} req`;
+            display = b.balance >= BYTES_PER_MB ? `${trafficToHuman(b.balance)} (${b.used}/${b.total} req)` : `${b.used}/${b.total} req`;
         }
         else {
             display = `${b.used}/${b.total} req`;
@@ -183,9 +184,8 @@ function extractBalanceInfo(balance) {
     // ── 3. Standard proxy shape: { balance: <bytes>, expire_time: ... } ─────
     if (typeof b.balance === "number") {
         const bytes = b.balance;
-        const mb = bytes / (1024 * 1024);
         const exhausted = bytes <= 0;
-        return { display: mbToHuman(mb), exhausted };
+        return { display: trafficToHuman(bytes), exhausted };
     }
     return { display: "—", exhausted: false };
 }
@@ -223,7 +223,7 @@ function extractBalanceMb(balance) {
     // Parse the human string back to a number (GB→MB if needed)
     const gbMatch = display.match(/^([\d.]+)\s*GB/);
     if (gbMatch)
-        return parseFloat(gbMatch[1]) * 1024;
+        return Math.round(parseFloat(gbMatch[1]) * 1000); // decimal, like the text it is read from
     const mbMatch = display.match(/^([\d.]+)\s*MB/);
     if (mbMatch)
         return parseFloat(mbMatch[1]);
@@ -316,15 +316,14 @@ function renderSummaryCard(summaryData) {
     return lines.join("\n");
 }
 /** Render wallet balance as a card. */
-function renderBalanceCard(raw, notices) {
+function renderBalanceCard(raw) {
     const data = raw.data;
     const balance = typeof data?.balance === "number" ? data.balance : undefined;
     // No currency field from the API → print bare number, do not invent €/$.
     const currency = typeof data?.currency === "string" ? data.currency : "";
     if (balance === undefined)
         return "**Wallet balance:** unavailable";
-    const card = `## Wallet Balance\n\n**${currency}${balance.toFixed(2)}** available *(currency as shown in your dashboard)*\n\n*Use \`section=plans\` for per-product MB quotas.*`;
-    return [card, "", ...renderNotices(notices)].join("\n").trimEnd();
+    return `## Wallet Balance\n\n**${currency}${balance.toFixed(2)}** available *(currency as shown in your dashboard)*\n\n*Use \`section=plans\` for per-product MB quotas.*`;
 }
 /** Render wallet usage as a markdown table card. */
 export function renderUsageCard(raw) {
@@ -412,7 +411,7 @@ function renderTrafficCard(raw) {
     const lines = [];
     lines.push("## Traffic Usage");
     lines.push("");
-    lines.push(`**Total: ${mbToHuman(totalMb)}** — ${range.start_time ?? "?"} to ${range.end_time ?? "?"}`);
+    lines.push(`**Total: ${trafficToHuman(totalMb * BYTES_PER_MB)}** — ${range.start_time ?? "?"} to ${range.end_time ?? "?"}`);
     lines.push("");
     lines.push("| Product | Consumed |");
     lines.push("|---------|----------|");
@@ -435,7 +434,7 @@ function renderTrafficCard(raw) {
         }
         else {
             const mb = typeof v.total_mb === "number" ? v.total_mb : 0;
-            lines.push(`| ${key} | ${mbToHuman(mb)} |`);
+            lines.push(`| ${key} | ${trafficToHuman(mb * BYTES_PER_MB)} |`);
         }
     }
     return lines.join("\n");
@@ -518,12 +517,12 @@ function flattenSummaryJson(summaryData) {
     };
 }
 /**
- * Notices for the "balance" / "plans" sections, from the data that section already read. Null =
- * leave the result as it is: notices are switched off, or none of the section's balances could be
- * read (the "temporarily unavailable" reply included).
+ * Notices for a section's result, from the data that section already read. Null = leave the result
+ * as it is: notices are switched off, or none of the balances the rules cover were read (section
+ * "balance" shows the wallet only, which has no rule; so does the "temporarily unavailable" reply).
  */
 function sectionNotices(raw, options) {
-    const readings = { wallet: raw.data, perProduct: raw.per_product };
+    const readings = { perProduct: raw.per_product };
     return options.balanceNotices === false || !hasBalanceReading(readings) ? null : deriveBalanceNotices(readings);
 }
 /** Render a "balance" / "plans" result: card through `renderCard`, JSON with a `notices` array. */
@@ -694,7 +693,7 @@ export async function novadaAccount(params, apiKey, options = {}) {
             const result = await withAccountFallback(() => novadaWalletBalance({}, apiKey), format, "balance");
             if (typeof result !== "string")
                 return String(result);
-            // json: pass through plus `notices` (wallet_balance already returns clean single-level data)
+            // json: pass through (wallet_balance already returns clean single-level data); the wallet has no notices
             return renderWithNotices(result, format, options, renderBalanceCard);
         }
         case "usage": {
