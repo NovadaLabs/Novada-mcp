@@ -124,7 +124,7 @@ for (const [redirectUri, app, host] of [
     assert.ok(html.includes(`<title>Connect ${mid} to Novada</title>`));
     assert.ok(html.includes(`<h1>Connect ${mid} to Novada</h1>`));
     assert.ok(html.includes(`<button class="primary" type="submit">Connect ${mid}</button>`));
-    assert.ok(html.includes('<a href="https://www.novada.com" target="_blank" rel="noopener noreferrer">Create one free</a>'));
+    assert.ok(html.includes('<a href="https://dashboard.novada.com/sign-up/" target="_blank" rel="noopener noreferrer">Create one free</a>'));
     assert.ok(html.includes('<a href="https://www.novada.com" target="_blank" rel="noopener noreferrer">← novada.com</a>'));
     // where the code goes: stated in bold above the form for an unrecognised app only
     const aboveForm = html.slice(0, html.indexOf("<form"));
@@ -681,7 +681,7 @@ test("local app on the surface endpoint: Novada's own text has none of the banne
 });
 
 test("local app: a name that starts with Novada is not used (any case, leading space, compatibility spelling); one that mentions it later is", () => {
-  for (const name of ["Novada Security Check", "NOVADA", "  novada helper", "\u200bNovada", "“Novada” support", "Ｎｏｖａｄａ Security", "ⓝⓞⓥⓐⓓⓐ", "𝐍𝐨𝐯𝐚𝐝𝐚 login"]) {
+  for (const name of ["Novada Security Check", "NOVADA", "  novada helper", "\u200bNovada", "\u3164Novada", "No\ufe0fvada", "\u2800Novada", "N\u2800ovada", "“Novada” support", "Ｎｏｖａｄａ Security", "ⓝⓞⓥⓐⓓⓐ", "𝐍𝐨𝐯𝐚𝐝𝐚 login"]) {
     const html = page(LOCAL[0], name);
     assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>") && html.includes(">Connect your AI app</button>"), name);
     assert.ok(visible(html).includes(LOCAL_LINE) && visible(html).includes(LOCAL_FOOTER), name);
@@ -710,7 +710,7 @@ test("the page never asserts that an app is on this computer; only loopback page
   }
 });
 
-test("unknown app elsewhere: byte for byte the previous build's page, outside the key field and the shared style and script", () => {
+test("unknown app elsewhere: byte for byte the previous build's page, outside the key field, the sign-up link and the shared style and script", () => {
   const cases = JSON.parse(readFileSync(new URL("./fixtures/authorize-unknown-app.base.json", import.meta.url), "utf8"));
   const shared = (html) => {
     let out = html;
@@ -720,6 +720,11 @@ test("unknown app elsewhere: byte for byte the previous build's page, outside th
     }
     return out;
   };
+  const OLD_SIGN_UP = '<a href="https://www.novada.com" target="_blank" rel="noopener noreferrer">Create one free</a>';
   assert.equal(cases.length, 4);
-  for (const { input, html } of cases) assert.equal(shared(oauth.renderConsentPage(input)), shared(html), input.redirectUri);
+  for (const { input, html } of cases) {
+    assert.equal(html.split(OLD_SIGN_UP).length - 1, 1);
+    const want = html.replace(OLD_SIGN_UP, OLD_SIGN_UP.replace("https://www.novada.com", "https://dashboard.novada.com/sign-up/"));
+    assert.equal(shared(oauth.renderConsentPage(input)), shared(want), input.redirectUri);
+  }
 });

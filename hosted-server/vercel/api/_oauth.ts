@@ -768,6 +768,7 @@ export const CONSENT_ERROR_TEXT: Readonly<Record<ConsentError, string>> = Object
 });
 
 const NOVADA_SITE_URL = "https://www.novada.com";
+const NOVADA_SIGN_UP_URL = "https://dashboard.novada.com/sign-up/";
 
 /** Shared styles of every /authorize page. System fonts only: the CSP is default-src 'none'. */
 const PAGE_CSS = `
@@ -887,11 +888,12 @@ ${p.main}
 
 /** Cap where the name is only quoted ("registered itself as"). */
 const QUOTED_NAME_DISPLAY_CHARS = 60;
-/** A self-declared client_name as it may be displayed: one line, no control, bidirectional or
- *  zero-width characters (Unicode Cc, Cf), no quote-like character that could seem to end the
+/** A self-declared client_name as it may be displayed: one line, no control, bidirectional,
+ *  zero-width or otherwise invisible characters (Unicode Cc, Cf, Default_Ignorable_Code_Point, and
+ *  U+2800, the blank braille pattern, which no property covers), no quote-like character that could seem to end the
  *  quotation it is shown in, at most `maxChars` characters. The stored name is unchanged. */
 function displayClientName(name: string, maxChars: number): string {
-  const clean = name.replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").replace(/\p{Cc}/gu, "")
+  const clean = name.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, "").replace(/\s+/g, " ").replace(/\p{Cc}/gu, "")
     .replace(/[\p{Quotation_Mark}`´′″]/gu, "").replace(/ {2,}/g, " ").trim();
   const chars = [...clean];
   return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("")}…` : clean;
@@ -977,7 +979,7 @@ export function renderConsentPage(p: {
         ${hiddenFields}
         <button class="primary" type="submit">Connect ${appMid}</button>
       </form>
-      <p class="center">No account yet? <a href="${NOVADA_SITE_URL}" target="_blank" rel="noopener noreferrer">Create one free</a>.</p>
+      <p class="center">No account yet? <a href="${NOVADA_SIGN_UP_URL}" target="_blank" rel="noopener noreferrer">Create one free</a>.</p>
       <p class="muted center last"${goBack[app.kind]}</p>`,
     script: CONSENT_SCRIPT,
   });
