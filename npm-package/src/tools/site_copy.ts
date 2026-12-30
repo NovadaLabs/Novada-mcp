@@ -17,7 +17,7 @@ import { compilePatterns, shouldCrawlUrl, type PathMatcher } from "./crawl.js";
 import type { SiteCopyParams } from "./types.js";
 import { SITE_COPY_HARD_MAX } from "./types.js";
 import { TIMEOUTS, RUNTIME } from "../config.js";
-import { makeNovadaError, NovadaErrorCode } from "../_core/errors.js";
+import { makeNovadaError, NovadaErrorCode, throwIfOutOfCredits } from "../_core/errors.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
 
 const SITE_COPY_CONCURRENCY = 3;
@@ -149,6 +149,7 @@ async function fetchSitePage(
   url: string,
   apiKey: string | undefined,
   renderMode: "auto" | "static" | "render",
+  failures: unknown[],
 ): Promise<{ body: string; isMarkdown: boolean } | null> {
   const useRender = renderMode === "render";
   try {
@@ -177,7 +178,8 @@ async function fetchSitePage(
       } catch { /* keep static body */ }
     }
     return { body, isMarkdown: false };
-  } catch {
+  } catch (err) {
+    failures.push(err);
     return null;
   }
 }
@@ -340,6 +342,7 @@ export async function novadaSiteCopy(params: SiteCopyParams, apiKey?: string): P
 
   const pages: PageRecord[] = [];
   let failedCount = 0;
+  const fetchFailures: unknown[] = [];
   const usedSlugs = new Set<string>();
 
   /**
@@ -389,7 +392,7 @@ export async function novadaSiteCopy(params: SiteCopyParams, apiKey?: string): P
         // in the same batch never collide on a filename.
         const slug = slugFor(url);
         try {
-          const page = await fetchSitePage(url, apiKey, params.render);
+          const page = await fetchSitePage(url, apiKey, params.render, fetchFailures);
           if (!page) {
             failedCount++;
             pages.push({ url, file: "", title: "", word_count: 0, depth, bytes: 0, status: "failed" });
@@ -436,6 +439,8 @@ export async function novadaSiteCopy(params: SiteCopyParams, apiKey?: string): P
       }),
     );
   }
+
+  throwIfOutOfCredits(fetchFailures, pages.length - failedCount);
 
   // ── manifest.json ──────────────────────────────────────────────────────────
   const manifest: SiteCopyManifest = {

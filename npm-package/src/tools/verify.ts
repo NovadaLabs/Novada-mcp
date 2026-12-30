@@ -1,6 +1,6 @@
 import type { VerifyParams, NovadaSearchResult } from "./types.js";
 import { submitSearchScrapeTask, resolveSearchResults } from "./search.js";
-import { makeNovadaError, NovadaError, NovadaErrorCode, LINE_TERMINATOR_CHARS, toolFailure } from "../_core/errors.js";
+import { makeNovadaError, NovadaError, NovadaErrorCode, LINE_TERMINATOR_CHARS, throwIfOutOfCredits, toolFailure } from "../_core/errors.js";
 import { classifyAuthority } from "../utils/authority.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
 
@@ -124,8 +124,8 @@ interface QueryResult {
    *  activation defect from a transient blip so we never assert the former on
    *  a mere timeout/5xx/DNS flake. */
   entitlement?: boolean;
-  /** Set when the search was refused for an insufficient balance: the error itself, so its text can be reported as it is. */
-  balanceError?: NovadaError;
+  /** What a failed search threw. */
+  error?: unknown;
 }
 
 // C2: a transient network/timeout/5xx blip and a genuine "Scraper API not
@@ -147,10 +147,7 @@ async function runSearchQuery(query: string, apiKey: string): Promise<QueryResul
     const results = await resolveSearchResults(apiKey, submitted);
     return { results, failed: false };
   } catch (err: unknown) {
-    if (err instanceof NovadaError && err.code === NovadaErrorCode.INSUFFICIENT_BALANCE) {
-      return { results: [], failed: true, balanceError: err };
-    }
-    return { results: [], failed: true, entitlement: isEntitlementError(err) };
+    return { results: [], failed: true, entitlement: isEntitlementError(err), error: err };
   }
 }
 
@@ -283,9 +280,7 @@ export async function novadaVerify(params: VerifyParams, apiKey: string): Promis
   // correct retry path. Now the activation verdict fires only on a real
   // auth/entitlement signal; a transient flake is reported as retryable.
   if (queryResults.every(r => r.failed && r.results.length === 0)) {
-    // No credits: neither a retry nor an activation helps. Same error as novada_search gives.
-    const balanceError = queryResults.find(r => r.balanceError)?.balanceError;
-    if (balanceError) throw balanceError;
+    throwIfOutOfCredits(queryResults.map(r => r.error)); // neither a retry nor an activation helps
     const isEntitlement = queryResults.some(r => r.entitlement);
     if (isEntitlement) {
       return toolFailure([

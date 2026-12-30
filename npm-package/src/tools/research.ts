@@ -4,7 +4,7 @@ import type { ResearchParams, NovadaSearchResult } from "./types.js";
 import { novadaExtract, withContentOk } from "./extract.js";
 import { submitSearchScrapeTask, resolveSearchResults, boundQuery } from "./search.js";
 import type { ProgressReporter } from "./crawl.js";
-import { makeNovadaError, NovadaError, NovadaErrorCode, redactSecrets, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
+import { makeNovadaError, NovadaError, NovadaErrorCode, redactSecrets, throwIfOutOfCredits, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
 import { raceEngineFallbacks, type FallbackAttempt } from "../_core/search-fallback.js";
 import { wrapUntrusted, unwrapUntrusted } from "../utils/untrusted.js";
 import { followableGoogleRedirect, validateDestination } from "../utils/google_redirect.js";
@@ -66,6 +66,13 @@ interface ResearchFilterParams {
   end_date?: string;
 }
 
+interface SearchSignal {
+  entitlement: boolean;
+  /** What the failed searches threw, and how many searches worked (also those that found nothing). */
+  errors: unknown[];
+  worked: number;
+}
+
 /**
  * Search with primary engine first, race fallbacks on failure.
  * Best case: 1 API call. Failure case: 3 API calls (1 primary + 2 raced).
@@ -79,14 +86,16 @@ async function searchWithFallback(
   apiKey: string,
   query: string,
   num: number,
-  signal?: { entitlement: boolean },
+  signal?: SearchSignal,
   filterParams?: ResearchFilterParams,
 ): Promise<NovadaSearchResult[]> {
   // C1: record whether a failure carried a real auth/entitlement signal so the
   // caller can tell "Scraper API not activated" (permanent) apart from a
   // transient blip. We never let error inspection change the success path.
   const note = (err: unknown): void => {
-    if (signal && isEntitlementError(err)) signal.entitlement = true;
+    if (!signal) return;
+    signal.errors.push(err);
+    if (isEntitlementError(err)) signal.entitlement = true;
   };
 
   const attempt = (eng: SearchEngine): FallbackAttempt<NovadaSearchResult> => ({
@@ -94,7 +103,9 @@ async function searchWithFallback(
     run: async () => {
       try {
         const submitted = await submitSearchScrapeTask(apiKey, eng.name, eng.id, query, num, eng.param, eng.supportsNum, filterParams);
-        return await resolveSearchResults(apiKey, submitted);
+        const results = await resolveSearchResults(apiKey, submitted);
+        if (signal) signal.worked++;
+        return results;
       } catch (err) {
         note(err);
         throw err;
@@ -633,7 +644,7 @@ export async function novadaResearch(
   // C1: shared flag — set true only when a search failure carried a real
   // auth/entitlement signal. Used to gate the permanent "Scraper API not
   // activated" verdict below; without it, a transient blip is reported as retryable.
-  const authSignal = { entitlement: false };
+  const authSignal: SearchSignal = { entitlement: false, errors: [], worked: 0 };
 
   // Execute all queries in parallel; within each query, searchWithFallback tries
   // the primary engine (google) first and only races the fallbacks (ddg + bing)
@@ -853,6 +864,7 @@ export async function novadaResearch(
   // produces the SAME failed-count state, so without this gate a temporary
   // outage becomes a false permanent "activate the Scraper API" dead-end.
   if (failedCount === queries.length || totalResults === 0) {
+    throwIfOutOfCredits(authSignal.errors, authSignal.worked);
     if (authSignal.entitlement) {
       return toolFailure([
         `## Research Unavailable`,
