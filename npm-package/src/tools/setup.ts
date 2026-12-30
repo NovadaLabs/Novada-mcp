@@ -66,8 +66,6 @@ interface Validation {
    * Drives the wording — "did not respond" is only said when it is true.
    */
   noResponse?: boolean;
-  /** The wallet endpoint's data, when it was read — for the balance notices. */
-  wallet?: unknown;
   /** Wallet ledger balance, when known — for the machine-readable `## Agent` block. */
   walletBalance?: number;
   /** Capture ledger balance, when known — see fetchCaptureLine's doc comment. */
@@ -244,7 +242,7 @@ async function fetchProductReadiness(effectiveKey: string | undefined): Promise<
  *
  * Never throws — classifies the outcome into one of the four key-states.
  */
-async function validateKey(effectiveKey: string | undefined, options: BalanceNoticeOptions): Promise<Validation> {
+async function validateKey(effectiveKey: string | undefined): Promise<Validation> {
   if (!effectiveKey) return { state: "not_set" };
 
   try {
@@ -259,12 +257,10 @@ async function validateKey(effectiveKey: string | undefined, options: BalanceNot
       // fetchCaptureLine's doc comment. Never lets a Capture-fetch failure hide
       // the (already successful) Wallet result.
       const capture = await fetchCaptureLine(effectiveKey);
-      // Never "enough to start testing" above a notice that says the wallet is running low.
-      const saidLow = options.balanceNotices !== false && deriveBalanceNotices({ wallet: parsed.data }).length > 0;
       const balanceLine = balance > 0
-        ? `Wallet balance: ${currency}${balance.toFixed(2)} (currency as shown in your dashboard)${saidLow ? "" : " — enough to start testing"}.${capture.line}${identitySuffix(effectiveKey)}`
+        ? `Wallet balance: ${currency}${balance.toFixed(2)} (currency as shown in your dashboard) — enough to start testing.${capture.line}${identitySuffix(effectiveKey)}`
         : `Wallet balance: ${currency}0.00 (currency as shown in your dashboard) — top up at ${URL_DASHBOARD} to run pay-per-use tools.${capture.line}${identitySuffix(effectiveKey)}`;
-      return { state: "ready", balanceLine, wallet: parsed.data, walletBalance: balance, captureBalance: capture.balance, captureEntry: capture.entry };
+      return { state: "ready", balanceLine, walletBalance: balance, captureBalance: capture.balance, captureEntry: capture.entry };
     }
     // Key was accepted (no auth error) but balance shape was unexpected — still
     // "ready" (the credential works); just can't show a number.
@@ -339,7 +335,7 @@ export async function novadaSetup(
   const effectiveKey = callerApiKey?.trim() || devApiKey || apiKey;
   const proxyConfigured = !!(proxyUser && proxyPass && proxyEndpoint);
 
-  const validation = await validateKey(effectiveKey, options);
+  const validation = await validateKey(effectiveKey);
   const { state } = validation;
 
   // B2: full-ledger per-product readiness — only once the key is known to
@@ -380,14 +376,14 @@ export async function novadaSetup(
   }
   L.push("");
   if (state === "ready" && options.balanceNotices !== false) {
-    // The balance line above already says so, with a link, when the wallet or Capture is at 0.
-    const statedAbove: Readonly<Record<string, number | undefined>> = { wallet: validation.walletBalance, capture: validation.captureBalance };
+    // The balance line above already says so, with a link, when Capture is at 0.
+    const captureStatedAbove = (validation.captureBalance ?? 1) <= 0;
     // Capture is read twice per call and each read is verified on its own; the notice must come from
     // the read that line shows, or one reply could say both "not verified" and "used up".
     const perProduct = { ...readiness?.perProduct, capture: validation.captureEntry };
     L.push(...renderNotices(
-      deriveBalanceNotices({ wallet: validation.wallet, perProduct })
-        .filter((n) => !(n.kind === "used_up" && (statedAbove[n.product] ?? 1) <= 0)),
+      deriveBalanceNotices({ perProduct })
+        .filter((n) => !(n.kind === "used_up" && n.product === "capture" && captureStatedAbove)),
     ));
   }
 

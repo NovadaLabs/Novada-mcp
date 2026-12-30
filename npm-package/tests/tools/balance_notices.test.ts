@@ -17,7 +17,7 @@ vi.mock("../../src/tools/proxy_verify.js", async (importOriginal) => ({
 }));
 
 import { devApiParallel, devApiPost } from "../../src/_core/developer_api.js";
-import { deriveBalanceNotices, hasBalanceReading, parseCaptureBalance } from "../../src/tools/balance_notices.js";
+import { deriveBalanceNotices, hasBalanceReading, parseCaptureBalance, trafficToHuman } from "../../src/tools/balance_notices.js";
 import { novadaAccount, validateAccountParams } from "../../src/tools/account.js";
 import { novadaSetup } from "../../src/tools/setup.js";
 import { novadaProxy } from "../../src/tools/proxy.js";
@@ -27,8 +27,8 @@ import { dispatch } from "../../src/core.js";
 const NOW = Date.parse("2026-06-10T12:00:00Z");
 const NOW_S = NOW / 1000;
 const HOUR = 3600;
-const GB = 1024 ** 3;
-const URL = "https://dashboard.novada.com";
+const GB = 1e9; // decimal, as plans are sold
+const URL = "https://dashboard.novada.com?utm_source=mcp&utm_medium=alert";
 const FAR = NOW_S + 90 * 24 * HOUR;
 
 const ok = (balance: unknown, extra: Record<string, unknown> = {}) => ({ status: "ok", balance, ...extra });
@@ -47,7 +47,7 @@ describe.each(TRAFFIC)("%s", (product, label) => {
   it.each([
     [0, "used_up"], [1, "low"], [3 * GB, null], [3 * GB + 1, null],
     // decided on the amount as displayed: 2.9 GB is low, 3.0 GB is not
-    [Math.floor(2.949 * GB), "low"], [Math.floor(2.95 * GB), "low"], [Math.ceil(2.95 * GB), null], [3 * GB - 1, null],
+    [Math.floor(2.949 * GB), "low"], [2.95 * GB - 1, "low"], [2.95 * GB, null], [3 * GB - 1, null],
   ])("%d bytes, far expiry → %s", (bytes, kind) => {
     expect(kinds({ [product]: ok({ balance: bytes, expire_time: FAR }) })).toEqual(kind ? [`${product}:${kind}`] : []);
   });
@@ -67,16 +67,16 @@ describe.each(TRAFFIC)("%s", (product, label) => {
     const [low] = plans({ [product]: ok({ balance: 1.5 * GB, expire_time: FAR }) });
     expect(low).toEqual({
       product, kind: "low", remaining: 1.5, unit: "GB", expires_at: "2026-09-08", url: URL,
-      message: `${label} is running low: 1.5 GB left. Tell the user they can add more at ${URL}.`,
+      message: `${label} is running low: 1.5 GB left. Tell the user they can add more here: ${URL}`,
     });
     const both = plans({ [product]: ok({ balance: GB / 2, expire_time: NOW_S + 30 * HOUR }) });
     expect(both.map((n) => [n.kind, n.message])).toEqual([["low_and_expiring",
-      `${label} is running low (512.0 MB left) and the plan expires on 2026-06-11 UTC (in about 30 hours). Tell the user they can add more or renew at ${URL}.`]]);
+      `${label} is running low (500.0 MB left) and the plan expires on 2026-06-11 UTC (in about 30 hours). Tell the user they can add more or renew here: ${URL}`]]);
     expect(plans({ [product]: ok({ balance: 20 * GB, expire_time: NOW_S + 60 * HOUR }) })[0].message)
-      .toBe(`The ${label} plan expires on 2026-06-13 UTC (in about 2 days). Tell the user they can renew it at ${URL}.`);
+      .toBe(`The ${label} plan expires on 2026-06-13 UTC (in about 2 days). Tell the user they can renew it here: ${URL}`);
     // used up and about to expire: still one notice
     expect(plans({ [product]: ok({ balance: 0, expire_time: NOW_S + HOUR }) }).map((n) => n.message))
-      .toEqual([`${label} is used up. Tell the user they can add more at ${URL}.`]);
+      .toEqual([`${label} is used up. Tell the user they can add more here: ${URL}`]);
   });
 });
 
@@ -85,34 +85,42 @@ it.each([[1, "1 hour"], [HOUR, "1 hour"], [2 * HOUR, "2 hours"], [48 * HOUR - 1,
     expect(plans({ isp: ok({ balance: 20 * GB, expire_time: NOW_S + seconds }) })[0].message).toContain(`(in about ${text})`);
   });
 
-describe("scraping credits and wallet", () => {
+describe("scraping credits", () => {
   const RULES = [[0, "used_up"], [0.01, "low"], [9.99, "low"], [9.994, "low"], [9.996, null], [10, null], [10.01, null]] as const;
   it.each(RULES)("%d credits → %s", (n, kind) => {
     expect(kinds({ capture: ok(n) })).toEqual(kind ? [`capture:${kind}`] : []);
   });
-  it.each(RULES)("wallet %d → %s", (balance, kind) => {
-    expect(deriveBalanceNotices({ wallet: { balance } }, NOW).map((n) => n.kind)).toEqual(kind ? [kind] : []);
-  });
-  it("the texts; the wallet names no currency the API did not send", () => {
+  it("the texts", () => {
     expect(plans({ capture: ok(6.4) })).toEqual([{ product: "capture", kind: "low", remaining: 6.4, unit: "credits", url: URL,
-      message: `Scraping credits are running low: 6.40 credits left. Tell the user they can add more at ${URL}.` }]);
-    expect(plans({ capture: ok(0) })[0].message).toBe(`Scraping credits are used up. Tell the user they can add more at ${URL}.`);
-    expect(deriveBalanceNotices({ wallet: { balance: 4.2 } }, NOW)).toEqual([{ product: "wallet", kind: "low", remaining: 4.2, url: URL,
-      message: `Wallet balance is running low: 4.20 (currency as shown in your dashboard) left. Tell the user they can add more at ${URL}.` }]);
+      message: `Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: ${URL}` }]);
+    expect(plans({ capture: ok(0) })[0].message).toBe(`Scraping credits are used up. Tell the user they can add more here: ${URL}`);
   });
   it("a positive amount is never shown as zero", () => {
     const left = (n: { message: string }) => n.message.match(/running low: (.*) left\./)?.[1];
     expect(plans({ isp: ok({ balance: 1, expire_time: FAR }), capture: ok(0.004) }).map(left)).toEqual(["less than 0.1 MB", "less than 0.01 credits"]);
     expect(plans({ isp: ok({ balance: 60_000, expire_time: FAR }) }).map(left)).toEqual(["0.1 MB"]);
-    for (const [currency, text] of [[undefined, "less than 0.01"], ["$", "less than $0.01"]]) {
-      expect(deriveBalanceNotices({ wallet: { balance: 0.001, currency } }, NOW).map(left)).toEqual([`${text} (currency as shown in your dashboard)`]);
-    }
   });
   it("parseCaptureBalance reads the live bare number and the object shape, nothing else", () => {
     expect([12.5, 0, { balance: 3 }, -1, "12", { balance: "3" }, {}, null, undefined, NaN].map(parseCaptureBalance))
       .toEqual([12.5, 0, 3, undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
   });
 });
+
+it("every notice ends with its tracked link, nothing after it", () => {
+  const texts = [
+    ...plans({ residential: ok({ balance: 0, expire_time: FAR }), isp: ok({ balance: GB, expire_time: FAR }), datacenter: ok({ balance: GB, expire_time: NOW_S + HOUR }), capture: ok(6.4), static: staticIps([ip(NOW_S + HOUR, 0)]) }),
+    ...plans({ residential: ok({ balance: 20 * GB, expire_time: NOW_S + HOUR }), capture: ok(0) }),
+  ];
+  expect(texts.map((n) => `${n.product}:${n.kind}`)).toEqual(["residential:used_up", "isp:low", "datacenter:low_and_expiring", "capture:low", "static:expiring", "residential:expiring", "capture:used_up"]);
+  for (const n of texts) {
+    expect(n.url).toBe(URL);
+    expect(n.message.endsWith(` here: ${URL}`), n.message).toBe(true);
+  }
+});
+
+it.each([
+  [0, "0.0 MB"], [999_949_999, "999.9 MB"], [999_950_000, "1.0 GB"], [1e9, "1.0 GB"], [2.4e9, "2.4 GB"], [10e9, "10.0 GB"], [106e6, "106.0 MB"],
+])("%d bytes of traffic read %s", (bytes, text) => expect(trafficToHuman(bytes)).toBe(text));
 
 describe("unread data never yields a notice", () => {
   it.each([
@@ -134,10 +142,7 @@ describe("unread data never yields a notice", () => {
   it("a missing expire_time only rules out the expiry part", () => {
     expect(kinds({ residential: ok({ balance: 5 * GB }), isp: ok({ balance: GB }) })).toEqual(["isp:low"]);
   });
-  it("no readings at all, or a wallet that could not be read", () => {
-    expect(deriveBalanceNotices({}, NOW)).toEqual([]);
-    expect(deriveBalanceNotices({ wallet: {} }, NOW)).toEqual([]);
-  });
+  it("no readings at all", () => expect(deriveBalanceNotices({}, NOW)).toEqual([]));
 });
 
 describe("static ISP", () => {
@@ -153,7 +158,7 @@ describe("static ISP", () => {
       ip(NOW_S + 10 * HOUR, undefined), ip(undefined, 0), null, // not known
     ];
     expect(plans({ static: staticIps(list) })).toEqual([{ product: "static", kind: "expiring", expires_at: "2026-06-12", url: URL,
-      message: `3 static ISP IPs expire within 3 days (earliest 2026-06-12 UTC). Tell the user they can renew at ${URL}.` }]);
+      message: `3 static ISP IPs expire within 3 days (earliest 2026-06-12 UTC). Tell the user they can renew here: ${URL}` }]);
   });
   it("one IP reads as one; a list longer than the page is a lower bound", () => {
     expect(plans({ static: staticIps([ip(NOW_S + HOUR, 0)]) })[0].message).toMatch(/^1 static ISP IP expires within 3 days/);
@@ -175,7 +180,7 @@ const LOW: Account = {
 };
 const HEALTHY: Account = { ...LOW, wallet: 120, capture: 85, static: [],
   ...Object.fromEntries(["residential", "isp", "datacenter"].map((k) => [k, { balance: 40 * GB, expire_time: FAR }])) };
-const ALL = ["wallet:low", "residential:low", "isp:expiring", "datacenter:low_and_expiring", "capture:low", "static:expiring"];
+const ALL = ["residential:low", "isp:expiring", "datacenter:low_and_expiring", "capture:low", "static:expiring"];
 
 function serve(account: Account): void {
   vi.mocked(devApiParallel).mockImplementation(async (calls) =>
@@ -203,7 +208,7 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); process.env = { ...savedEnv }; });
 
 describe("novada_account", () => {
-  it.each([["summary", ALL], ["plans", ALL.slice(1)], ["balance", ALL.slice(0, 1)]])("%s: a card block and a JSON array, one entry per product", async (section, expected) => {
+  it.each([["summary", ALL], ["plans", ALL]])("%s: a card block and a JSON array, one entry per product", async (section, expected) => {
     const json = JSON.parse(await account(section, "json")) as { notices: Array<{ product: string; kind: string; message: string }> };
     expect(json.notices.map((n) => `${n.product}:${n.kind}`)).toEqual(expected);
     const card = await account(section, "card");
@@ -211,13 +216,41 @@ describe("novada_account", () => {
     expect(bullets(card)).toEqual(json.notices.map((n) => `- ${n.message}`));
   });
 
-  it.each(["summary", "plans", "balance"])("%s: nothing to say → no block, an empty array", async (section) => {
+  it("balance: shows the wallet only, so there is no block and no key, whatever is in it", async () => {
+    for (const wallet of [0, 4.2, 120]) {
+      serve({ ...LOW, wallet });
+      expect(await account("balance", "card")).not.toMatch(/Notices|Tell the user/);
+      expect(JSON.parse(await account("balance", "json"))).not.toHaveProperty("notices");
+    }
+  });
+
+  it("a low or empty wallet yields no notice in any section or format", async () => {
+    for (const wallet of [0, 0.01, 4.2]) {
+      serve({ ...HEALTHY, wallet });
+      for (const section of ["summary", "plans", "balance"]) {
+        for (const format of ["card", "json"]) expect(await account(section, format), `${section} ${format}`).not.toMatch(/### Notices|Tell the user they can/);
+      }
+    }
+  });
+
+  it("the table and the notice show the same amount, in decimal units", async () => {
+    for (const [bytes, text] of [[2.4 * GB, "2.4 GB"], [2_949_999_999, "2.9 GB"], [GB, "1.0 GB"], [999_960_000, "1.0 GB"], [999_940_000, "999.9 MB"], [512e6, "512.0 MB"]] as const) {
+      serve({ ...HEALTHY, isp: { balance: bytes, expire_time: FAR } });
+      for (const section of ["summary", "plans"]) {
+        const card = await account(section, "card");
+        expect(card).toContain(`| ISP | ✅ active | ${text} |`);
+        expect(card).toContain(`Rotating ISP proxy traffic is running low: ${text} left.`);
+      }
+    }
+  });
+
+  it.each(["summary", "plans"])("%s: nothing to say → no block, an empty array", async (section) => {
     serve(HEALTHY);
     expect(await account(section, "card")).not.toContain("Notices");
     expect((JSON.parse(await account(section, "json")) as { notices: unknown }).notices).toEqual([]);
   });
 
-  it.each(["summary", "plans", "balance"])("%s: switched off → no block and no key", async (section) => {
+  it.each(["summary", "plans"])("%s: switched off → no block and no key", async (section) => {
     expect(await account(section, "card", { balanceNotices: false })).not.toContain("Notices");
     expect(JSON.parse(await account(section, "json", { balanceNotices: false }))).not.toHaveProperty("notices");
   });
@@ -243,11 +276,6 @@ describe("novada_account", () => {
       vi.mocked(devApiPost).mockImplementation(async (path, ...rest) => { if (paths.includes(path)) throw new Error("HTTP 503"); return served(path, ...rest); });
     };
 
-    it("balance: a wallet reply without a number", async () => {
-      vi.mocked(devApiPost).mockResolvedValue({});
-      expect(JSON.parse(await account("balance", "json"))).not.toHaveProperty("notices");
-    });
-
     it("plans: every plan fails; one readable plan brings the array back", async () => {
       failing();
       failPosts("/v1/static_house/list");
@@ -266,13 +294,13 @@ describe("novada_account", () => {
       expect(await run("capture")).not.toHaveProperty("notices");
     });
 
-    it("summary: wallet and plans both fail; the wallet alone brings the array back", async () => {
-      failing();
-      failPosts("/v1/static_house/list", "/v1/wallet/balance");
-      expect(JSON.parse(await account("summary", "json"))).not.toHaveProperty("notices");
-      serve({ ...HEALTHY });
+    it("summary: the plans fail; the wallet alone does not bring the array back", async () => {
       failing();
       failPosts("/v1/static_house/list");
+      const json = JSON.parse(await account("summary", "json")) as { wallet: { balance: number } };
+      expect(json.wallet.balance).toBe(LOW.wallet);
+      expect(json).not.toHaveProperty("notices");
+      serve({ ...HEALTHY });
       expect((JSON.parse(await account("summary", "json")) as { notices: unknown }).notices).toEqual([]);
     });
   });
@@ -283,7 +311,7 @@ describe("novada_account", () => {
     serve({ ...LOW, capture: 0 });
     const funded = await json();
     expect(funded.agent_instruction).toContain("top up Capture specifically");
-    expect(funded.notices.map((n) => n.product)).toEqual(["wallet", "residential", "isp", "datacenter", "static"]);
+    expect(funded.notices.map((n) => n.product)).toEqual(["residential", "isp", "datacenter", "static"]);
     expect(funded).not.toHaveProperty("top_up_stated_for");
     expect(await account("summary", "card")).toContain(CAPTURE);
     // wallet empty: agent_instruction says nothing about Capture, so the notice stays
@@ -294,7 +322,7 @@ describe("novada_account", () => {
   });
 
   it("dispatch hands the switch on: on by default, off when the caller says so", async () => {
-    const run = (ctx?: object) => dispatch("novada_account", { section: "balance", format: "json" }, KEY, ctx);
+    const run = (ctx?: object) => dispatch("novada_account", { section: "plans", format: "json" }, KEY, ctx);
     expect(JSON.parse(await run())).toHaveProperty("notices");
     expect(JSON.parse(await run({ balanceNotices: false }))).not.toHaveProperty("notices");
   });
@@ -310,14 +338,11 @@ describe("novada_setup", () => {
     expect(await novadaSetup({}, KEY)).not.toContain("Notices");
   });
 
-  it("the wallet line says 'enough to start testing' unless the wallet is low", async () => {
-    const line = async (wallet: number, options?: { balanceNotices?: boolean }) => {
-      serve({ ...HEALTHY, wallet });
-      return (await novadaSetup({}, KEY, undefined, options)).split("\n").find((l) => l.startsWith("> Wallet balance:"));
-    };
-    expect(await line(4.2)).toContain("Wallet balance: 4.20 (currency as shown in your dashboard). ·");
-    expect(await line(10)).toContain("Wallet balance: 10.00 (currency as shown in your dashboard) — enough to start testing. ·");
-    expect(await line(4.2, { balanceNotices: false })).toContain("enough to start testing");
+  it.each([[4.2, "4.20"], [10, "10.00"]])("a wallet of %d: the balance line as before the notices, and no notice", async (wallet, shown) => {
+    serve({ ...HEALTHY, wallet });
+    const text = await novadaSetup({}, KEY);
+    expect(text).toContain(`> Wallet balance: ${shown} (currency as shown in your dashboard) — enough to start testing. ·`);
+    expect(text).not.toMatch(/### Notices|Tell the user they can/);
   });
 
   describe("the Capture notice comes from the read the balance line shows", () => {
@@ -357,16 +382,16 @@ describe("novada_setup", () => {
       twoReads({ balance: 6.4, checks: "ok" }, { balance: 85, checks: "ok" });
       const text = await novadaSetup({}, KEY);
       expect(text).toContain("Capture balance: 6.40");
-      expect(bullets(text)).toEqual([`- Scraping credits are running low: 6.40 credits left. Tell the user they can add more at ${URL}.`]);
+      expect(bullets(text)).toEqual([`- Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: ${URL}`]);
     });
   });
 
-  it("at 0, wallet and Capture are announced once: by the balance line, not again as a notice", async () => {
+  it("at 0, wallet and Capture are announced by the balance line, not as a notice", async () => {
     serve({ ...HEALTHY, wallet: 0, capture: 0, residential: { balance: 0, expire_time: FAR } });
     const text = await novadaSetup({}, KEY);
     expect(text).toContain("Wallet balance: 0.00");
     expect(text).toContain("Top up Capture at");
-    expect(bullets(text)).toEqual([`- Residential proxy traffic is used up. Tell the user they can add more at ${URL}.`]);
+    expect(bullets(text)).toEqual([`- Residential proxy traffic is used up. Tell the user they can add more here: ${URL}`]);
   });
 });
 
@@ -381,7 +406,7 @@ it.each([[{ balance: 0 }], [-1]])("Capture %j: no notice, no zero check, no new 
 });
 
 describe("novada_proxy", () => {
-  const LINE = `Residential proxy traffic is running low: 1.5 GB left. Tell the user they can add more at ${URL}.`;
+  const LINE = `Residential proxy traffic is running low: 1.5 GB left. Tell the user they can add more here: ${URL}`;
   const run = (args: object = {}, options?: { balanceNotices?: boolean }) => novadaProxy({ type: "residential", verify: false, ...args } as never, options);
   beforeEach(() => {
     for (const k of ["NOVADA_PROXY_USER", "NOVADA_PROXY_PASS"]) delete process.env[k];

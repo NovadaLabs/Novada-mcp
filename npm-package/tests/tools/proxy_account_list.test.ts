@@ -67,7 +67,7 @@ const METERED = rawRow({
   limit_residential_flow: 0,
 });
 
-/** quota account: real cap, ~11.15% used (106.3MB used / 953.7MB cap). */
+/** quota account: real cap, ~11.15% used (111.49 MB used / 1.00 GB cap). */
 const QUOTA = rawRow({
   account: "tongwu_TRDI7X",
   account_type: "limit",
@@ -113,9 +113,9 @@ describe("novadaProxyAccountList — pure projection (TOW2-251)", () => {
     const result = await novadaProxyAccountList(validateProxyAccountListParams({ product: "1" }));
     const obj = JSON.parse(result) as { data: { list: Array<Record<string, any>> } };
     const res = obj.data.list[0].products.residential;
-    // 111486370 bytes = 106.32 MB ; 1000000000 bytes = 953.67 MB ; ~11.1%
-    expect(res.used).toMatch(/106\.\d+\s*MB/);
-    expect(res.limit).toMatch(/953\.\d+\s*MB/);
+    // decimal units: 111486370 bytes = 111.49 MB ; 1000000000 bytes = 1.00 GB ; ~11.1%
+    expect(res.used).toBe("111.49 MB");
+    expect(res.limit).toBe("1.00 GB");
     expect(res.percent).toBe("11.1%");
   });
 
