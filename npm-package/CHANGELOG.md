@@ -7,15 +7,16 @@ All notable changes are recorded here in reverse chronological order.
 ## [Unreleased]
 
 ### Added
-- **`novada_account`, `novada_setup` and `novada_proxy` say when a balance is running low, used up or about to expire (local and hosted `/mcp`).** Each notice names the product and what is left, and gives a link the user can follow.
-  - Low: under 3 GB on a residential, rotating ISP or rotating datacenter plan; under 10 scraping credits; a wallet balance under 10. Expiring: a traffic plan, or a static ISP IP with auto-renew off, that expires within 72 hours. One notice per product, also when a plan is both low and expiring.
-  - `novada_account` (sections `summary`, `plans`, `balance`) shows a `Notices` block in the card and a `notices` array in the JSON output; the array is empty when there is nothing to report. `novada_setup` shows the same block. `novada_proxy` adds one line under the ledger line.
-  - A balance that could not be read, or that is not confirmed, never produces a notice. Mobile plans have no notice yet. No tool makes an additional request for this.
+- **`novada_account`, `novada_setup` and `novada_proxy` say when a balance is running low, used up or about to expire (local and hosted `/mcp`).** Each notice names the product and gives a link. A low notice also says how much is left, an expiring notice gives the expiry date, and a static ISP notice gives the number of IPs and the earliest date.
+  - Low: under 3 GB on a residential, rotating ISP or rotating datacenter plan; under 10 scraping credits; a wallet balance under 10. Expiring: a traffic plan, or a static ISP IP with auto-renew off, that expires within 72 hours. Low is decided on the amount as displayed. One notice per product, also when a plan is both low and expiring.
+  - `novada_account` (sections `summary`, `plans`, `balance`) shows a `Notices` block in the card and a `notices` array in the JSON output; the array is empty when there is nothing to report and absent when none of the balances in that section could be read. When `agent_instruction` in the summary JSON already asks for a Capture top-up, `notices` does not repeat it. `novada_setup` shows the same block. `novada_proxy` adds one line under the ledger line.
+  - A balance that could not be read never produces a notice, and neither does a Capture balance of 0 that is not confirmed. No tool makes an additional request for this.
   - The ChatGPT app and `/claude/mcp` do not show these notices.
+  - Known limits: Mobile plans have no notice. With more than 200 static ISP IPs, only the first 200 are checked for expiry. A Capture balance of 0 sent as an object, or a negative one, is not passed through the zero check described below, so it gets no notice; an object-shaped Capture balance is still displayed in MB. Neither shape has been seen from the live API.
 
 ### Fixed
-- **A Capture (scraping) balance is read in the form the API sends it.** `novada_setup` said "Capture balance: unavailable right now" for funded accounts; it now shows the balance. The existing warning for a Capture balance of 0 now appears in `novada_setup` and in the JSON output of `novada_account`, on every endpoint.
-- **A Capture balance of 0 is reported as "unverified" when it could not be double-checked.** A 0 is read again and compared with recent activity; if either check fails, the result no longer says "exhausted" or suggests a top-up. This applies on every endpoint.
+- **A Capture (scraping) balance is read in the form the API sends it.** `novada_setup` said "Capture balance: unavailable right now" for funded accounts; it now shows the balance. The existing warning for a Capture balance of 0 now appears in `novada_setup` and, when the wallet still has funds, in the summary JSON of `novada_account`. Local, hosted `/mcp`, and `novada_account` in the ChatGPT app; `/claude/mcp` shows only the wallet balance and is unchanged.
+- **A Capture balance of 0 is reported as "unverified" when it could not be double-checked.** A 0 is read again and compared with recent activity; if either check fails, or does not clearly answer "no activity", the result no longer says "exhausted" or suggests a top-up. Local, hosted `/mcp`, and `novada_account` in the ChatGPT app.
 - **Hosted sign-in page: "Create one free" opens the sign-up page** (`https://dashboard.novada.com/sign-up/`), and more kinds of invisible characters are removed from the app name it shows.
 
 ### Changed
