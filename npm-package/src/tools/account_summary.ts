@@ -26,6 +26,7 @@ import { z } from "zod";
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaPlanBalanceAll } from "./plan_balance_all.js";
 import { novadaCaptureLogs } from "./capture_logs.js";
+import { deriveBalanceNotices, hasBalanceReading, parseCaptureBalance, type BalanceNoticeOptions } from "./balance_notices.js";
 
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 
@@ -220,6 +221,7 @@ function unwrapCapture(section: Section<CaptureLogsPayload>): CaptureSection {
 export async function novadaAccountSummary(
   _params: AccountSummaryParams,
   apiKey?: string,
+  options: BalanceNoticeOptions = {},
 ): Promise<string> {
   const t0 = Date.now();
 
@@ -257,16 +259,16 @@ export async function novadaAccountSummary(
   // ─── G-12 (b): name BOTH ledgers in the human-readable headline ───────────
   // plan_balance_all already includes "capture" as one of its 6 products (it's
   // where the JSON payload's numeric capture balance actually lives —
-  // sections.plans.per_product.capture.balance.balance), but the headline used
+  // sections.plans.per_product.capture.balance), but the headline used
   // to surface ONLY Wallet + an aggregate active/expired COUNT — never the
   // Capture NUMBER itself. Pull it out into its own headline segment so an
   // agent sees both balances at a glance, not buried two levels deep in JSON.
   const captureProduct = plansSection.per_product?.capture;
-  const captureBalanceNum =
-    captureProduct?.status === "ok" && captureProduct.balance && typeof captureProduct.balance === "object"
-      ? (captureProduct.balance as Record<string, unknown>).balance
+  // An unverified 0 is not a balance: it must not reach the "Capture is 0, top up" text below.
+  const captureBalance =
+    captureProduct?.status === "ok" && !captureProduct.balance_unverified
+      ? parseCaptureBalance(captureProduct.balance)
       : undefined;
-  const captureBalance = typeof captureBalanceNum === "number" ? captureBalanceNum : undefined;
 
   const headline: string[] = [];
   if (walletBalance !== undefined) {
@@ -292,6 +294,8 @@ export async function novadaAccountSummary(
   );
   if (allExpired) headline.push(`⚠️ ALL plans expired — buy at dashboard.novada.com`);
 
+  /** The ledger whose top-up `agent_instruction` already asks for. */
+  let topUpStatedFor: "capture" | undefined;
   // ─── Agent instruction ──────────────────────────────────────────────────
   let agent_instruction = "Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.";
   if (allExpired && walletBalance && walletBalance > 0) {
@@ -300,6 +304,7 @@ export async function novadaAccountSummary(
     // THE G-12 incident shape: Wallet is funded but Capture (the ledger that
     // funds search/scrape/render) is $0 — do not let this read as generic
     // "you're fine" just because Wallet has money.
+    topUpStatedFor = "capture";
     agent_instruction = `Capture balance is 0.00 — novada_search, novada_scrape (+ every platform scraper), novada_verify, novada_ai_monitor, and the JS-render/Browser escalation inside novada_extract/crawl/research/site_copy/monitor will fail with insufficient funds even though Wallet has ${typeof walletSection.currency === "string" ? walletSection.currency : ""}${walletBalance!.toFixed(2)}. Wallet and Capture are DIFFERENT ledgers — top up Capture specifically at https://dashboard.novada.com; Wallet funds do not cover it.`;
   } else if (!wallet.ok || !plans.ok || !capture.ok) {
     agent_instruction = "Partial fetch — some sections errored. See sections.*.error for details. Call the individual tools directly to retry just the failing sections.";
@@ -327,6 +332,13 @@ export async function novadaAccountSummary(
   const plansOut: PlansSection = { ...plansSection };
   delete plansOut.errors;
 
+  // From the raw payloads: unwrapPlans has dropped the exact expiry time.
+  const readings = {
+    wallet: wallet.ok ? wallet.data?.data : undefined,
+    perProduct: plans.ok ? plans.data?.per_product : undefined,
+  };
+  const notices = options.balanceNotices === false || !hasBalanceReading(readings) ? undefined : deriveBalanceNotices(readings);
+
   return JSON.stringify(
     {
       status: wallet.ok && plans.ok && capture.ok ? "ok" : "partial",
@@ -339,6 +351,8 @@ export async function novadaAccountSummary(
       },
       ...(errors.length ? { errors } : {}),
       agent_instruction,
+      ...(notices ? { notices } : {}),
+      ...(topUpStatedFor ? { top_up_stated_for: topUpStatedFor } : {}),
     },
     null,
     2,

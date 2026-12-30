@@ -12,6 +12,7 @@ import { z } from "zod";
 import { devApiParallel, devApiPost, maskCredentials, staticHouseStatusTotal } from "../_core/developer_api.js";
 import { NovadaError } from "../_core/errors.js";
 import { novadaCaptureLogs } from "./capture_logs.js";
+import { mbToHuman, parseCaptureBalance } from "./balance_notices.js";
 
 // ─── Endpoint table ──────────────────────────────────────────────────────────
 //
@@ -68,14 +69,17 @@ interface PerProductOk {
   /** Human-readable remaining balance ("3.5 GB", "12/100 req", "132.91 credits"). */
   balance_human?: string;
   /**
-   * True when the capture ledger read 0 but a re-read stayed 0 AND recent
-   * capture activity contradicts it — the 0 is a SUSPECT read (known
+   * True when the capture ledger read 0 and that 0 is not confirmed: recent
+   * capture activity contradicts it, or a check that would confirm it could
+   * not run (`balance_unverified_reason`) — the 0 is a SUSPECT read (known
    * intermittent /v1/capture/get_balance glitch, live-verified 2026-09-22),
    * NOT verified exhaustion. Mutually exclusive with `exhausted` — the guard
    * (verifyCaptureZero) sets exactly one of the two. Consumers must never
    * render an unverified entry as exhausted/dead or push a top-up.
    */
   balance_unverified?: boolean;
+  /** "check_failed" when the re-read or the activity check could not run; absent when activity contradicts the 0. */
+  balance_unverified_reason?: "check_failed";
 }
 interface PerProductError {
   status: "error";
@@ -122,9 +126,7 @@ export function deriveBalanceEvidence(raw: unknown): { exhausted?: boolean; bala
     return { exhausted: b.total > 0 && b.used >= b.total, balance_human: `${b.used}/${b.total} req` };
   }
   if (typeof b.balance === "number") {
-    const mb = b.balance / (1024 * 1024);
-    const balance_human = mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(1)} MB`;
-    return { exhausted: b.balance <= 0, balance_human };
+    return { exhausted: b.balance <= 0, balance_human: mbToHuman(b.balance / (1024 * 1024)) };
   }
   return {};
 }
@@ -146,9 +148,11 @@ export function deriveBalanceEvidence(raw: unknown): { exhausted?: boolean; bala
 //      (the SAME endpoint/window account_summary's capture_recent_count uses).
 //      Activity present contradicts the 0 → `balance_unverified:true`, never
 //      `exhausted:true`.
-//   3. reverse-safety: still 0 AND no recent activity → genuinely exhausted,
-//      byte-identical to pre-guard behavior. Never tell a truly-empty account
-//      it has money.
+//   3. reverse-safety: the re-read succeeded with 0 AND the activity check
+//      succeeded and found none → genuinely exhausted, byte-identical to
+//      pre-guard behavior. Never tell a truly-empty account it has money.
+//   4. either check could not run → nothing confirms the 0 → also
+//      `balance_unverified:true`. A top-up is only suggested for a confirmed 0.
 // The guard runs ONLY when the capture read is bare-number 0 (the live-
 // verified glitch shape) — the normal >0 path makes zero extra calls.
 
@@ -181,26 +185,28 @@ function isSuspectCaptureZero(raw: unknown): boolean {
 type CaptureZeroVerdict =
   | { kind: "recovered"; balance: number } // re-read returned a positive balance — transient 0 resolved
   | { kind: "contradicted" }               // still 0, but recent activity contradicts it — UNVERIFIED
-  | { kind: "confirmed" };                 // still 0 and nothing contradicts it — genuinely exhausted
+  | { kind: "check_failed" }               // a check could not run, so nothing confirms the 0 — UNVERIFIED
+  | { kind: "confirmed" };                 // both checks ran, still 0, no activity — genuinely exhausted
 
 /**
  * Verify a suspect capture 0 (see the block comment above). Never throws:
- * every failure of the extra calls degrades toward "confirmed" (today's
- * behavior) — the guard can only SOFTEN a 0 when positive contrary evidence
- * exists, never invent funds.
+ * a failed check yields "check_failed", never "confirmed" — and never invents
+ * funds: the 0 is still what gets reported, as unverified.
  */
 async function verifyCaptureZero(apiKey?: string): Promise<CaptureZeroVerdict> {
   const capturePath = FLOW_BALANCE_ENDPOINTS.find((e) => e.key === "capture")!.path;
 
   // 1. Single re-read after a short delay — resolves the purely transient case.
+  let rereadIsZero = false;
   try {
     await sleep(CAPTURE_ZERO_REREAD_DELAY_MS);
-    const reread = await devApiPost<unknown>(capturePath, {}, { apiKey });
-    if (typeof reread === "number" && reread > 0) {
+    const reread = parseCaptureBalance(await devApiPost<unknown>(capturePath, {}, { apiKey, requireSuccessCode: true }));
+    if (reread !== undefined && reread > 0) {
       return { kind: "recovered", balance: reread };
     }
+    rereadIsZero = reread !== undefined;
   } catch {
-    // Re-read failed — it cannot exonerate the 0; fall through to the cross-signal.
+    // Re-read failed — it neither exonerates nor confirms the 0; the cross-signal may still contradict it.
   }
 
   // 2. Cross-signal: recent SUCCESSFUL capture activity (status:"success" only).
@@ -219,20 +225,28 @@ async function verifyCaptureZero(apiKey?: string): Promise<CaptureZeroVerdict> {
         end_time: isoDateDaysAgo(0), // today
       },
       apiKey,
+      { requireSuccessCode: true },
     );
-    const parsed = JSON.parse(raw) as { data?: { list?: unknown[] | null } };
-    const recentCount = Array.isArray(parsed?.data?.list) ? parsed.data.list.length : 0;
-    if (recentCount > 0) return { kind: "contradicted" };
+    const { list, total } = (JSON.parse(raw) as { data?: { list?: unknown; total?: unknown } }).data ?? {};
+    if (Array.isArray(list) && list.length > 0) return { kind: "contradicted" };
+    // "No captures" has to be said: an empty array, or an explicit `null` (assumed to mean no rows, as
+    // on the static ISP list), and no `total` that says otherwise. Anything else, a missing `list`
+    // included, is not an answer.
+    const saysEmpty = (Array.isArray(list) || list === null) && (total === undefined || total === 0);
+    if (!saysEmpty) return { kind: "check_failed" };
   } catch {
-    // Activity check failed — nothing contradicts the 0; fall through to confirmed.
+    return { kind: "check_failed" };
   }
 
-  return { kind: "confirmed" };
+  return { kind: rereadIsZero ? "confirmed" : "check_failed" };
 }
 
 /** Softened human line for an unverified capture 0 — explicitly NOT "exhausted". */
 const CAPTURE_UNVERIFIED_HUMAN =
   "0.00 credits — UNVERIFIED (recent capture activity detected; likely a transient balance-read glitch — verify at dashboard.novada.com)";
+/** The same, when a check could not run: makes no claim about activity. */
+const CAPTURE_UNCHECKED_HUMAN =
+  "0.00 credits — UNVERIFIED (the balance read 0 and that could not be confirmed; verify at dashboard.novada.com)";
 
 /**
  * THE CLASS ("not provisioned") — SINGLE SOURCE OF TRUTH for every callsite
@@ -351,15 +365,15 @@ export async function novadaPlanBalanceAll(
   // Gated to the bare-number-0 case only — a >0 read (or any non-capture
   // product) takes this branch never and makes zero extra calls.
   const captureRead = flowResults.find((r) => r.key === "capture");
-  let captureBalanceUnverified = false;
+  let captureUnverified: "contradicted" | "check_failed" | null = null;
   if (captureRead?.ok && isSuspectCaptureZero(captureRead.data)) {
     const verdict = await verifyCaptureZero(apiKey);
     if (verdict.kind === "recovered") {
       // Transient 0 resolved — use the good re-read exactly as if it had been
       // the first read; the loop below derives evidence from it normally.
       captureRead.data = verdict.balance;
-    } else if (verdict.kind === "contradicted") {
-      captureBalanceUnverified = true;
+    } else if (verdict.kind !== "confirmed") {
+      captureUnverified = verdict.kind;
     }
     // "confirmed": leave the 0 as-is → deriveBalanceEvidence reports
     // exhausted:true, byte-identical to pre-guard behavior (reverse-safety).
@@ -375,8 +389,8 @@ export async function novadaPlanBalanceAll(
   for (const r of flowResults) {
     if (r.ok) {
       const enriched = enrichBalance(r.data);
-      if (r.key === "capture" && captureBalanceUnverified) {
-        // Suspect 0 contradicted by recent activity: report the raw 0 honestly,
+      if (r.key === "capture" && captureUnverified) {
+        // Suspect 0 that is contradicted or unconfirmed: report the raw 0 honestly,
         // but with `balance_unverified` instead of `exhausted` and a softened
         // human line — a consumer must never render this as "exhausted/top up".
         summary[r.key] = {
@@ -384,7 +398,8 @@ export async function novadaPlanBalanceAll(
           balance: r.data,
           ...enriched,
           balance_unverified: true,
-          balance_human: CAPTURE_UNVERIFIED_HUMAN,
+          ...(captureUnverified === "check_failed" ? { balance_unverified_reason: captureUnverified } : {}),
+          balance_human: captureUnverified === "check_failed" ? CAPTURE_UNCHECKED_HUMAN : CAPTURE_UNVERIFIED_HUMAN,
         };
       } else {
         summary[r.key] = { status: "ok", balance: r.data, ...enriched, ...deriveBalanceEvidence(r.data) };
@@ -459,8 +474,11 @@ export async function novadaPlanBalanceAll(
         (expired_products.length > 0
           ? `Products ${expired_products.join(", ")} have EXPIRED plans (balance=0, expired=true). Master wallet currency still available — call novada_account(section="balance"). To restock, the user needs to purchase a new plan at https://dashboard.novada.com.`
           : "Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\"balance\").") +
-        (captureBalanceUnverified
+        (captureUnverified === "contradicted"
           ? " NOTE: the Capture balance endpoint read 0 twice, but recent capture activity contradicts it (known intermittent backend glitch) — do NOT report Capture as exhausted or push a top-up; tell the user to verify the real balance at https://dashboard.novada.com."
+          : "") +
+        (captureUnverified === "check_failed"
+          ? " NOTE: the Capture balance endpoint read 0, but the checks that would confirm it could not run — do NOT report Capture as exhausted or push a top-up; tell the user to verify the real balance at https://dashboard.novada.com."
           : ""),
     },
     null,

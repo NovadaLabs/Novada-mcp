@@ -140,6 +140,8 @@ declare function dispatchTool(name: string, args: Record<string, unknown>, apiKe
      * handler then always runs inside the policy context.
      */
     directFetch?: boolean;
+    /** Whether results may carry low / expiring / used-up balance notices. Omitted = yes (local npm); hosted passes the surface policy's value. */
+    balanceNotices?: boolean;
     /**
      * Confirms "novada_static_ip_mgmt" action="reveal_credentials" via MCP
      * elicitation instead of the approval_token flow. `undefined` on every

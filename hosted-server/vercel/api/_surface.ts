@@ -153,6 +153,8 @@ export interface SurfacePolicy {
   routeHiddenAliases: boolean;
   /** Whether the one-time onboarding notice (it advertises free credits) may be appended to results. */
   firstRunNotice: boolean;
+  /** Whether account, setup and proxy results may say that a balance is low, used up or expiring, with a link to top up or renew. */
+  balanceNotices: boolean;
   /** Whether prompts/resources are advertised alongside tools. */
   promptsAndResources: boolean;
   /** Whether error guidance may point the user at the local npm server (`npx novada-mcp`) — i.e. at another client. */
@@ -277,6 +279,7 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     annotationRules: [],
     routeHiddenAliases: true,
     firstRunNotice: true,
+    balanceNotices: true,
     promptsAndResources: true,
     mentionLocalServer: true,
     rateLimitNotice: true,
@@ -294,6 +297,7 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     ],
     routeHiddenAliases: false,
     firstRunNotice: false,
+    balanceNotices: false,
     promptsAndResources: false,
     mentionLocalServer: false,
     // Off here on purpose: the ChatGPT app's instructions are the text under
@@ -313,6 +317,7 @@ export const SURFACE_POLICIES: Readonly<Record<HostedSurface, SurfacePolicy>> = 
     annotationRules: [],
     routeHiddenAliases: false,
     firstRunNotice: false,
+    balanceNotices: false,
     promptsAndResources: false,
     mentionLocalServer: false,
     rateLimitNotice: true,

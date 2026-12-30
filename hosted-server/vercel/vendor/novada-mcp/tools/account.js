@@ -20,6 +20,7 @@ import { novadaWalletUsageRecord } from "./wallet_usage_record.js";
 import { novadaPlanBalanceAll } from "./plan_balance_all.js";
 import { novadaTrafficDaily } from "./traffic_daily.js";
 import { novadaHealth } from "./health.js";
+import { deriveBalanceNotices, hasBalanceReading, mbToHuman, renderNotices } from "./balance_notices.js";
 import { NovadaError, NovadaErrorCode, sanitizeServerMsg } from "../_core/errors.js";
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 export const AccountParamsSchema = z
@@ -130,12 +131,6 @@ function planIcon(expired, unavailable, isError, exhausted, unverified) {
     if (exhausted)
         return "⚠️ exhausted";
     return "✅ active";
-}
-/** MB → human units: shows GB when ≥ 1024 */
-function mbToHuman(mb) {
-    if (mb >= 1024)
-        return `${(mb / 1024).toFixed(1)} GB`;
-    return `${mb.toFixed(1)} MB`;
 }
 /**
  * Normalize the polymorphic `balance` field returned by the developer API.
@@ -278,6 +273,7 @@ function renderSummaryCard(summaryData) {
         lines.push(planRow(label, val));
     }
     lines.push("");
+    lines.push(...renderNotices(summaryData.notices ?? []));
     // ── Capture recent ──────────────────────────────────────────────────────
     if (capture?.status === "ok") {
         const recent = capture.recent ?? [];
@@ -320,14 +316,15 @@ function renderSummaryCard(summaryData) {
     return lines.join("\n");
 }
 /** Render wallet balance as a card. */
-function renderBalanceCard(raw) {
+function renderBalanceCard(raw, notices) {
     const data = raw.data;
     const balance = typeof data?.balance === "number" ? data.balance : undefined;
     // No currency field from the API → print bare number, do not invent €/$.
     const currency = typeof data?.currency === "string" ? data.currency : "";
     if (balance === undefined)
         return "**Wallet balance:** unavailable";
-    return `## Wallet Balance\n\n**${currency}${balance.toFixed(2)}** available *(currency as shown in your dashboard)*\n\n*Use \`section=plans\` for per-product MB quotas.*`;
+    const card = `## Wallet Balance\n\n**${currency}${balance.toFixed(2)}** available *(currency as shown in your dashboard)*\n\n*Use \`section=plans\` for per-product MB quotas.*`;
+    return [card, "", ...renderNotices(notices)].join("\n").trimEnd();
 }
 /** Render wallet usage as a markdown table card. */
 export function renderUsageCard(raw) {
@@ -378,7 +375,7 @@ export function renderUsageCard(raw) {
     return lines.join("\n");
 }
 /** Render plan balances as a markdown table card. */
-function renderPlansCard(raw) {
+function renderPlansCard(raw, notices) {
     const perProduct = raw.per_product ?? {};
     const planSummary = raw.summary ?? {};
     const expiredProducts = planSummary.expired_products ?? [];
@@ -404,7 +401,8 @@ function renderPlansCard(raw) {
             continue;
         lines.push(planRow(label, val));
     }
-    return lines.join("\n");
+    lines.push("", ...renderNotices(notices));
+    return lines.join("\n").trimEnd();
 }
 /** Render traffic data as a markdown table card. */
 function renderTrafficCard(raw) {
@@ -513,7 +511,33 @@ function flattenSummaryJson(summaryData) {
         capture_recent_count: Array.isArray(capture?.recent) ? capture.recent.length : 0,
         errors: cleanErrors,
         agent_instruction: summaryData.agent_instruction,
+        // Not a second time for a ledger whose top-up agent_instruction (which the card does not show) asks for.
+        ...(summaryData.notices
+            ? { notices: summaryData.notices.filter((n) => n.product !== summaryData.top_up_stated_for) }
+            : {}),
     };
+}
+/**
+ * Notices for the "balance" / "plans" sections, from the data that section already read. Null =
+ * leave the result as it is: notices are switched off, or none of the section's balances could be
+ * read (the "temporarily unavailable" reply included).
+ */
+function sectionNotices(raw, options) {
+    const readings = { wallet: raw.data, perProduct: raw.per_product };
+    return options.balanceNotices === false || !hasBalanceReading(readings) ? null : deriveBalanceNotices(readings);
+}
+/** Render a "balance" / "plans" result: card through `renderCard`, JSON with a `notices` array. */
+function renderWithNotices(result, format, options, renderCard) {
+    try {
+        const raw = JSON.parse(result);
+        const notices = sectionNotices(raw, options);
+        if (format === "card")
+            return renderCard(raw, notices ?? []);
+        return notices ? JSON.stringify({ ...raw, notices }, null, 2) : result;
+    }
+    catch {
+        return result;
+    }
 }
 // ─── Graceful degradation helpers ────────────────────────────────────────────
 const DASHBOARD_WALLET_URL = "https://dashboard.novada.com/wallet/";
@@ -596,8 +620,9 @@ async function withAccountFallback(fn, format, sectionLabel) {
 /**
  * Unified account & billing tool.
  * Routes to the appropriate underlying function based on `section`.
+ * `options.balanceNotices: false` leaves out the low / expiring / used-up notices.
  */
-export async function novadaAccount(params, apiKey) {
+export async function novadaAccount(params, apiKey, options = {}) {
     const section = params.section ?? "summary";
     const format = params.format ?? "card";
     switch (section) {
@@ -611,7 +636,7 @@ export async function novadaAccount(params, apiKey) {
             let healthResult;
             try {
                 [summaryResult, healthResult] = await Promise.all([
-                    novadaAccountSummary({}, apiKey),
+                    novadaAccountSummary({}, apiKey, options),
                     novadaHealth(apiKey ?? "", "full"),
                 ]);
             }
@@ -669,16 +694,8 @@ export async function novadaAccount(params, apiKey) {
             const result = await withAccountFallback(() => novadaWalletBalance({}, apiKey), format, "balance");
             if (typeof result !== "string")
                 return String(result);
-            if (format === "card") {
-                try {
-                    return renderBalanceCard(JSON.parse(result));
-                }
-                catch {
-                    return result;
-                }
-            }
-            // json: pass through (wallet_balance already returns clean single-level data)
-            return result;
+            // json: pass through plus `notices` (wallet_balance already returns clean single-level data)
+            return renderWithNotices(result, format, options, renderBalanceCard);
         }
         case "usage": {
             const result = await withAccountFallback(() => novadaWalletUsageRecord({
@@ -706,15 +723,7 @@ export async function novadaAccount(params, apiKey) {
             const result = await withAccountFallback(() => novadaPlanBalanceAll({ products: products && products.length > 0 ? products : undefined }, apiKey), format, "plans");
             if (typeof result !== "string")
                 return String(result);
-            if (format === "card") {
-                try {
-                    return renderPlansCard(JSON.parse(result));
-                }
-                catch {
-                    return result;
-                }
-            }
-            return result;
+            return renderWithNotices(result, format, options, renderPlansCard);
         }
         case "traffic": {
             // Validate products subset (traffic-specific values)

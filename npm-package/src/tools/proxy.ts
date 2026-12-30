@@ -1,4 +1,5 @@
 import type { ProxyParams } from "./types.js";
+import { deriveBalanceNotices, type BalanceNoticeOptions } from "./balance_notices.js";
 import { resolveProxyCredentials } from "../utils/credentials.js";
 import { novadaProxyStatic } from "./proxy_static.js";
 import { novadaProxyDedicated } from "./proxy_dedicated.js";
@@ -158,11 +159,14 @@ const VERIFY_HEADER =
  */
 async function buildEvidenceBlock(opts: {
   ledgerLine: string;
+  /** Low / expiring notice for this plan, shown under the ledger line. */
+  notice?: string;
   wantVerify: boolean;
   target: ProxyVerifyTarget | null;
   requestedCountry?: string;
 }): Promise<string> {
   const lines: string[] = [`## Ledger (plan preflight)`, opts.ledgerLine, ``, VERIFY_HEADER];
+  let topUpAlreadySuggested = false;
 
   if (!opts.wantVerify) {
     lines.push(`verification: skipped (verify=false — no live check performed)`);
@@ -217,6 +221,7 @@ async function buildEvidenceBlock(opts: {
         );
       }
     } else {
+      topUpAlreadySuggested = result.failure_class === "payment_required"; // its hint below says top up / renew
       lines.push(
         `status: verification_failed (${result.failure_class})`,
         `detail: ${result.detail}${result.http_status !== undefined ? ` [HTTP ${result.http_status}]` : ""}`,
@@ -225,6 +230,7 @@ async function buildEvidenceBlock(opts: {
       );
     }
   }
+  if (opts.notice && !topUpAlreadySuggested) lines.splice(2, 0, opts.notice);
   return lines.join("\n");
 }
 
@@ -233,8 +239,9 @@ async function buildEvidenceBlock(opts: {
  *
  * Agents use this when they need to make HTTP requests through a residential proxy,
  * bypass geo-restrictions, or maintain IP consistency across a session.
+ * `options.balanceNotices: false` leaves out the low / expiring notice.
  */
-export async function novadaProxy(params: ProxyParams): Promise<string> {
+export async function novadaProxy(params: ProxyParams, options: BalanceNoticeOptions = {}): Promise<string> {
   // F1: On the hosted door (Vercel), when the caller did NOT explicitly pass a
   // format, default to "url" (a single pasteable proxy URL string) rather than
   // whatever the schema default is. Local/stdio callers are unaffected.
@@ -369,6 +376,9 @@ export async function novadaProxy(params: ProxyParams): Promise<string> {
   // returned evidence contains no credential bytes.
   const evidence = await buildEvidenceBlock({
     ledgerLine: ledgerDisclosure(ledger, proxyCreds.source),
+    notice: options.balanceNotices !== false && ledger?.status === "active"
+      ? deriveBalanceNotices({ perProduct: { [ledger.product]: { status: "ok", balance: ledger.balance } } })[0]?.message
+      : undefined,
     wantVerify,
     target: {
       host: proxyHost,

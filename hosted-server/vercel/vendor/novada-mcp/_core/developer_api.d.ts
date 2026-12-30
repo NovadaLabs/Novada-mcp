@@ -37,6 +37,15 @@ export declare function withDateRangeCompat<T extends Record<string, unknown>>(b
     start?: string;
     end?: string;
 }): T & Record<string, unknown>;
+export interface DevApiPostOptions {
+    apiKey?: string;
+    timeoutMs?: number;
+    /**
+     * Accept only a reply that carries the success code (0). By default a reply without any `code` is
+     * accepted too; a caller that draws a conclusion from an EMPTY answer must not take one for it.
+     */
+    requireSuccessCode?: boolean;
+}
 /**
  * POST to a developer-api endpoint and unwrap the standard `{code, msg, data}`
  * envelope. Body is encoded as `multipart/form-data` (NOT JSON) per the API
@@ -47,10 +56,7 @@ export declare function withDateRangeCompat<T extends Record<string, unknown>>(b
  * backoff. Every other non-zero code (11000/10002/401/etc.) fails immediately,
  * unchanged from prior behavior.
  */
-export declare function devApiPost<T = unknown>(path: string, body: Record<string, unknown>, opts?: {
-    apiKey?: string;
-    timeoutMs?: number;
-}): Promise<T>;
+export declare function devApiPost<T = unknown>(path: string, body: Record<string, unknown>, opts?: DevApiPostOptions): Promise<T>;
 /** Run several developer-api calls in parallel and collect per-call outcomes. */
 export interface ParallelResult<T> {
     key: string;

@@ -1,7 +1,7 @@
 // Wraps POST /v1/capture/logs on developer-api.novada.com.
 
 import { z } from "zod";
-import { devApiPost, withDateRangeCompat } from "../_core/developer_api.js";
+import { devApiPost, withDateRangeCompat, type DevApiPostOptions } from "../_core/developer_api.js";
 
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 
@@ -43,10 +43,12 @@ export function validateCaptureLogsParams(
  * Fetch paginated capture task logs. Date range is forwarded with the
  * `strat_time`/`start_time` typo-compat shim so this tool keeps working
  * whether or not Novada fixes the server-side spelling.
+ * `options.requireSuccessCode`: see DevApiPostOptions.
  */
 export async function novadaCaptureLogs(
   params: CaptureLogsParams,
   apiKey?: string,
+  options: Pick<DevApiPostOptions, "requireSuccessCode"> = {},
 ): Promise<string> {
   const baseBody: Record<string, unknown> = {
     page: params.page,
@@ -61,7 +63,7 @@ export async function novadaCaptureLogs(
       ? withDateRangeCompat(baseBody, { start: params.start_time, end: params.end_time })
       : baseBody;
 
-  const data = await devApiPost<unknown>("/v1/capture/logs", body, { apiKey });
+  const data = await devApiPost<unknown>("/v1/capture/logs", body, { apiKey, ...options });
 
   return JSON.stringify(
     {

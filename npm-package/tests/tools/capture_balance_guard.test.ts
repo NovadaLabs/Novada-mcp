@@ -21,8 +21,9 @@
  *      /v1/capture/logs 7-day window account_summary's capture_recent uses.
  *      Activity present → `balance_unverified:true`, exhausted NOT set,
  *      softened balance_human.
- *   3. reverse-safety: still 0 + NO recent activity → `exhausted:true`
- *      exactly as today. Never tell a truly-empty account it has money.
+ *   3. reverse-safety: the re-read succeeded with 0 AND the activity check
+ *      succeeded with NO activity → `exhausted:true`. If either check could
+ *      not run, nothing confirms the 0 → `balance_unverified:true`. Never tell a truly-empty account it has money.
  *   4. the >0 path makes ZERO extra calls (asserted via devApiPost call
  *      counts) and is byte-unchanged in behavior.
  *
@@ -194,14 +195,26 @@ describe("capture zero-balance guard — reverse-safety", () => {
     expect(entry.balance_human).toBe("0.00 credits");
   });
 
-  it("0 both reads + activity check THROWS → nothing contradicts the 0 → exhausted:true (fail toward today's behavior)", async () => {
-    routePost({ reread: 0, logsError: new Error("Developer-api returned HTTP 503") });
+  // A check that could not run confirms nothing: no "exhausted", no top-up prompt.
+  const DOWN = new Error("Developer-api returned HTTP 503");
+  it.each([
+    ["re-read 0, activity check fails", { reread: 0, logsError: DOWN }],
+    ["re-read fails, activity check finds nothing", { rereadError: DOWN, logsList: [] }],
+    ["both checks fail", { rereadError: DOWN, logsError: DOWN }],
+    ["re-read returns no number, activity check finds nothing", { reread: { msg: "busy" }, logsList: [] }],
+    ["re-read 0, activity check's list is not a list", { reread: 0, logsList: "busy" as unknown as unknown[] }],
+  ] as Array<[string, RouteOpts]>)("%s → unverified, not exhausted", async (_name, opts) => {
+    routePost(opts);
 
     const parsed = await runCaptureOnly(0);
     const entry = parsed.per_product.capture;
 
-    expect(entry.exhausted).toBe(true);
-    expect(entry.balance_unverified).toBeUndefined();
+    expect(entry.balance_unverified).toBe(true);
+    expect(entry.exhausted).toBeUndefined();
+    expect(entry.balance_human).toContain("could not be confirmed");
+    expect(entry.balance_human).not.toContain("recent capture activity");
+    expect(postCalls(CAPTURE_BALANCE_PATH)).toBe(1);
+    expect(postCalls(CAPTURE_LOGS_PATH)).toBe(1);
   });
 });
 
@@ -319,5 +332,44 @@ describe("novada_setup readiness — unverified capture is active-but-unverified
     expect(productsLine).toBeTruthy();
     expect(productsLine).toMatch(/capture[^\n·]*unverified/);
     expect(productsLine).not.toMatch(/capture[^\n·]*exhausted/);
+  });
+});
+
+// ─── 7. The live shape (a bare number) reaches setup and the summary ─────────
+
+describe("Capture balance on the live shape (a bare number)", () => {
+  const PLANS = (capture: unknown) => async (calls: Array<{ key: string }>) =>
+    calls.map((c) => ({ key: c.key, ok: true, data: c.key === "capture" ? capture : { balance: 40 * 1024 ** 3, expire_time: 9_999_999_999 } }));
+
+  it("setup shows a funded Capture balance", async () => {
+    routePost();
+    mockedParallel.mockImplementation(PLANS(FUNDED) as never);
+    const result = await novadaSetup({} as never, "sk-test-LIVE0001");
+    expect(result).toContain("Capture balance: 68.76");
+    expect(result).toContain("capture_balance: 68.76");
+  });
+
+  it("setup and summary warn on a confirmed 0", async () => {
+    routePost({ reread: 0, logsList: [] });
+    mockedParallel.mockImplementation(PLANS(0) as never);
+    const setup = await novadaSetup({} as never, "sk-test-LIVE0001");
+    expect(setup).toContain("Capture balance: 0.00");
+    expect(setup).toContain("Top up Capture at");
+    const summary = JSON.parse(await novadaAccount(validateAccountParams({ section: "summary", format: "json" }))) as { agent_instruction: string };
+    expect(summary.agent_instruction).toContain("Capture balance is 0.00");
+  });
+
+  it.each([
+    ["contradicted by activity", { reread: 0, logsList: [{ task_id: "t1" }] }],
+    ["not checked", { reread: 0, logsError: new Error("Developer-api returned HTTP 503") }],
+  ] as Array<[string, RouteOpts]>)("setup and summary never ask for a top-up on an unverified 0 (%s)", async (_name, opts) => {
+    routePost(opts);
+    mockedParallel.mockImplementation(PLANS(0) as never);
+    const setup = await novadaSetup({} as never, "sk-test-LIVE0001");
+    expect(setup).toContain("Capture balance: read as 0 but not verified");
+    expect(setup.toLowerCase()).not.toContain("top up");
+    expect(setup).not.toContain("capture_balance:");
+    const summary = JSON.parse(await novadaAccount(validateAccountParams({ section: "summary", format: "json" }))) as { agent_instruction: string };
+    expect(summary.agent_instruction).not.toContain("Capture balance is 0.00");
   });
 });

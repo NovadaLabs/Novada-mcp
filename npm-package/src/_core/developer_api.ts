@@ -284,6 +284,16 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface DevApiPostOptions {
+  apiKey?: string;
+  timeoutMs?: number;
+  /**
+   * Accept only a reply that carries the success code (0). By default a reply without any `code` is
+   * accepted too; a caller that draws a conclusion from an EMPTY answer must not take one for it.
+   */
+  requireSuccessCode?: boolean;
+}
+
 /**
  * POST to a developer-api endpoint and unwrap the standard `{code, msg, data}`
  * envelope. Body is encoded as `multipart/form-data` (NOT JSON) per the API
@@ -297,7 +307,7 @@ function sleep(ms: number): Promise<void> {
 export async function devApiPost<T = unknown>(
   path: string,
   body: Record<string, unknown>,
-  opts: { apiKey?: string; timeoutMs?: number } = {},
+  opts: DevApiPostOptions = {},
 ): Promise<T> {
   const apiKey = opts.apiKey ?? getDeveloperApiKey();
   const timeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -395,6 +405,9 @@ export async function devApiPost<T = unknown>(
       throw err;
     }
 
+    if (envelope.code === undefined && opts.requireSuccessCode) {
+      throw makeNovadaError(NovadaErrorCode.API_DOWN, `Developer-api reply at ${path} carries no result code.`);
+    }
     if (envelope.code === 0 || envelope.code === undefined) {
       return (envelope.data ?? ({} as T)) as T;
     }

@@ -320,6 +320,9 @@ export async function devApiPost(path, body, opts = {}) {
             }
             throw err;
         }
+        if (envelope.code === undefined && opts.requireSuccessCode) {
+            throw makeNovadaError(NovadaErrorCode.API_DOWN, `Developer-api reply at ${path} carries no result code.`);
+        }
         if (envelope.code === 0 || envelope.code === undefined) {
             return (envelope.data ?? {});
         }

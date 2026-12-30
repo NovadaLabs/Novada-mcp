@@ -1,6 +1,7 @@
 import { z, ZodError } from "zod";
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaPlanBalanceAll, validatePlanBalanceAllParams } from "./plan_balance_all.js";
+import { deriveBalanceNotices, parseCaptureBalance, renderNotices, type BalanceNoticeOptions } from "./balance_notices.js";
 import { NovadaError, NovadaErrorCode } from "../_core/errors.js";
 import { VERSION } from "../config.js";
 
@@ -65,10 +66,14 @@ interface Validation {
    * Drives the wording — "did not respond" is only said when it is true.
    */
   noResponse?: boolean;
+  /** The wallet endpoint's data, when it was read — for the balance notices. */
+  wallet?: unknown;
   /** Wallet ledger balance, when known — for the machine-readable `## Agent` block. */
   walletBalance?: number;
   /** Capture ledger balance, when known — see fetchCaptureLine's doc comment. */
   captureBalance?: number;
+  /** The per-product entry the Capture part of `balanceLine` was built from — for the balance notices. */
+  captureEntry?: PerProductEntry;
 }
 
 /**
@@ -89,20 +94,24 @@ interface Validation {
  */
 async function fetchCaptureLine(
   effectiveKey: string | undefined,
-): Promise<{ line: string; balance?: number }> {
+): Promise<{ line: string; balance?: number; entry?: PerProductEntry }> {
   try {
     const raw = await novadaPlanBalanceAll({ products: ["capture"] } as never, effectiveKey);
     const parsed = JSON.parse(raw) as {
-      per_product?: Record<string, { status?: string; balance?: unknown; unavailable?: boolean }>;
+      per_product?: Record<string, PerProductEntry>;
     };
     const entry = parsed?.per_product?.capture;
-    if (entry?.status === "ok" && entry.balance && typeof entry.balance === "object") {
-      const b = (entry.balance as Record<string, unknown>).balance;
-      if (typeof b === "number") {
+    if (entry?.status === "ok" && entry.balance_unverified) {
+      // A 0 nothing confirms: no number for the machine block, no top-up text.
+      return { line: ` · Capture balance: read as 0 but not verified — check it at ${URL_DASHBOARD}`, balance: undefined, entry };
+    }
+    if (entry?.status === "ok") {
+      const b = parseCaptureBalance(entry.balance);
+      if (b !== undefined) {
         const line = b > 0
           ? ` · Capture balance: ${b.toFixed(2)} (separate ledger — funds novada_search/novada_scrape/render escalation; top up separately at ${URL_DASHBOARD} if this hits 0)`
           : ` · Capture balance: 0.00 — novada_search/novada_scrape/render calls will fail even though Wallet may still have funds; these are DIFFERENT ledgers. Top up Capture at ${URL_DASHBOARD}`;
-        return { line, balance: b };
+        return { line, balance: b, entry };
       }
     }
     if (entry?.unavailable) {
@@ -133,14 +142,16 @@ const PRODUCT_STATUS_ICON: Record<ProductStatus, string> = {
 /** Shape of one plan_balance_all per_product entry (subset setup consumes). */
 interface PerProductEntry {
   status?: string;
+  balance?: unknown;
   error?: string;
   unavailable?: boolean;
   expired?: boolean;
   expires_at_human?: string;
   exhausted?: boolean;
   balance_human?: string;
-  /** Capture zero-balance guard flag (plan_balance_all.ts) — suspect 0 contradicted by recent activity. */
+  /** Capture zero-balance guard flag (plan_balance_all.ts) — a 0 that is contradicted or could not be checked. */
   balance_unverified?: boolean;
+  balance_unverified_reason?: string;
 }
 
 interface ProductReadiness {
@@ -148,6 +159,8 @@ interface ProductReadiness {
   line: string;
   /** Machine-readable status per product key, in response order. */
   statuses: Record<string, ProductStatus>;
+  /** The per-product entries the line was built from — for the balance notices. */
+  perProduct: Record<string, PerProductEntry>;
 }
 
 /**
@@ -164,7 +177,12 @@ function deriveProductStatus(entry: PerProductEntry): { status: ProductStatus; d
     // before `exhausted` so it shadows any stale exhaustion signal (plan_
     // balance_all sets exactly one of the two, but order here is the backstop).
     if (entry.balance_unverified) {
-      return { status: "unverified", detail: "balance read 0 but recent activity contradicts it — likely transient; verify at dashboard.novada.com" };
+      return {
+        status: "unverified",
+        detail: entry.balance_unverified_reason === "check_failed"
+          ? "balance read 0 but that could not be confirmed; verify at dashboard.novada.com"
+          : "balance read 0 but recent activity contradicts it — likely transient; verify at dashboard.novada.com",
+      };
     }
     if (entry.exhausted) return { status: "exhausted", detail: entry.balance_human ?? "" };
     return { status: "active", detail: entry.balance_human ?? "" };
@@ -212,7 +230,7 @@ async function fetchProductReadiness(effectiveKey: string | undefined): Promise<
       parts.push(`${key} ${PRODUCT_STATUS_ICON[status]} ${label}${detail ? ` (${detail})` : ""}`);
     }
     if (parts.length === 0) return null;
-    return { line: parts.join(" · "), statuses };
+    return { line: parts.join(" · "), statuses, perProduct: per };
   } catch {
     return null;
   }
@@ -226,7 +244,7 @@ async function fetchProductReadiness(effectiveKey: string | undefined): Promise<
  *
  * Never throws — classifies the outcome into one of the four key-states.
  */
-async function validateKey(effectiveKey: string | undefined): Promise<Validation> {
+async function validateKey(effectiveKey: string | undefined, options: BalanceNoticeOptions): Promise<Validation> {
   if (!effectiveKey) return { state: "not_set" };
 
   try {
@@ -241,10 +259,12 @@ async function validateKey(effectiveKey: string | undefined): Promise<Validation
       // fetchCaptureLine's doc comment. Never lets a Capture-fetch failure hide
       // the (already successful) Wallet result.
       const capture = await fetchCaptureLine(effectiveKey);
+      // Never "enough to start testing" above a notice that says the wallet is running low.
+      const saidLow = options.balanceNotices !== false && deriveBalanceNotices({ wallet: parsed.data }).length > 0;
       const balanceLine = balance > 0
-        ? `Wallet balance: ${currency}${balance.toFixed(2)} (currency as shown in your dashboard) — enough to start testing.${capture.line}${identitySuffix(effectiveKey)}`
+        ? `Wallet balance: ${currency}${balance.toFixed(2)} (currency as shown in your dashboard)${saidLow ? "" : " — enough to start testing"}.${capture.line}${identitySuffix(effectiveKey)}`
         : `Wallet balance: ${currency}0.00 (currency as shown in your dashboard) — top up at ${URL_DASHBOARD} to run pay-per-use tools.${capture.line}${identitySuffix(effectiveKey)}`;
-      return { state: "ready", balanceLine, walletBalance: balance, captureBalance: capture.balance };
+      return { state: "ready", balanceLine, wallet: parsed.data, walletBalance: balance, captureBalance: capture.balance, captureEntry: capture.entry };
     }
     // Key was accepted (no auth error) but balance shape was unexpected — still
     // "ready" (the credential works); just can't show a number.
@@ -302,6 +322,7 @@ export async function novadaSetup(
   // Tools this session can actually call (hosted passes its filtered set). Omitted = all
   // visible (local stdio). Orientation text must never name a tool the session can't call.
   visibleTools?: ReadonlySet<string>,
+  options: BalanceNoticeOptions = {},
 ): Promise<string> {
   const isVisible = (tool: string): boolean => !visibleTools || visibleTools.has(tool);
   const browserVisible = isVisible("novada_browser");
@@ -318,7 +339,7 @@ export async function novadaSetup(
   const effectiveKey = callerApiKey?.trim() || devApiKey || apiKey;
   const proxyConfigured = !!(proxyUser && proxyPass && proxyEndpoint);
 
-  const validation = await validateKey(effectiveKey);
+  const validation = await validateKey(effectiveKey, options);
   const { state } = validation;
 
   // B2: full-ledger per-product readiness — only once the key is known to
@@ -358,6 +379,17 @@ export async function novadaSetup(
     );
   }
   L.push("");
+  if (state === "ready" && options.balanceNotices !== false) {
+    // The balance line above already says so, with a link, when the wallet or Capture is at 0.
+    const statedAbove: Readonly<Record<string, number | undefined>> = { wallet: validation.walletBalance, capture: validation.captureBalance };
+    // Capture is read twice per call and each read is verified on its own; the notice must come from
+    // the read that line shows, or one reply could say both "not verified" and "used up".
+    const perProduct = { ...readiness?.perProduct, capture: validation.captureEntry };
+    L.push(...renderNotices(
+      deriveBalanceNotices({ wallet: validation.wallet, perProduct })
+        .filter((n) => !(n.kind === "used_up" && (statedAbove[n.product] ?? 1) <= 0)),
+    ));
+  }
 
   // ─── (b) Next action for this state ───────────────────────────────────────
   if (state === "not_set") {

@@ -251,7 +251,7 @@ import { appendGatewayFooter } from "./_footer.js";
 //     version-derive fix lives only in hosted-server/, so npm stays 0.8.4 while
 //     the hosted build is "t1". Bump it per server-only deploy; reset to "t1" (or "")
 //     whenever the vendored package version changes.
-const HOSTED_BUILD = "t3";
+const HOSTED_BUILD = "";
 const HOSTED_VERSION = HOSTED_BUILD
   ? `${vendorPkg.version}.${HOSTED_BUILD}-hosted`
   : `${vendorPkg.version}-hosted`;
@@ -1967,7 +1967,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         // Pass the caller's token so setup validates the CUSTOMER's key (not the server env fallback).
         // 3rd arg = this surface's visible tool set, so setup never names a hidden tool
         // (e.g. novada_browser on hosted) — same mechanism novada_discover uses.
-        const result = await novadaSetup(validateSetupParams(argsObj), ctx.token, visibleToolNames);
+        const result = await novadaSetup(validateSetupParams(argsObj), ctx.token, visibleToolNames, { balanceNotices: policy.balanceNotices });
         logUsage(env, ctx.token, name, true, Date.now() - started);
         const setupFooter = buildStatusFooter(name);
         await scheduleToolEvent({ outcome: "ok" });
@@ -2136,7 +2136,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
         // this path even before the refusal, and no other tool consumes it.
         // F3: the surface's direct-fetch decision is passed EXPLICITLY as well as via
         // the async context (runDispatch) — core routes to the plain reader if either says so.
-        runDispatch(() => dispatch(name, argsObj, apiKey, { onProgress: undefined, visibleTools: visibleToolNames, elicitConfirm: undefined, directFetch: policy.directFetch })),
+        runDispatch(() => dispatch(name, argsObj, apiKey, { onProgress: undefined, visibleTools: visibleToolNames, elicitConfirm: undefined, directFetch: policy.directFetch, balanceNotices: policy.balanceNotices })),
         policy,
       );
 
