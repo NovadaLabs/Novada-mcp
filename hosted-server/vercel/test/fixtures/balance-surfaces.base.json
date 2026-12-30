@@ -19,9 +19,7 @@
    "/v1/capture/get_balance",
    "/v1/static_house/list status=1",
    "/v1/static_house/list status=2",
-   "/v1/static_house/list status=3",
-   "fetch /v1/proxy_account/list",
-   "fetch /v1/proxy_account/list"
+   "/v1/static_house/list status=3"
   ]
  },
  "default healthy novada_account summary json": {
