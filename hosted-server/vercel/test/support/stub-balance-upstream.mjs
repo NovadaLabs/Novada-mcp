@@ -4,7 +4,7 @@
  * $BALANCE_SCENARIO_FILE (re-read on every request, so one server serves every scenario) and
  * appends one line per upstream request to $UPSTREAM_LOG: "<path> <status filter if any>".
  * The scraper API answers with one inline record, or "Insufficient balance" when the request mentions
- * "no-balance". Nothing leaves the machine: any other host is refused. Shapes are the live API's, values are
+ * "no-balance", or a server error when it mentions "search-down". Nothing leaves the machine: any other host is refused. Shapes are the live API's, values are
  * synthetic. The clock is FROZEN at BALANCE_NOW so two captures can be compared byte for byte.
  * Test support only.
  */
@@ -33,6 +33,14 @@ const awaitingReread = [];
 const ok = (data) => ({ status: 200, data: { code: 0, msg: "success", data } });
 const STATIC_STATUS_RE = /name="status"\r\n\r\n([^\r]*)/;
 
+/** Used traffic per day, in MB as the tool reads it (the live unit is not confirmed). */
+const TRAFFIC_MB = { "/v1/residential_flow/consume_log": [2000, 500], "/v1/isp_flow/consume_log": [1010], "/v1/dc_flow/consume_log": [100], "/v1/mobile_flow/mobile_flow_use": [3000] };
+/** Used and allowed traffic per sub-account, in bytes. */
+const SUB_ACCOUNTS = [
+  { account: "example_sub_1", password: "example_pass", status: 1, consumed_residential_flow: 2.4e9, limit_residential_flow: 10e9, consumed_isp_flow: 5e8 },
+  { account: "example_sub_2", password: "example_pass", status: -3, remark: "example", consumed_dc_flow: 25e6 },
+];
+
 function answer(path, body) {
   const s = scenario();
   if (path === "/v1/capture/get_balance") {
@@ -53,6 +61,8 @@ function answer(path, body) {
     const status = STATIC_STATUS_RE.exec(body)?.[1];
     return ok(status === "1" ? { list: s.static, page: 1, limit: 200, total: s.static.length } : { list: null, page: 1, limit: 1, total: 0 });
   }
+  if (TRAFFIC_MB[path]) return ok({ list: TRAFFIC_MB[path].map((traffic_mb, i) => ({ day: `2026-06-0${i + 1}`, traffic_mb })) });
+  if (path === "/v1/proxy_account/list") return ok({ list: SUB_ACCOUNTS, total: SUB_ACCOUNTS.length });
   const flow = { "/v1/residential_flow/balance": "residential", "/v1/isp_flow/balance": "isp", "/v1/dc_flow/balance": "datacenter", "/v1/mobile_flow/mobile_flow_balance": "mobile" }[path];
   if (flow) {
     const v = s[flow];
@@ -65,6 +75,7 @@ function answer(path, body) {
 
 function scrape(body) {
   if (body.includes("no-balance")) return { status: 200, data: { code: 11004, msg: "Insufficient balance", data: null } };
+  if (body.includes("search-down")) return { status: 200, data: { code: 500, msg: "server error", data: null } };
   const json = [{ spider_code: 200, rest: { organic_results: [{ title: "Example", url: "https://example.com/a", description: "Example text" }] } }];
   return ok({ code: 200, msg: "success", data: { json, task_id: "t1" } });
 }

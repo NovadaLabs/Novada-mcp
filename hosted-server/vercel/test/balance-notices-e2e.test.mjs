@@ -4,8 +4,8 @@
  * fixtures/balance-surfaces.base.json was captured from the build BEFORE the notices existed
  * (WRITE_BALANCE_BASE=1), with a frozen clock and a stubbed account API. It holds, per surface,
  * tool call and account state: the result content and the upstream requests that were made.
- *   - openai: results equal the base byte for byte, except the two Capture-zero corrections and the
- *     traffic amounts below, each pinned with its old and new text.
+ *   - openai: results equal the base byte for byte, except the two Capture-zero corrections, the
+ *     traffic amounts and the one result with no credits left below, each pinned with its old and new text.
  *   - claude: results equal the base byte for byte.
  *   - default: the notices appear; the account tools' upstream requests are the base's, in the same
  *     order. A tool that spends scraping credits makes one extra Capture read per key per hour.
@@ -33,6 +33,12 @@ const CALLS = {
   openai: [...ACCOUNT_CALLS, ["novada_proxy_account_list", {}]],
   claude: [acct("balance", "card"), acct("balance", "json")],
 };
+/** Calls whose answer does not depend on the account state: run in the "healthy" state only. */
+const ONCE = {
+  openai: [acct("traffic", "card"), acct("traffic", "json"), ["novada_proxy_account_list", { product: "1" }],
+    ["novada_ai_monitor", { brand: "no-balance" }], ["novada_ai_monitor", { brand: "search-down" }]],
+};
+const casesOf = (surface, scenario) => [...CALLS[surface], ...(scenario === "healthy" ? ONCE[surface] ?? [] : [])];
 const PATHS = { default: "/mcp", openai: "/mcp", claude: "/claude/mcp" };
 
 const dir = mkdtempSync(join(tmpdir(), "balance-e2e-"));
@@ -77,9 +83,9 @@ after(() => srv?.stop());
 
 if (WRITE) {
   test("capture the base", { skip }, async () => {
-    for (const [surface, calls] of Object.entries(CALLS)) {
+    for (const surface of Object.keys(CALLS)) {
       for (const scenario of Object.keys(SCENARIOS)) {
-        for (const c of calls) {
+        for (const c of casesOf(surface, scenario)) {
           const r = await call(surface, scenario, c);
           // default results change on purpose; only their upstream requests are pinned
           captured[caseId(surface, scenario, c)] = surface === "default" ? { requests: r.requests } : r;
@@ -94,6 +100,18 @@ if (WRITE) {
   const UNCHECKED_NOTE = " NOTE: the Capture balance endpoint read 0, but the checks that would confirm it could not run — do NOT report Capture as exhausted or push a top-up; tell the user to verify the real balance at https://dashboard.novada.com.";
   const SNAPSHOT_HINT = "Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.";
   const CAPTURE_ZERO_HINT = "Capture balance is 0.00 — novada_search, novada_scrape (+ every platform scraper), novada_verify, novada_ai_monitor, and the JS-render/Browser escalation inside novada_extract/crawl/research/site_copy/monitor will fail with insufficient funds even though Wallet has 120.50. Wallet and Capture are DIFFERENT ledgers — top up Capture specifically at https://dashboard.novada.com; Wallet funds do not cover it.";
+  const NO_CREDITS = [
+    "Error [INSUFFICIENT_BALANCE]: Scraper search submit error (code 11004): Insufficient balance",
+    "failure_class: permanent",
+    "retry_recommended: false",
+    `agent_instruction: "Your Novada balance for this product's ledger is insufficient — the upstream refused the request. Do NOT retry: this is a billing state, not a transient failure; retrying cannot succeed until the balance is topped up.`,
+    "",
+    "Action:",
+    "  1. Top up at https://dashboard.novada.com — note that Wallet and Capture are SEPARATE ledgers: novada_search / novada_scrape / render escalation bill the Capture ledger, so a funded Wallet alone does not unblock them.",
+    '  2. Verify per-product balances with novada_account(section="plans").',
+    '  3. Retry the original call only after the matching ledger shows a positive balance."',
+    'detail: "code 11004"',
+  ].join("\n");
   const EXCEPTIONS = {
     // (b) a confirmed Capture 0 (a bare number) now triggers the existing warning
     "openai capture_zero_confirmed novada_account summary json": [[SNAPSHOT_HINT, CAPTURE_ZERO_HINT]],
@@ -114,16 +132,30 @@ if (WRITE) {
   }
 
   /**
+   * Results replaced as a whole. With no scraping credits left, novada_ai_monitor called it a service
+   * issue, in a normal result; it now fails with the error the other credit-spending tools give.
+   */
+  const REPLACED = {
+    "openai healthy novada_ai_monitor no-balance": {
+      was: "**All 3 searches failed or timed out.** This is a service issue, not a genuine \"0 mentions\" result.",
+      now: { content: [{ type: "text", text: NO_CREDITS }], isError: true },
+    },
+  };
+
+  /**
    * Traffic amounts, base → now: the base divided by 1024, the outputs divide by 1000. Every amount in
    * an openai result of these scenarios is a row; one that is not fails the comparison.
    */
   const DECIMAL = {
     "40.0 GB": "42.9 GB", "20.0 GB": "21.5 GB", "12.0 GB": "12.9 GB", "9.0 GB": "9.7 GB", "5.0 GB": "5.4 GB", "2.0 GB": "2.1 GB", "1.5 GB": "1.6 GB", "512.0 MB": "536.9 MB",
+    // section "traffic" (amounts arrive in MB) and sub-accounts
+    "2.4 GB": "2.5 GB", "1010.0 MB": "1.0 GB", "2.9 GB": "3.0 GB", "6.5 GB": "6.6 GB", "100.0 MB": "100.0 MB",
+    "2.24 GB": "2.40 GB", "9.31 GB": "10.00 GB", "476.84 MB": "500.00 MB", "23.84 MB": "25.00 MB",
     '"balance_mb": 40960': '"balance_mb": 42900', '"balance_mb": 20480': '"balance_mb": 21500', '"balance_mb": 12288': '"balance_mb": 12900', '"balance_mb": 9216': '"balance_mb": 9700',
     '"balance_mb": 5120': '"balance_mb": 5400', '"balance_mb": 2048': '"balance_mb": 2100', '"balance_mb": 1536': '"balance_mb": 1600', '"balance_mb": 512': '"balance_mb": 536.9',
   };
   const seen = new Set();
-  const inDecimal = (text) => text.replace(/\b\d+\.\d [GM]B\b|"balance_mb": [\d.]+/g, (old) => {
+  const inDecimal = (text) => text.replace(/\b\d+\.\d+ [GM]B\b|"balance_mb": [\d.]+/g, (old) => {
     if (/^0\.0 MB$|: 0$/.test(old)) return old;
     assert.ok(DECIMAL[old], `no decimal row for ${old}`);
     seen.add(old);
@@ -133,12 +165,16 @@ if (WRITE) {
   for (const surface of ["openai", "claude"]) {
     test(`${surface}: every result equals the base, except the pinned corrections`, { skip }, async (t) => {
       for (const scenario of Object.keys(SCENARIOS)) {
-        for (const c of CALLS[surface]) {
+        for (const c of casesOf(surface, scenario)) {
           const id = caseId(surface, scenario, c);
           await t.test(id, async () => {
             const now = await call(surface, scenario, c);
             const want = structuredClone(base[id]);
             assert.ok(want, `no base capture for ${id}`);
+            if (REPLACED[id]) {
+              assert.ok(want.result.content[0].text.includes(REPLACED[id].was) && !want.result.isError);
+              want.result = REPLACED[id].now;
+            }
             for (const [oldText, newText] of EXCEPTIONS[id] ?? []) {
               assert.equal(want.result.content[0].text.split(oldText).length - 1, 1, `the base has the old text once: ${oldText}`);
               want.result.content[0].text = want.result.content[0].text.replace(oldText, () => newText);
@@ -156,7 +192,7 @@ if (WRITE) {
     assert.deepEqual(Object.fromEntries(Object.entries(SURFACE_POLICIES).map(([k, p]) => [k, p.balanceNotices])), { default: true, openai: false, claude: false });
   });
   test("the pinned exceptions name real cases", { skip }, () => {
-    for (const id of Object.keys(EXCEPTIONS)) assert.ok(base[id], id);
+    for (const id of Object.keys({ ...EXCEPTIONS, ...REPLACED })) assert.ok(base[id], id);
     assert.ok(!Object.keys(EXCEPTIONS).some((id) => id.startsWith("claude")), "claude has none");
   });
 
@@ -270,6 +306,21 @@ if (WRITE) {
     assert.equal(failed.result.content.length, 1);
     assert.doesNotMatch(texts(failed)[0], /running low/);
     assert.ok(failed.requests.filter((p) => p === READ).length <= 1);
+  });
+
+  test("default: with no credits, and with every search failing, novada_verify and novada_ai_monitor carry no notice", { skip }, async () => {
+    for (const [tool, arg] of [["novada_verify", "claim"], ["novada_ai_monitor", "brand"]]) {
+      await newHour();
+      const noCredits = await call("default", "credits_zero", [tool, { [arg]: "no-balance" }]);
+      assert.equal(noCredits.result.isError, true);
+      assert.deepEqual(texts(noCredits), [NO_CREDITS], tool);
+      await newHour();
+      const down = await call("default", "credits_low", [tool, { [arg]: "search-down" }]);
+      assert.match(texts(down)[0], tool === "novada_verify" ? /likely a temporary upstream issue/ : /This is a service issue/);
+      assert.doesNotMatch(texts(down).join("\n"), /running low/, tool);
+      await newHour();
+      assert.equal(texts(await call("default", "credits_low", [tool, { [arg]: "example claim" }])).at(-1), CREDITS_LOW, tool);
+    }
   });
 
   test("default: with the store down there is no read and no notice, and the tool works", { skip }, async () => {

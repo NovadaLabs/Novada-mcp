@@ -3490,5 +3490,88 @@
   "requests": [
    "/v1/wallet/balance"
   ]
+ },
+ "openai healthy novada_account traffic card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Traffic Usage\n\n**Total: 6.5 GB** — (server default, ~7 days ago) to (server default, today)\n\n| Product | Consumed |\n|---------|----------|\n| residential | 2.4 GB |\n| isp | 1010.0 MB |\n| mobile | 2.9 GB |\n| datacenter | 100.0 MB |\n| static | — (static ISP is billed per-IP (see novada_account section=\"plans\"), not by traffic volume) |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/consume_log",
+   "/v1/isp_flow/consume_log",
+   "/v1/mobile_flow/mobile_flow_use",
+   "/v1/dc_flow/consume_log"
+  ]
+ },
+ "openai healthy novada_account traffic json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"range\": {\n    \"start_time\": \"(server default, ~7 days ago)\",\n    \"end_time\": \"(server default, today)\"\n  },\n  \"total_mb_across_products\": 6610,\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"total_mb\": 2500,\n      \"raw\": {\n        \"list\": [\n          {\n            \"day\": \"2026-06-01\",\n            \"traffic_mb\": 2000\n          },\n          {\n            \"day\": \"2026-06-02\",\n            \"traffic_mb\": 500\n          }\n        ]\n      }\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"total_mb\": 1010,\n      \"raw\": {\n        \"list\": [\n          {\n            \"day\": \"2026-06-01\",\n            \"traffic_mb\": 1010\n          }\n        ]\n      }\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"total_mb\": 3000,\n      \"raw\": {\n        \"list\": [\n          {\n            \"day\": \"2026-06-01\",\n            \"traffic_mb\": 3000\n          }\n        ]\n      }\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"total_mb\": 100,\n      \"raw\": {\n        \"list\": [\n          {\n            \"day\": \"2026-06-01\",\n            \"traffic_mb\": 100\n          }\n        ]\n      }\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"applicable\": false,\n      \"reason\": \"static ISP is billed per-IP (see novada_account section=\\\"plans\\\"), not by traffic volume\"\n    }\n  },\n  \"agent_instruction\": \"Daily traffic aggregated across flow-metered products. Each per_product.raw contains the original per-day breakdown returned by the developer-api. static ISP (if requested) is reported separately as applicable:false — it's billed per-IP, not by traffic.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/consume_log",
+   "/v1/isp_flow/consume_log",
+   "/v1/mobile_flow/mobile_flow_use",
+   "/v1/dc_flow/consume_log"
+  ]
+ },
+ "openai healthy novada_proxy_account_list 1": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"list\": [\n      {\n        \"account\": \"example_sub_1\",\n        \"status\": \"active\",\n        \"password\": \"****\",\n        \"products\": {\n          \"residential\": {\n            \"used\": \"2.24 GB\",\n            \"limit\": \"9.31 GB\",\n            \"percent\": \"24.0%\"\n          },\n          \"isp\": {\n            \"used\": \"476.84 MB\"\n          }\n        }\n      },\n      {\n        \"account\": \"example_sub_2\",\n        \"status\": \"disabled\",\n        \"remark\": \"example\",\n        \"password\": \"****\",\n        \"products\": {\n          \"datacenter\": {\n            \"used\": \"23.84 MB\"\n          }\n        }\n      }\n    ],\n    \"total\": 2\n  },\n  \"agent_instruction\": \"Lists proxy sub-accounts for the given product code. Each account shows only products with a real quota or metered usage: `used` (and `limit`/`percent` when a cap exists). Products with no quota and no usage are omitted. Passwords are masked. To create one, call novada_proxy_account_create WITHOUT approval_token first to get a preview and a token, then call it again with that exact token to execute. Repeat with different `product` codes to see other product tiers.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: usage is billed to your Novada account — balance and charges at dashboard.novada.com"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/proxy_account/list"
+  ]
+ },
+ "openai healthy novada_ai_monitor no-balance": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Brand Presence on AI-Company Domains — no-balance\ndomains_searched: chatgpt, perplexity, grok | mentions_found: 0 | sentiment: +0 neutral:0 -0\nNOTE: results reflect indexed PUBLIC PAGES on these domains — not how the live AI models respond to queries about this brand.\n\n---\n\n**All 3 searches failed or timed out.** This is a service issue, not a genuine \"0 mentions\" result.\n\n## Agent Hints\n- Search API may be unavailable or rate-limited. Call novada_account(section=\"summary\") to check product status.\n- On hosted (Vercel Edge), ai_monitor may exceed execution time. Try fewer models or use local MCP server.\n## Chainable Output\nbrand: no-balance\ndomains_searched: chatgpt, perplexity, grok\nagent_instruction: Domain presence check complete. Results show indexed PUBLIC PAGES on AI-company domains — not live model responses. To deep-dive into any source URL, call novada_extract. To check a competitor, call novada_ai_monitor with their brand name.\n\n---\ngateway: usage is billed to your Novada account — balance and charges at dashboard.novada.com"
+    }
+   ]
+  },
+  "requests": [
+   "/request",
+   "/request",
+   "/request"
+  ]
+ },
+ "openai healthy novada_ai_monitor search-down": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Brand Presence on AI-Company Domains — search-down\ndomains_searched: chatgpt, perplexity, grok | mentions_found: 0 | sentiment: +0 neutral:0 -0\nNOTE: results reflect indexed PUBLIC PAGES on these domains — not how the live AI models respond to queries about this brand.\n\n---\n\n**All 3 searches failed or timed out.** This is a service issue, not a genuine \"0 mentions\" result.\n\n## Agent Hints\n- Search API may be unavailable or rate-limited. Call novada_account(section=\"summary\") to check product status.\n- On hosted (Vercel Edge), ai_monitor may exceed execution time. Try fewer models or use local MCP server.\n## Chainable Output\nbrand: search-down\ndomains_searched: chatgpt, perplexity, grok\nagent_instruction: Domain presence check complete. Results show indexed PUBLIC PAGES on AI-company domains — not live model responses. To deep-dive into any source URL, call novada_extract. To check a competitor, call novada_ai_monitor with their brand name.\n\n---\ngateway: usage is billed to your Novada account — balance and charges at dashboard.novada.com"
+    }
+   ]
+  },
+  "requests": [
+   "/request",
+   "/request",
+   "/request"
+  ]
  }
 }
