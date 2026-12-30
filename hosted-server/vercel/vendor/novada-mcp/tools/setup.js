@@ -1,6 +1,7 @@
 import { z, ZodError } from "zod";
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaPlanBalanceAll, validatePlanBalanceAllParams } from "./plan_balance_all.js";
+import { deriveBalanceNotices, parseCaptureBalance, renderNotices } from "./balance_notices.js";
 import { NovadaError, NovadaErrorCode } from "../_core/errors.js";
 import { VERSION } from "../config.js";
 export const SetupParamsSchema = z.object({}).strict();
@@ -64,9 +65,13 @@ async function fetchCaptureLine(effectiveKey) {
         const raw = await novadaPlanBalanceAll({ products: ["capture"] }, effectiveKey);
         const parsed = JSON.parse(raw);
         const entry = parsed?.per_product?.capture;
-        if (entry?.status === "ok" && entry.balance && typeof entry.balance === "object") {
-            const b = entry.balance.balance;
-            if (typeof b === "number") {
+        if (entry?.status === "ok" && entry.balance_unverified) {
+            // A 0 nothing confirms: no number for the machine block, no top-up text.
+            return { line: ` · Capture balance: read as 0 but not verified — check it at ${URL_DASHBOARD}`, balance: undefined };
+        }
+        if (entry?.status === "ok") {
+            const b = parseCaptureBalance(entry.balance);
+            if (b !== undefined) {
                 const line = b > 0
                     ? ` · Capture balance: ${b.toFixed(2)} (separate ledger — funds novada_search/novada_scrape/render escalation; top up separately at ${URL_DASHBOARD} if this hits 0)`
                     : ` · Capture balance: 0.00 — novada_search/novada_scrape/render calls will fail even though Wallet may still have funds; these are DIFFERENT ledgers. Top up Capture at ${URL_DASHBOARD}`;
@@ -105,7 +110,12 @@ function deriveProductStatus(entry) {
         // before `exhausted` so it shadows any stale exhaustion signal (plan_
         // balance_all sets exactly one of the two, but order here is the backstop).
         if (entry.balance_unverified) {
-            return { status: "unverified", detail: "balance read 0 but recent activity contradicts it — likely transient; verify at dashboard.novada.com" };
+            return {
+                status: "unverified",
+                detail: entry.balance_unverified_reason === "check_failed"
+                    ? "balance read 0 but that could not be confirmed; verify at dashboard.novada.com"
+                    : "balance read 0 but recent activity contradicts it — likely transient; verify at dashboard.novada.com",
+            };
         }
         if (entry.exhausted)
             return { status: "exhausted", detail: entry.balance_human ?? "" };
@@ -155,7 +165,7 @@ async function fetchProductReadiness(effectiveKey) {
         }
         if (parts.length === 0)
             return null;
-        return { line: parts.join(" · "), statuses };
+        return { line: parts.join(" · "), statuses, perProduct: per };
     }
     catch {
         return null;
@@ -187,7 +197,7 @@ async function validateKey(effectiveKey) {
             const balanceLine = balance > 0
                 ? `Wallet balance: ${currency}${balance.toFixed(2)} (currency as shown in your dashboard) — enough to start testing.${capture.line}${identitySuffix(effectiveKey)}`
                 : `Wallet balance: ${currency}0.00 (currency as shown in your dashboard) — top up at ${URL_DASHBOARD} to run pay-per-use tools.${capture.line}${identitySuffix(effectiveKey)}`;
-            return { state: "ready", balanceLine, walletBalance: balance, captureBalance: capture.balance };
+            return { state: "ready", balanceLine, wallet: parsed.data, walletBalance: balance, captureBalance: capture.balance };
         }
         // Key was accepted (no auth error) but balance shape was unexpected — still
         // "ready" (the credential works); just can't show a number.
@@ -236,7 +246,7 @@ const ADDON_TOOLS = "Also available: novada_research (multi-source cited report)
 export async function novadaSetup(_params, callerApiKey, 
 // Tools this session can actually call (hosted passes its filtered set). Omitted = all
 // visible (local stdio). Orientation text must never name a tool the session can't call.
-visibleTools) {
+visibleTools, options = {}) {
     const isVisible = (tool) => !visibleTools || visibleTools.has(tool);
     const browserVisible = isVisible("novada_browser");
     const coreTools = CORE_TOOLS.filter((t) => isVisible(t.tool));
@@ -285,6 +295,12 @@ visibleTools) {
                 : `> Browser WS (NOVADA_BROWSER_WS): not set — novada_browser will auto-provision from your API key on a capable runtime.`);
     }
     L.push("");
+    if (state === "ready" && options.balanceNotices !== false) {
+        // The balance line above already says so, with a link, when the wallet or Capture is at 0.
+        const statedAbove = { wallet: validation.walletBalance, capture: validation.captureBalance };
+        L.push(...renderNotices(deriveBalanceNotices({ wallet: validation.wallet, perProduct: readiness?.perProduct })
+            .filter((n) => !(n.kind === "used_up" && (statedAbove[n.product] ?? 1) <= 0))));
+    }
     // ─── (b) Next action for this state ───────────────────────────────────────
     if (state === "not_set") {
         L.push("## Get started in 3 steps");

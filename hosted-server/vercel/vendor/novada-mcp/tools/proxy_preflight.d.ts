@@ -14,6 +14,8 @@ export interface LedgerPreflight {
     balance_human?: string;
     /** Plan expiry (ISO YYYY-MM-DD), derived from the ledger's expire_time. */
     expires_at?: string;
+    /** The ledger's raw balance (bytes and unix expiry for traffic plans) — for the balance notices. */
+    balance?: unknown;
     /** Why the status is what it is (raw error text for unavailable/unknown). */
     detail?: string;
 }

@@ -1,3 +1,4 @@
+import { deriveBalanceNotices } from "./balance_notices.js";
 import { resolveProxyCredentials } from "../utils/credentials.js";
 import { novadaProxyStatic } from "./proxy_static.js";
 import { novadaProxyDedicated } from "./proxy_dedicated.js";
@@ -123,6 +124,7 @@ const VERIFY_HEADER = `## Verification (one live IP-echo through this proxy — 
  */
 async function buildEvidenceBlock(opts) {
     const lines = [`## Ledger (plan preflight)`, opts.ledgerLine, ``, VERIFY_HEADER];
+    let topUpAlreadySuggested = false;
     if (!opts.wantVerify) {
         lines.push(`verification: skipped (verify=false — no live check performed)`);
     }
@@ -175,9 +177,12 @@ async function buildEvidenceBlock(opts) {
             }
         }
         else {
+            topUpAlreadySuggested = result.failure_class === "payment_required"; // its hint below says top up / renew
             lines.push(`status: verification_failed (${result.failure_class})`, `detail: ${result.detail}${result.http_status !== undefined ? ` [HTTP ${result.http_status}]` : ""}`, `note: the configuration above is still returned — it may not work until the cause is fixed.`, `hint: ${FAILURE_HINTS[result.failure_class]}`);
         }
     }
+    if (opts.notice && !topUpAlreadySuggested)
+        lines.splice(2, 0, opts.notice);
     return lines.join("\n");
 }
 /**
@@ -185,8 +190,9 @@ async function buildEvidenceBlock(opts) {
  *
  * Agents use this when they need to make HTTP requests through a residential proxy,
  * bypass geo-restrictions, or maintain IP consistency across a session.
+ * `options.balanceNotices: false` leaves out the low / expiring notice.
  */
-export async function novadaProxy(params) {
+export async function novadaProxy(params, options = {}) {
     // F1: On the hosted door (Vercel), when the caller did NOT explicitly pass a
     // format, default to "url" (a single pasteable proxy URL string) rather than
     // whatever the schema default is. Local/stdio callers are unaffected.
@@ -305,6 +311,9 @@ export async function novadaProxy(params) {
     // returned evidence contains no credential bytes.
     const evidence = await buildEvidenceBlock({
         ledgerLine: ledgerDisclosure(ledger, proxyCreds.source),
+        notice: options.balanceNotices !== false && ledger?.status === "active"
+            ? deriveBalanceNotices({ perProduct: { [ledger.product]: { status: "ok", balance: ledger.balance } } })[0]?.message
+            : undefined,
         wantVerify,
         target: {
             host: proxyHost,

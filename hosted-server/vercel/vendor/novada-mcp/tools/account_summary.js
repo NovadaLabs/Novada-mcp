@@ -25,6 +25,7 @@ import { z } from "zod";
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaPlanBalanceAll } from "./plan_balance_all.js";
 import { novadaCaptureLogs } from "./capture_logs.js";
+import { deriveBalanceNotices, parseCaptureBalance } from "./balance_notices.js";
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 export const AccountSummaryParamsSchema = z.object({}).strict();
 export function validateAccountSummaryParams(args) {
@@ -141,7 +142,7 @@ function unwrapCapture(section) {
  * One-call account-status snapshot. Parallel-runs the three READ tools and
  * folds them into a single human-readable headline plus per-section detail.
  */
-export async function novadaAccountSummary(_params, apiKey) {
+export async function novadaAccountSummary(_params, apiKey, options = {}) {
     const t0 = Date.now();
     const [wallet, plans, capture] = await Promise.all([
         runSection("wallet_balance", () => novadaWalletBalance({}, apiKey)),
@@ -169,15 +170,15 @@ export async function novadaAccountSummary(_params, apiKey) {
     // ─── G-12 (b): name BOTH ledgers in the human-readable headline ───────────
     // plan_balance_all already includes "capture" as one of its 6 products (it's
     // where the JSON payload's numeric capture balance actually lives —
-    // sections.plans.per_product.capture.balance.balance), but the headline used
+    // sections.plans.per_product.capture.balance), but the headline used
     // to surface ONLY Wallet + an aggregate active/expired COUNT — never the
     // Capture NUMBER itself. Pull it out into its own headline segment so an
     // agent sees both balances at a glance, not buried two levels deep in JSON.
     const captureProduct = plansSection.per_product?.capture;
-    const captureBalanceNum = captureProduct?.status === "ok" && captureProduct.balance && typeof captureProduct.balance === "object"
-        ? captureProduct.balance.balance
+    // An unverified 0 is not a balance: it must not reach the "Capture is 0, top up" text below.
+    const captureBalance = captureProduct?.status === "ok" && !captureProduct.balance_unverified
+        ? parseCaptureBalance(captureProduct.balance)
         : undefined;
-    const captureBalance = typeof captureBalanceNum === "number" ? captureBalanceNum : undefined;
     const headline = [];
     if (walletBalance !== undefined) {
         // API omits currency — print the bare number, never invent €/$.
@@ -241,6 +242,11 @@ export async function novadaAccountSummary(_params, apiKey) {
     // strip the duplicate list from the plans section so it is not carried twice.
     const plansOut = { ...plansSection };
     delete plansOut.errors;
+    // From the raw payloads: unwrapPlans has dropped the exact expiry time.
+    const notices = options.balanceNotices === false ? undefined : deriveBalanceNotices({
+        wallet: wallet.ok ? wallet.data?.data : undefined,
+        perProduct: plans.ok ? plans.data?.per_product : undefined,
+    });
     return JSON.stringify({
         status: wallet.ok && plans.ok && capture.ok ? "ok" : "partial",
         latency_ms: Date.now() - t0,
@@ -252,6 +258,7 @@ export async function novadaAccountSummary(_params, apiKey) {
         },
         ...(errors.length ? { errors } : {}),
         agent_instruction,
+        ...(notices ? { notices } : {}),
     }, null, 2);
 }
 //# sourceMappingURL=account_summary.js.map

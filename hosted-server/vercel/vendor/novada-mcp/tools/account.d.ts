@@ -14,6 +14,7 @@
  * layer (src/index.ts + mcpserver mcp.ts).
  */
 import { z } from "zod";
+import { type BalanceNoticeOptions } from "./balance_notices.js";
 export declare const AccountParamsSchema: z.ZodObject<{
     section: z.ZodDefault<z.ZodEnum<{
         summary: "summary";
@@ -54,6 +55,7 @@ export declare function shortReason(err: unknown): string;
 /**
  * Unified account & billing tool.
  * Routes to the appropriate underlying function based on `section`.
+ * `options.balanceNotices: false` leaves out the low / expiring / used-up notices.
  */
-export declare function novadaAccount(params: AccountParams, apiKey?: string): Promise<string>;
+export declare function novadaAccount(params: AccountParams, apiKey?: string, options?: BalanceNoticeOptions): Promise<string>;
 //# sourceMappingURL=account.d.ts.map
