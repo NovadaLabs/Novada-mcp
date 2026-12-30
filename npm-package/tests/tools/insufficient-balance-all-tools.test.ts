@@ -145,6 +145,24 @@ describe("a partial success keeps its result", () => {
   });
 });
 
+describe("Web Unblocker: the balance message only counts when no page came back", () => {
+  const reply = (code: number, html?: string) => ({ code: 0, data: { code, msg: "note: insufficient balance", ...(html === undefined ? {} : { html }) } });
+  // its own URL per case: a page that was read is cached for the session
+  const render = (path: string) => dispatch("novada_extract", { url: `https://example.com/render-${path}`, render: "render" }, KEY);
+  it("a page with that message is a success", async () => {
+    billed = () => reply(200, PAGE);
+    expect(await render("page")).toContain("Example claim evidence text");
+  });
+  it.each([["absent", undefined], ["empty", ""]])("html %s: the balance error", async (name, html) => {
+    billed = () => reply(200, html);
+    await expect(render(name)).rejects.toMatchObject(REFUSED);
+  });
+  it("code 11004 is a refusal whatever comes with it", async () => {
+    billed = () => ({ code: 0, data: { code: 11004, msg: "", html: PAGE } });
+    await expect(render("code")).rejects.toMatchObject(REFUSED);
+  });
+});
+
 it("throwIfOutOfCredits: only when nothing succeeded", () => {
   const refused = makeNovadaError(NovadaErrorCode.INSUFFICIENT_BALANCE, "x");
   const other = makeNovadaError(NovadaErrorCode.API_DOWN, "y");
