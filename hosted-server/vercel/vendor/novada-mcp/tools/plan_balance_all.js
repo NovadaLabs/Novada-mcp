@@ -141,7 +141,7 @@ async function verifyCaptureZero(apiKey) {
     let rereadIsZero = false;
     try {
         await sleep(CAPTURE_ZERO_REREAD_DELAY_MS);
-        const reread = parseCaptureBalance(await devApiPost(capturePath, {}, { apiKey }));
+        const reread = parseCaptureBalance(await devApiPost(capturePath, {}, { apiKey, requireSuccessCode: true }));
         if (reread !== undefined && reread > 0) {
             return { kind: "recovered", balance: reread };
         }
@@ -163,14 +163,16 @@ async function verifyCaptureZero(apiKey) {
             status: "success",
             start_time: isoDateDaysAgo(CAPTURE_ACTIVITY_LOOKBACK_DAYS),
             end_time: isoDateDaysAgo(0), // today
-        }, apiKey);
-        const parsed = JSON.parse(raw);
-        // The API sends `list: null` for "no rows"; any other non-array is not an answer.
-        const list = parsed?.data?.list ?? [];
-        if (!Array.isArray(list))
-            return { kind: "check_failed" };
-        if (list.length > 0)
+        }, apiKey, { requireSuccessCode: true });
+        const { list, total } = JSON.parse(raw).data ?? {};
+        if (Array.isArray(list) && list.length > 0)
             return { kind: "contradicted" };
+        // "No captures" has to be said: an empty array, or an explicit `null` (assumed to mean no rows, as
+        // on the static ISP list), and no `total` that says otherwise. Anything else, a missing `list`
+        // included, is not an answer.
+        const saysEmpty = (Array.isArray(list) || list === null) && (total === undefined || total === 0);
+        if (!saysEmpty)
+            return { kind: "check_failed" };
     }
     catch {
         return { kind: "check_failed" };

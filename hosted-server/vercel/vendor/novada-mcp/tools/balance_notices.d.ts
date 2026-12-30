@@ -2,7 +2,8 @@
 export declare function mbToHuman(mb: number): string;
 /**
  * The Capture (scraping credits) balance, from either shape: the live API returns a bare number;
- * `{ balance: <number> }` is accepted too. Undefined = not a readable balance.
+ * `{ balance: <number> }` is accepted too. Undefined = not a readable balance, a negative bare number
+ * included: the API is not known to send one, so it is no ground for "Capture is 0, top up".
  */
 export declare function parseCaptureBalance(raw: unknown): number | undefined;
 /** Where the user can buy or renew, per product. One place to change when product pages exist. */
@@ -41,6 +42,11 @@ export interface BalanceReadings {
 }
 /** At most one notice per product, in table order. `now` is injectable for tests. */
 export declare function deriveBalanceNotices(readings: BalanceReadings, now?: number): BalanceNotice[];
+/**
+ * Whether at least one ledger the rules cover was read. When none was, a result must leave its
+ * notices out: an empty list would read as "checked, nothing to report".
+ */
+export declare function hasBalanceReading(readings: BalanceReadings): boolean;
 /** Markdown block for the card outputs; no lines when there is nothing to say. */
 export declare function renderNotices(notices: readonly BalanceNotice[]): string[];
 export {};

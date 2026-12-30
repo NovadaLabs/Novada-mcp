@@ -9,6 +9,7 @@
 // for money. An expired plan keeps its existing "expired" text and gets no notice from here.
 const GB = 1024 ** 3;
 const HOUR_MS = 60 * 60 * 1000;
+// "Low" is decided on the amount as displayed, so a text never says "running low: 3.0 GB left".
 /** Below this many GB (1024³ bytes, the unit the balance tables show) a traffic plan is low. */
 const TRAFFIC_LOW_GB = 3;
 /** Below this many credits the scraping (Capture) balance is low. */
@@ -24,11 +25,22 @@ export function mbToHuman(mb) {
 }
 /**
  * The Capture (scraping credits) balance, from either shape: the live API returns a bare number;
- * `{ balance: <number> }` is accepted too. Undefined = not a readable balance.
+ * `{ balance: <number> }` is accepted too. Undefined = not a readable balance, a negative bare number
+ * included: the API is not known to send one, so it is no ground for "Capture is 0, top up".
  */
 export function parseCaptureBalance(raw) {
+    if (typeof raw === "number" && raw < 0)
+        return undefined;
     const value = raw !== null && typeof raw === "object" ? raw.balance : raw;
     return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+/**
+ * The Capture balance for the notices. Only a bare 0 goes through plan_balance_all's zero check, so an
+ * empty balance in any other shape is unconfirmed, and an unconfirmed zero is no reason to ask for money.
+ */
+function captureForNotice(raw) {
+    const credits = parseCaptureBalance(raw);
+    return credits !== undefined && credits <= 0 && raw !== 0 ? undefined : credits;
 }
 const balanceField = (raw) => {
     const value = raw !== null && typeof raw === "object" ? raw.balance : undefined;
@@ -44,10 +56,16 @@ const PRODUCT_URLS = {
     capture: "https://dashboard.novada.com",
     static: "https://dashboard.novada.com",
 };
+/** `amount` with `decimals` places, or "less than 0.01" where that would print a positive amount as zero. */
+function showPositive(amount, decimals, prefix = "") {
+    const text = amount.toFixed(decimals);
+    return amount > 0 && Number(text) === 0 ? `less than ${prefix}${(10 ** -decimals).toFixed(decimals)}` : `${prefix}${text}`;
+}
 const trafficRule = (product, label) => ({
     product, label, verb: "is", unit: "GB",
     read: (raw) => { const bytes = balanceField(raw); return bytes === undefined ? undefined : bytes / GB; },
-    show: (gb) => mbToHuman(gb * 1024),
+    decimals: 1,
+    show: (gb) => (gb >= 1 ? mbToHuman(gb * 1024) : `${showPositive(gb * 1024, 1)} MB`),
     lowBelow: TRAFFIC_LOW_GB,
     expiringWithinHours: EXPIRING_WITHIN_HOURS,
 });
@@ -59,9 +77,10 @@ const BALANCE_RULES = [
     {
         product: "wallet", label: "Wallet balance", verb: "is", unit: null,
         read: balanceField,
+        decimals: 2,
         show: (amount, raw) => {
             const currency = raw.currency;
-            return `${typeof currency === "string" ? currency : ""}${amount.toFixed(2)} (currency as shown in your dashboard)`;
+            return `${showPositive(amount, 2, typeof currency === "string" ? currency : "")} (currency as shown in your dashboard)`;
         },
         lowBelow: WALLET_LOW_AMOUNT,
     },
@@ -70,8 +89,9 @@ const BALANCE_RULES = [
     trafficRule("datacenter", "Rotating datacenter proxy traffic"),
     {
         product: "capture", label: "Scraping credits", verb: "are", unit: "credits",
-        read: parseCaptureBalance,
-        show: (credits) => `${credits.toFixed(2)} credits`,
+        read: captureForNotice,
+        decimals: 2,
+        show: (credits) => `${showPositive(credits, 2)} credits`,
         lowBelow: CAPTURE_LOW_CREDITS,
     },
 ];
@@ -97,7 +117,7 @@ function amountNotice(rule, raw, now) {
     const amount = rule.read(raw);
     const expiring = expiry !== undefined && rule.expiringWithinHours !== undefined && isWithin(expiry, now, rule.expiringWithinHours);
     const usedUp = amount !== undefined && amount <= 0;
-    const low = amount !== undefined && amount > 0 && amount < rule.lowBelow;
+    const low = amount !== undefined && amount > 0 && Number(amount.toFixed(rule.decimals)) < rule.lowBelow;
     if (!usedUp && !low && !expiring)
         return null;
     const url = PRODUCT_URLS[rule.product];
@@ -159,6 +179,23 @@ export function deriveBalanceNotices(readings, now = Date.now()) {
     const notices = BALANCE_RULES.map((rule) => amountNotice(rule, rule.product === "wallet" ? readings.wallet : usableBalance(readings.perProduct?.[rule.product]), now));
     notices.push(staticIpNotice(usableBalance(readings.perProduct?.static), now));
     return notices.filter((n) => n !== null);
+}
+/**
+ * Whether at least one ledger the rules cover was read. When none was, a result must leave its
+ * notices out: an empty list would read as "checked, nothing to report".
+ */
+export function hasBalanceReading(readings) {
+    if (balanceField(readings.wallet) !== undefined)
+        return true;
+    const entryRead = (product, isRead) => {
+        const entry = readings.perProduct?.[product];
+        return entry?.status === "ok" && entry.balance_unverified !== true && isRead(entry.balance);
+    };
+    return BALANCE_RULES.some((rule) => rule.product !== "wallet" && entryRead(rule.product, (raw) => rule.read(raw) !== undefined))
+        || entryRead("static", (raw) => {
+            const page = raw?.raw;
+            return Array.isArray(page?.list) || (page?.list === null && page.total === 0); // null = no IPs
+        });
 }
 /** Markdown block for the card outputs; no lines when there is nothing to say. */
 export function renderNotices(notices) {

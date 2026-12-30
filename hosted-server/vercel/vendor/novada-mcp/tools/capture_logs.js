@@ -31,8 +31,9 @@ export function validateCaptureLogsParams(args) {
  * Fetch paginated capture task logs. Date range is forwarded with the
  * `strat_time`/`start_time` typo-compat shim so this tool keeps working
  * whether or not Novada fixes the server-side spelling.
+ * `options.requireSuccessCode`: see DevApiPostOptions.
  */
-export async function novadaCaptureLogs(params, apiKey) {
+export async function novadaCaptureLogs(params, apiKey, options = {}) {
     const baseBody = {
         page: params.page,
         page_size: params.page_size,
@@ -43,7 +44,7 @@ export async function novadaCaptureLogs(params, apiKey) {
     const body = params.start_time !== undefined || params.end_time !== undefined
         ? withDateRangeCompat(baseBody, { start: params.start_time, end: params.end_time })
         : baseBody;
-    const data = await devApiPost("/v1/capture/logs", body, { apiKey });
+    const data = await devApiPost("/v1/capture/logs", body, { apiKey, ...options });
     return JSON.stringify({
         status: "ok",
         data,

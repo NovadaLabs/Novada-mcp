@@ -20,7 +20,7 @@ import { novadaWalletUsageRecord } from "./wallet_usage_record.js";
 import { novadaPlanBalanceAll } from "./plan_balance_all.js";
 import { novadaTrafficDaily } from "./traffic_daily.js";
 import { novadaHealth } from "./health.js";
-import { deriveBalanceNotices, mbToHuman, renderNotices } from "./balance_notices.js";
+import { deriveBalanceNotices, hasBalanceReading, mbToHuman, renderNotices } from "./balance_notices.js";
 import { NovadaError, NovadaErrorCode, sanitizeServerMsg } from "../_core/errors.js";
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 export const AccountParamsSchema = z
@@ -511,18 +511,20 @@ function flattenSummaryJson(summaryData) {
         capture_recent_count: Array.isArray(capture?.recent) ? capture.recent.length : 0,
         errors: cleanErrors,
         agent_instruction: summaryData.agent_instruction,
-        ...(summaryData.notices ? { notices: summaryData.notices } : {}),
+        // Not a second time for a ledger whose top-up agent_instruction (which the card does not show) asks for.
+        ...(summaryData.notices
+            ? { notices: summaryData.notices.filter((n) => n.product !== summaryData.top_up_stated_for) }
+            : {}),
     };
 }
 /**
  * Notices for the "balance" / "plans" sections, from the data that section already read. Null =
- * leave the result as it is: notices are switched off, or it carries no balance data (the
- * "temporarily unavailable" reply).
+ * leave the result as it is: notices are switched off, or none of the section's balances could be
+ * read (the "temporarily unavailable" reply included).
  */
 function sectionNotices(raw, options) {
-    if (options.balanceNotices === false || (raw.data === undefined && raw.per_product === undefined))
-        return null;
-    return deriveBalanceNotices({ wallet: raw.data, perProduct: raw.per_product });
+    const readings = { wallet: raw.data, perProduct: raw.per_product };
+    return options.balanceNotices === false || !hasBalanceReading(readings) ? null : deriveBalanceNotices(readings);
 }
 /** Render a "balance" / "plans" result: card through `renderCard`, JSON with a `notices` array. */
 function renderWithNotices(result, format, options, renderCard) {

@@ -67,7 +67,7 @@ async function fetchCaptureLine(effectiveKey) {
         const entry = parsed?.per_product?.capture;
         if (entry?.status === "ok" && entry.balance_unverified) {
             // A 0 nothing confirms: no number for the machine block, no top-up text.
-            return { line: ` · Capture balance: read as 0 but not verified — check it at ${URL_DASHBOARD}`, balance: undefined };
+            return { line: ` · Capture balance: read as 0 but not verified — check it at ${URL_DASHBOARD}`, balance: undefined, entry };
         }
         if (entry?.status === "ok") {
             const b = parseCaptureBalance(entry.balance);
@@ -75,7 +75,7 @@ async function fetchCaptureLine(effectiveKey) {
                 const line = b > 0
                     ? ` · Capture balance: ${b.toFixed(2)} (separate ledger — funds novada_search/novada_scrape/render escalation; top up separately at ${URL_DASHBOARD} if this hits 0)`
                     : ` · Capture balance: 0.00 — novada_search/novada_scrape/render calls will fail even though Wallet may still have funds; these are DIFFERENT ledgers. Top up Capture at ${URL_DASHBOARD}`;
-                return { line, balance: b };
+                return { line, balance: b, entry };
             }
         }
         if (entry?.unavailable) {
@@ -179,7 +179,7 @@ async function fetchProductReadiness(effectiveKey) {
  *
  * Never throws — classifies the outcome into one of the four key-states.
  */
-async function validateKey(effectiveKey) {
+async function validateKey(effectiveKey, options) {
     if (!effectiveKey)
         return { state: "not_set" };
     try {
@@ -194,10 +194,12 @@ async function validateKey(effectiveKey) {
             // fetchCaptureLine's doc comment. Never lets a Capture-fetch failure hide
             // the (already successful) Wallet result.
             const capture = await fetchCaptureLine(effectiveKey);
+            // Never "enough to start testing" above a notice that says the wallet is running low.
+            const saidLow = options.balanceNotices !== false && deriveBalanceNotices({ wallet: parsed.data }).length > 0;
             const balanceLine = balance > 0
-                ? `Wallet balance: ${currency}${balance.toFixed(2)} (currency as shown in your dashboard) — enough to start testing.${capture.line}${identitySuffix(effectiveKey)}`
+                ? `Wallet balance: ${currency}${balance.toFixed(2)} (currency as shown in your dashboard)${saidLow ? "" : " — enough to start testing"}.${capture.line}${identitySuffix(effectiveKey)}`
                 : `Wallet balance: ${currency}0.00 (currency as shown in your dashboard) — top up at ${URL_DASHBOARD} to run pay-per-use tools.${capture.line}${identitySuffix(effectiveKey)}`;
-            return { state: "ready", balanceLine, wallet: parsed.data, walletBalance: balance, captureBalance: capture.balance };
+            return { state: "ready", balanceLine, wallet: parsed.data, walletBalance: balance, captureBalance: capture.balance, captureEntry: capture.entry };
         }
         // Key was accepted (no auth error) but balance shape was unexpected — still
         // "ready" (the credential works); just can't show a number.
@@ -261,7 +263,7 @@ visibleTools, options = {}) {
     // truthful front door: it checks the key the customer actually connected with.
     const effectiveKey = callerApiKey?.trim() || devApiKey || apiKey;
     const proxyConfigured = !!(proxyUser && proxyPass && proxyEndpoint);
-    const validation = await validateKey(effectiveKey);
+    const validation = await validateKey(effectiveKey, options);
     const { state } = validation;
     // B2: full-ledger per-product readiness — only once the key is known to
     // authenticate (never a gratuitous network call on the not_set /
@@ -298,7 +300,10 @@ visibleTools, options = {}) {
     if (state === "ready" && options.balanceNotices !== false) {
         // The balance line above already says so, with a link, when the wallet or Capture is at 0.
         const statedAbove = { wallet: validation.walletBalance, capture: validation.captureBalance };
-        L.push(...renderNotices(deriveBalanceNotices({ wallet: validation.wallet, perProduct: readiness?.perProduct })
+        // Capture is read twice per call and each read is verified on its own; the notice must come from
+        // the read that line shows, or one reply could say both "not verified" and "used up".
+        const perProduct = { ...readiness?.perProduct, capture: validation.captureEntry };
+        L.push(...renderNotices(deriveBalanceNotices({ wallet: validation.wallet, perProduct })
             .filter((n) => !(n.kind === "used_up" && (statedAbove[n.product] ?? 1) <= 0))));
     }
     // ─── (b) Next action for this state ───────────────────────────────────────
