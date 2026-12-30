@@ -6,6 +6,7 @@
 export const BALANCE_NOW_ISO = "2026-06-10T12:00:00.000Z";
 const NOW_S = Date.parse(BALANCE_NOW_ISO) / 1000;
 const HOUR = 3600;
+/** The unit the base was captured with; the outputs show decimal units (see DECIMAL in the e2e test). */
 const GB = 1024 ** 3;
 const inHours = (h) => NOW_S + h * HOUR;
 
@@ -62,4 +63,12 @@ export const SCENARIOS = {
   /** Shapes the live API has not been seen to send; they do not go through the zero check. */
   capture_zero_object: { ...healthy, capture: { balance: 0 }, captureLogs: [] },
   capture_negative: { ...healthy, capture: -1, captureLogs: [] },
+};
+
+/** States that the base does not have. Plans have the sizes they are sold in (1 GB = 10^9 bytes). */
+export const DECIMAL_SCENARIOS = {
+  plan_10_gb: { ...healthy, residential: { balance: 10e9, expire_time: inHours(24 * 30) }, isp: { balance: 2.4e9, expire_time: inHours(24 * 20) } },
+  credits_low: { ...healthy, capture: 6.4 },
+  credits_zero: { ...healthy, capture: 0 },
+  credits_unread: { ...healthy, capture: "error" },
 };

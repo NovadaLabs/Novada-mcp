@@ -4,9 +4,11 @@
  * fixtures/balance-surfaces.base.json was captured from the build BEFORE the notices existed
  * (WRITE_BALANCE_BASE=1), with a frozen clock and a stubbed account API. It holds, per surface,
  * tool call and account state: the result content and the upstream requests that were made.
- *   - openai and claude: results equal the base byte for byte, except the two Capture-zero
- *     corrections below, each pinned with its old and new text.
- *   - default: the notices appear; the upstream requests are the base's, in the same order.
+ *   - openai: results equal the base byte for byte, except the two Capture-zero corrections and the
+ *     traffic amounts below, each pinned with its old and new text.
+ *   - claude: results equal the base byte for byte.
+ *   - default: the notices appear; the account tools' upstream requests are the base's, in the same
+ *     order. A tool that spends scraping credits makes one extra Capture read per key per hour.
  */
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -14,7 +16,8 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { DIST_SERVER, FAKE_API_KEY, CHATGPT_REDIRECT, startHostedServer, oauthToken, rpc } from "./support/surface-harness.mjs";
+import { DIST_SERVER, FAKE_API_KEY, kvCommand, CHATGPT_REDIRECT, startHostedServer, oauthToken, rpc } from "./support/surface-harness.mjs";
+import { createHash } from "node:crypto";
 import { SCENARIOS } from "./support/balance-scenarios.mjs";
 import { SURFACE_POLICIES } from "../api/_surface.ts";
 
@@ -35,6 +38,15 @@ const PATHS = { default: "/mcp", openai: "/mcp", claude: "/claude/mcp" };
 const dir = mkdtempSync(join(tmpdir(), "balance-e2e-"));
 const SCENARIO_FILE = join(dir, "scenario");
 const LOG_FILE = join(dir, "upstream.log");
+const ENV = {
+  NODE_OPTIONS: `--import=${pathToFileURL(join(HERE, "support", "stub-balance-upstream.mjs")).href}`,
+  BALANCE_SCENARIO_FILE: SCENARIO_FILE,
+  UPSTREAM_LOG: LOG_FILE,
+  RATE_LIMIT_PER_MIN: "100000",
+  NOVADA_DISABLE_FIRST_RUN_NOTICE: "1", // another feature's text
+  NOVADA_PROXY_ENDPOINT: "proxy.example.com:7777",
+};
+const LINK = "https://dashboard.novada.com?utm_source=mcp&utm_medium=alert";
 let srv;
 let bearers;
 const base = existsSync(BASE_FILE) ? JSON.parse(readFileSync(BASE_FILE, "utf8")) : {};
@@ -55,14 +67,7 @@ const textOf = (r) => r.result.content[0].text;
 before(async () => {
   if (skip) return;
   writeFileSync(SCENARIO_FILE, "healthy");
-  srv = await startHostedServer({
-    NODE_OPTIONS: `--import=${pathToFileURL(join(HERE, "support", "stub-balance-upstream.mjs")).href}`,
-    BALANCE_SCENARIO_FILE: SCENARIO_FILE,
-    UPSTREAM_LOG: LOG_FILE,
-    RATE_LIMIT_PER_MIN: "100000",
-    NOVADA_DISABLE_FIRST_RUN_NOTICE: "1", // another feature's text
-    NOVADA_PROXY_ENDPOINT: "proxy.example.com:7777",
-  });
+  srv = await startHostedServer(ENV);
   bearers = { default: FAKE_API_KEY, claude: FAKE_API_KEY, openai: await oauthToken(srv.base, CHATGPT_REDIRECT) };
   // The server looks proxy credentials up once and caches them: do that here, so the upstream
   // requests of the cases below do not depend on their order.
@@ -108,8 +113,25 @@ if (WRITE) {
     ];
   }
 
+  /**
+   * Traffic amounts, base → now: the base divided by 1024, the outputs divide by 1000. Every amount in
+   * an openai result of these scenarios is a row; one that is not fails the comparison.
+   */
+  const DECIMAL = {
+    "40.0 GB": "42.9 GB", "20.0 GB": "21.5 GB", "12.0 GB": "12.9 GB", "9.0 GB": "9.7 GB", "5.0 GB": "5.4 GB", "2.0 GB": "2.1 GB", "1.5 GB": "1.6 GB", "512.0 MB": "536.9 MB",
+    '"balance_mb": 40960': '"balance_mb": 42900', '"balance_mb": 20480': '"balance_mb": 21500', '"balance_mb": 12288': '"balance_mb": 12900', '"balance_mb": 9216': '"balance_mb": 9700',
+    '"balance_mb": 5120': '"balance_mb": 5400', '"balance_mb": 2048': '"balance_mb": 2100', '"balance_mb": 1536': '"balance_mb": 1600', '"balance_mb": 512': '"balance_mb": 536.9',
+  };
+  const seen = new Set();
+  const inDecimal = (text) => text.replace(/\b\d+\.\d [GM]B\b|"balance_mb": [\d.]+/g, (old) => {
+    if (/^0\.0 MB$|: 0$/.test(old)) return old;
+    assert.ok(DECIMAL[old], `no decimal row for ${old}`);
+    seen.add(old);
+    return DECIMAL[old];
+  });
+
   for (const surface of ["openai", "claude"]) {
-    test(`${surface}: every result equals the base, except the pinned Capture-zero corrections`, { skip }, async (t) => {
+    test(`${surface}: every result equals the base, except the pinned corrections`, { skip }, async (t) => {
       for (const scenario of Object.keys(SCENARIOS)) {
         for (const c of CALLS[surface]) {
           const id = caseId(surface, scenario, c);
@@ -121,6 +143,7 @@ if (WRITE) {
               assert.equal(want.result.content[0].text.split(oldText).length - 1, 1, `the base has the old text once: ${oldText}`);
               want.result.content[0].text = want.result.content[0].text.replace(oldText, () => newText);
             }
+            if (surface === "openai") want.result.content[0].text = inDecimal(want.result.content[0].text);
             assert.deepEqual(now, want);
             assert.doesNotMatch(textOf(now), /### Notices|"notices"/);
           });
@@ -128,6 +151,7 @@ if (WRITE) {
       }
     });
   }
+  test("every decimal row was needed", { skip }, () => assert.deepEqual([...seen].sort(), Object.keys(DECIMAL).sort()));
   test("the policy allows notices on the default surface only", () => {
     assert.deepEqual(Object.fromEntries(Object.entries(SURFACE_POLICIES).map(([k, p]) => [k, p.balanceNotices])), { default: true, openai: false, claude: false });
   });
@@ -155,14 +179,126 @@ if (WRITE) {
   });
 
   test("default: novada_account, novada_setup and novada_proxy carry the notices; JSON stays JSON", { skip }, async () => {
-    const LOW = "Residential proxy traffic is running low: 1.5 GB left. Tell the user they can add more at https://dashboard.novada.com.";
+    const LOW = `Residential proxy traffic is running low: 1.6 GB left. Tell the user they can add more here: ${LINK}`;
     for (const c of [acct("summary", "card"), acct("plans", "card"), ["novada_setup", {}], ["novada_proxy", { type: "residential", verify: false }]]) {
       const text = textOf(await call("default", "low", c));
       assert.equal(text.split(LOW).length - 1, 1, `${c}: ${text}`);
     }
     const json = JSON.parse(textOf(await call("default", "low", acct("summary", "json"))));
-    assert.deepEqual(json.notices.map((n) => `${n.product}:${n.kind}`), ["wallet:low", "residential:low", "isp:expiring", "datacenter:low_and_expiring", "capture:low", "static:expiring"]);
+    assert.deepEqual(json.notices.map((n) => `${n.product}:${n.kind}`), ["residential:low", "isp:expiring", "datacenter:low_and_expiring", "capture:low", "static:expiring"]);
     assert.deepEqual(JSON.parse(textOf(await call("default", "healthy", acct("summary", "json")))).notices, []);
     assert.doesNotMatch(textOf(await call("default", "healthy", acct("summary", "card"))), /Notices/);
+    // a wallet of 4.20 ("low") or 0 ("used_up") is no reason for a notice
+    for (const scenario of ["low", "used_up"]) {
+      assert.doesNotMatch(textOf(await call("default", scenario, acct("balance", "card"))), /Notices|Tell the user/);
+      assert.ok(!("notices" in JSON.parse(textOf(await call("default", scenario, acct("balance", "json"))))));
+    }
+  });
+
+  test("a 10 GB plan reads 10.0 GB on default and openai, and the notice shows the table's amount", { skip }, async () => {
+    for (const surface of ["default", "openai"]) {
+      for (const section of ["summary", "plans"]) {
+        const card = textOf(await call(surface, "plan_10_gb", acct(section, "card")));
+        assert.match(card, /\| Residential \| ✅ active \| 10\.0 GB \|/);
+        assert.match(card, /\| ISP \| ✅ active \| 2\.4 GB \|/);
+        assert.equal(card.includes("Rotating ISP proxy traffic is running low: 2.4 GB left."), surface === "default");
+      }
+      const residential = JSON.parse(textOf(await call(surface, "plan_10_gb", acct("summary", "json")))).plans.per_product.residential;
+      assert.deepEqual([residential.balance_human, residential.balance_mb], ["10.0 GB", 10000]);
+    }
+  });
+
+  // ─── Tools that spend scraping credits ──────────────────────────────────────
+
+  const CREDITS_LOW = `Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: ${LINK}`;
+  const HOUR_KEY = `lowcredit:${createHash("sha256").update(FAKE_API_KEY).digest("hex")}`;
+  const READ = "/v1/capture/get_balance";
+  const newHour = () => kvCommand(srv.kvBase, ["del", HOUR_KEY]);
+  let n = 0; // a new query each time: a cached search makes no request
+  const search = (format) => ["novada_search", { query: `example ${++n}`, ...(format ? { format } : {}) }];
+  const github = (format) => ["novada_scrape_github", { operation: "repository_by_url", params: { url: "https://github.com/example/repo" }, ...(format ? { format } : {}) }];
+  const google = (format) => ["novada_scrape", { platform: "google.com", operation: "google_search", params: { q: "example" }, ...(format ? { format } : {}) }];
+  const texts = (r) => r.result.content.map((b) => b.text);
+
+  for (const [name, make, format] of [
+    ["search, text", search], ["search, JSON", search, "json"], ["scrape, text", google], ["scrape, JSON", google, "json"], ["platform scraper, text", github], ["platform scraper, JSON", github, "json"],
+  ]) {
+    test(`default, ${name}: a separate last block, once an hour, for one extra read`, { skip }, async () => {
+      await newHour();
+      const first = await call("default", "credits_low", make(format));
+      assert.ok(!first.result.isError, texts(first)[0]);
+      assert.equal(texts(first).at(-1), CREDITS_LOW);
+      assert.equal(texts(first).filter((t) => t.includes("running low")).length, 1);
+      if (make === search && format === "json") assert.equal(JSON.parse(texts(first)[0]).status, "ok");
+      assert.deepEqual([...first.requests].sort(), ["/request", READ]);
+      const second = await call("default", "credits_low", make(format));
+      assert.deepEqual(second.requests, ["/request"]);
+      assert.equal(second.result.content.length, first.result.content.length - 1);
+      const ttl = await kvCommand(srv.kvBase, ["ttl", HOUR_KEY]);
+      assert.ok(ttl > 3500 && ttl <= 3600, `ttl ${ttl}`);
+      await newHour(); // = the hour has passed
+      assert.equal(texts(await call("default", "credits_low", make(format))).at(-1), CREDITS_LOW);
+    });
+  }
+
+  test("default: calls at the same time share one read", { skip }, async () => {
+    await newHour();
+    writeFileSync(SCENARIO_FILE, "credits_low");
+    writeFileSync(LOG_FILE, "");
+    const replies = await Promise.all(Array.from({ length: 6 }, () => {
+      const [name, args] = search();
+      return rpc(srv.base, "/mcp", bearers.default, "tools/call", { name, arguments: args });
+    }));
+    assert.equal(replies.filter((r) => r.json.result.content.at(-1).text === CREDITS_LOW).length, 1);
+    const requests = readFileSync(LOG_FILE, "utf8").trim().split("\n");
+    assert.equal(requests.filter((p) => p === READ).length, 1);
+    assert.equal(requests.length, 7);
+  });
+
+  test("default: enough credits, a zero, a failed read, or a failed call: no notice, and still one read at most", { skip }, async () => {
+    for (const scenario of ["healthy", "credits_zero", "credits_unread"]) {
+      await newHour();
+      const r = await call("default", scenario, search());
+      assert.ok(!r.result.isError);
+      assert.doesNotMatch(texts(r).join("\n"), /Scraping credits/, scenario);
+      assert.deepEqual([...r.requests].sort(), ["/request", READ], scenario);
+      assert.deepEqual((await call("default", scenario, search())).requests, ["/request"], `${scenario}: the hour stays claimed`);
+    }
+    await newHour();
+    const failed = await call("default", "credits_low", ["novada_search", { query: "no-balance" }]);
+    assert.equal(failed.result.isError, true);
+    assert.equal(failed.result.content.length, 1);
+    assert.doesNotMatch(texts(failed)[0], /running low/);
+    assert.ok(failed.requests.filter((p) => p === READ).length <= 1);
+  });
+
+  test("default: with the store down there is no read and no notice, and the tool works", { skip }, async () => {
+    const down = await startHostedServer({ ...ENV, REDIS_URL: "redis://127.0.0.1:9" });
+    try {
+      writeFileSync(SCENARIO_FILE, "credits_low");
+      writeFileSync(LOG_FILE, "");
+      const [name, args] = search();
+      const r = await rpc(down.base, "/mcp", FAKE_API_KEY, "tools/call", { name, arguments: args });
+      assert.ok(r.json?.result && !r.json.result.isError, r.text);
+      assert.doesNotMatch(r.text, /running low/);
+      const requests = readFileSync(LOG_FILE, "utf8").trim().split("\n");
+      assert.ok(requests.includes("/request") && !requests.includes(READ), String(requests));
+    } finally {
+      down.stop();
+    }
+  });
+
+  test("openai and claude: no read, no notice, and the hour is not claimed", { skip }, async () => {
+    await newHour();
+    for (const c of [search(), search("json"), github(), github("json")]) {
+      const r = await call("openai", "credits_low", c);
+      assert.ok(!r.result.isError, texts(r)[0]);
+      assert.deepEqual(r.requests, ["/request"]);
+      assert.doesNotMatch(texts(r).join("\n"), /running low/);
+    }
+    for (const c of [acct("balance", "card"), ["novada_search", { query: "example" }]]) {
+      assert.ok(!(await call("claude", "credits_low", c)).requests.includes(READ));
+    }
+    assert.equal(await kvCommand(srv.kvBase, ["get", HOUR_KEY]), null);
   });
 }

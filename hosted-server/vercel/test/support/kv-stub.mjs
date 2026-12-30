@@ -11,7 +11,7 @@
  *     string results MUST be base64-encoded — the client decodes every string
  *     except the literal "OK" (see pe()/ue() in @upstash/redis chunk).
  *
- * Commands: GET, SET(+EX/PX/EXAT), GETDEL, INCR, DECR, INCRBY, DECRBY, EXPIRE, DEL, TTL.
+ * Commands: GET, SET(+EX/PX/EXAT/NX), GETDEL, INCR, DECR, INCRBY, DECRBY, EXPIRE, DEL, TTL.
  * Unknown commands → {"result": null} + stderr warn (visible gap, not silent).
  */
 import { createServer } from "node:http";
@@ -51,6 +51,7 @@ function execCommand(cmd) {
     }
     case "SET": {
       const value = String(cmd[2]);
+      if (cmd.slice(3).some((o) => String(o).toUpperCase() === "NX") && liveEntry(key)) return { result: null };
       let expiresAt = null;
       for (let i = 3; i < cmd.length; i++) {
         const opt = String(cmd[i]).toUpperCase();

@@ -3,13 +3,14 @@
  * child server. Answers the Novada account API from the scenario named in the file
  * $BALANCE_SCENARIO_FILE (re-read on every request, so one server serves every scenario) and
  * appends one line per upstream request to $UPSTREAM_LOG: "<path> <status filter if any>".
- * Nothing leaves the machine: any other host is refused. Shapes are the live API's, values are
+ * The scraper API answers with one inline record, or "Insufficient balance" when the request mentions
+ * "no-balance". Nothing leaves the machine: any other host is refused. Shapes are the live API's, values are
  * synthetic. The clock is FROZEN at BALANCE_NOW so two captures can be compared byte for byte.
  * Test support only.
  */
 import axios from "axios";
 import { appendFileSync, readFileSync } from "node:fs";
-import { BALANCE_NOW_ISO, SCENARIOS } from "./balance-scenarios.mjs";
+import { BALANCE_NOW_ISO, DECIMAL_SCENARIOS, SCENARIOS } from "./balance-scenarios.mjs";
 
 const RealDate = Date;
 const FROZEN = RealDate.parse(BALANCE_NOW_ISO);
@@ -24,7 +25,7 @@ globalThis.Date = class extends RealDate {
 };
 
 const LOG = process.env.UPSTREAM_LOG;
-const scenario = () => SCENARIOS[readFileSync(process.env.BALANCE_SCENARIO_FILE, "utf8").trim()];
+const scenario = () => { const name = readFileSync(process.env.BALANCE_SCENARIO_FILE, "utf8").trim(); return SCENARIOS[name] ?? DECIMAL_SCENARIOS[name]; };
 const log = (line) => { if (LOG) appendFileSync(LOG, `${line}\n`); };
 /** Start times of first Capture reads whose re-read (400 ms later) has not arrived yet. */
 const awaitingReread = [];
@@ -35,6 +36,7 @@ const STATIC_STATUS_RE = /name="status"\r\n\r\n([^\r]*)/;
 function answer(path, body) {
   const s = scenario();
   if (path === "/v1/capture/get_balance") {
+    if (s.capture === "error") return { status: 503, data: {} };
     if (s.capture !== 0) return ok(s.capture);
     // The guard re-reads a 0 after 400 ms; a read that arrives sooner is another first read
     // (novada_account's summary reads the plans twice in parallel).
@@ -61,13 +63,19 @@ function answer(path, body) {
   return ok({ list: [] });
 }
 
+function scrape(body) {
+  if (body.includes("no-balance")) return { status: 200, data: { code: 11004, msg: "Insufficient balance", data: null } };
+  const json = [{ spider_code: 200, rest: { organic_results: [{ title: "Example", url: "https://example.com/a", description: "Example text" }] } }];
+  return ok({ code: 200, msg: "success", data: { json, task_id: "t1" } });
+}
+
 axios.defaults.adapter = async (config) => {
   const url = new URL(String(config.url));
   if (!/(^|\.)novada\.com$/.test(url.hostname)) throw new Error(`stub: ${url.hostname} refused — tests run offline`);
   const body = config.data ? Buffer.from(config.data).toString("utf8") : "";
   const status = url.pathname === "/v1/static_house/list" ? ` status=${STATIC_STATUS_RE.exec(body)?.[1]}` : "";
   log(url.pathname + status);
-  const a = answer(url.pathname, body);
+  const a = url.hostname === "scraper.novada.com" ? scrape(body) : answer(url.pathname, body);
   return { status: a.status, statusText: String(a.status), headers: { "content-type": "application/json" }, config, request: {}, data: a.data };
 };
 
