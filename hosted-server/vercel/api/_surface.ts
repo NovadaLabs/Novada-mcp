@@ -153,7 +153,11 @@ export interface SurfacePolicy {
   routeHiddenAliases: boolean;
   /** Whether the one-time onboarding notice (it advertises free credits) may be appended to results. */
   firstRunNotice: boolean;
-  /** Whether account, setup and proxy results may say that a balance is low, used up or expiring, with a link to top up or renew. */
+  /**
+   * Whether account, setup and proxy results may say that a balance is low, used up or expiring, with a
+   * link to top up or renew, and whether tools that spend scraping credits may say those are low. Off
+   * also means: no balance read for that notice.
+   */
   balanceNotices: boolean;
   /** Whether prompts/resources are advertised alongside tools. */
   promptsAndResources: boolean;

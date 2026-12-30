@@ -61,7 +61,7 @@ function makeSummaryJson(opts: {
 
   const perProduct: Record<string, unknown> = {};
   for (const p of active) {
-    perProduct[p] = { status: "ok", balance: { balance_mb: 10240 }, expired: false, expires_at: "2099-12-31" };
+    perProduct[p] = { status: "ok", balance: { balance_mb: 10000 }, expired: false, expires_at: "2099-12-31" };
   }
   for (const p of expired) {
     perProduct[p] = { status: "ok", balance: { balance_mb: 0 }, expired: true, expires_at: "2025-01-01" };
@@ -108,7 +108,7 @@ function makePlansJson(): string {
     status: "ok",
     summary: { active_products: ["residential"], expired_products: ["isp"], unavailable_products: ["mobile", "datacenter", "static", "capture"] },
     per_product: {
-      residential: { status: "ok", balance: { balance_mb: 10240 }, expired: false, expires_at: "2099-12-31" },
+      residential: { status: "ok", balance: { balance_mb: 10000 }, expired: false, expires_at: "2099-12-31" },
       isp: { status: "ok", balance: { balance_mb: 0 }, expired: true, expires_at: "2025-01-01" },
       mobile: { status: "error", unavailable: true, see_errors: true },
       datacenter: { status: "error", unavailable: true, see_errors: true },
@@ -141,7 +141,7 @@ function makeTrafficJson(): string {
   return JSON.stringify({
     status: "ok",
     range: { start_time: "2026-06-27", end_time: "2026-07-04" },
-    total_mb_across_products: 2560,
+    total_mb_across_products: 2500,
     per_product: {
       residential: { status: "ok", total_mb: 2048 },
       isp: { status: "ok", total_mb: 512 },
@@ -227,7 +227,7 @@ describe("novadaAccount summary section — card format", () => {
 
   it("shows balance in human units (MB/GB) not raw bytes", async () => {
     const result = await novadaAccount(validateAccountParams({ section: "summary", format: "card" }));
-    // 10240 MB = 10.0 GB
+    // 10000 MB = 10.0 GB
     expect(result).toMatch(/10\.0\s*GB/);
   });
 
@@ -300,7 +300,7 @@ describe("novadaAccount summary section — json format", () => {
     const obj = JSON.parse(result) as Record<string, unknown>;
     const plans = obj.plans as Record<string, unknown>;
     const pp = plans.per_product as Record<string, Record<string, unknown>>;
-    expect(pp.residential.balance_mb).toBe(10240);
+    expect(pp.residential.balance_mb).toBe(10000);
     expect(pp.residential.balance_human).toMatch(/GB|MB/);
   });
 });
@@ -335,7 +335,7 @@ describe("novadaAccount plans section", () => {
 
   it("card: shows active plan with GB balance", async () => {
     const result = await novadaAccount(validateAccountParams({ section: "plans", format: "card" }));
-    // 10240 MB = 10.0 GB
+    // 10000 MB = 10.0 GB
     expect(result).toMatch(/10\.0\s*GB/);
   });
 
@@ -382,7 +382,7 @@ describe("novadaAccount traffic section", () => {
     const result = await novadaAccount(validateAccountParams({ section: "traffic", format: "card" }));
     expect(result).toContain("Traffic Usage");
     expect(result).toContain("| Product | Consumed |");
-    // 2560 MB = 2.5 GB
+    // 2500 MB = 2.5 GB
     expect(result).toMatch(/2\.5\s*GB/);
   });
 
@@ -576,14 +576,14 @@ function makePlansJsonRealShapes(): string {
       unavailable_products: [],
     },
     per_product: {
-      // 10 GiB in bytes
-      residential: { status: "ok", balance: { balance: 10_737_418_240, expire_time: 9_999_999_999 }, expired: false, expires_at: "2099-12-31" },
-      // 512 MiB in bytes
-      isp: { status: "ok", balance: { balance: 536_870_912, expire_time: 9_999_999_999 }, expired: false, expires_at: "2099-12-31" },
+      // a 10 GB plan, as sold (decimal)
+      residential: { status: "ok", balance: { balance: 10_000_000_000, expire_time: 9_999_999_999 }, expired: false, expires_at: "2099-12-31" },
+      // 512 MB
+      isp: { status: "ok", balance: { balance: 512_000_000, expire_time: 9_999_999_999 }, expired: false, expires_at: "2099-12-31" },
       // mobile: request exhausted (used == total)
       mobile: { status: "ok", balance: { balance: 0, times: 0, total: 100, used: 100 }, expired: false, expires_at: "2099-12-31" },
-      // datacenter: 1.5 GiB
-      datacenter: { status: "ok", balance: { balance: 1_610_612_736, expire_time: 9_999_999_999 }, expired: false, expires_at: "2099-12-31" },
+      // datacenter: 1.5 GB
+      datacenter: { status: "ok", balance: { balance: 1_500_000_000, expire_time: 9_999_999_999 }, expired: false, expires_at: "2099-12-31" },
       // capture: bare scalar (credits)
       capture: { status: "ok", balance: 132.9091, expired: false, expires_at: null },
     },
@@ -743,7 +743,7 @@ describe("RC2 — summary card uses real balance shapes", () => {
           per_product: {
             residential: {
               status: "ok",
-              balance: { balance: 10_737_418_240, expire_time: 9_999_999_999 },
+              balance: { balance: 10_000_000_000, expire_time: 9_999_999_999 },
               expired: false,
               expires_at: "2099-12-31",
             },

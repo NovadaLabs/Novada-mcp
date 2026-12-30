@@ -6,6 +6,7 @@
 // produced `code:10001 Invalid parameter`.
 import { z } from "zod";
 import { devApiPost, maskPasswords } from "../_core/developer_api.js";
+import { trafficToHuman } from "./balance_notices.js";
 const PRODUCT_CODES = ["1", "2", "3", "4", "7", "9"];
 const STATUS_CODES = ["1", "-3"];
 // ─── Schema & Types ──────────────────────────────────────────────────────────
@@ -68,13 +69,8 @@ const FLOW_PRODUCTS = [
     { suffix: "unlimited", label: "unlimited" },
     { suffix: "browser", label: "browser" },
 ];
-/** Bytes → human units (MB when < 1 GB, else GB). Same divisor as account.ts mbToHuman (1024*1024) but 2 decimal places instead of 1. */
-function bytesToHuman(bytes) {
-    const mb = bytes / (1024 * 1024);
-    if (mb >= 1024)
-        return `${(mb / 1024).toFixed(2)} GB`;
-    return `${mb.toFixed(2)} MB`;
-}
+/** The shared traffic formatter, with 2 decimal places instead of 1. */
+const bytesToHuman = (bytes) => trafficToHuman(bytes, 2);
 /**
  * Project one raw sub-account row into the pure, AI-legible shape.
  * A product row is included only when it carries real signal — i.e. `limit > 0`

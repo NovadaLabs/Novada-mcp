@@ -98,9 +98,13 @@ import { listResources, readResource } from "./resources/index.js";
 import { checkProxyConfiguration } from "./utils/domains.js";
 import { autoProvisionProxyCredentialsAtBoot } from "./utils/credentials.js";
 import { maybeGetFirstRunNotice } from "./utils/first-run-notice.js";
+import { claimInMemory, startLowCreditNotice } from "./tools/low_credit_notice.js";
 import { logUsage, summarizeTarget } from "./utils/usage-log.js";
 
 const API_KEY = process.env.NOVADA_API_KEY?.trim();
+
+/** One Capture balance read per hour for the low-credit notice (one process, one key). */
+const claimCreditHour = claimInMemory();
 
 // ─── Tool & Group Filtering ──────────────────────────────────────────────────
 // NOVADA_TOOLS="extract,search,crawl"  → only these tools (comma-separated, short or full names)
@@ -629,6 +633,7 @@ class NovadaMCPServer {
       const unauthenticatedTier = gateDecision.kind === "allow_unauthenticated_tier";
 
       const t0 = Date.now();
+      const lowCreditNotice = startLowCreditNotice(name, API_KEY, claimCreditHour);
       try {
         // NOV-321: record every dispatched tool call for novada_session_stats telemetry.
         recordToolCall(name);
@@ -655,6 +660,8 @@ class NovadaMCPServer {
         if (unauthenticatedTier) content.push({ type: "text" as const, text: UNAUTH_TIER_DISCLOSURE });
         const notice = await maybeGetFirstRunNotice();
         if (notice) content.push({ type: "text" as const, text: notice });
+        const lowCredits = await lowCreditNotice(result);
+        if (lowCredits) content.push({ type: "text" as const, text: lowCredits });
         return { content };
       } catch (error) {
         // Local usage log for the failed call. Fire-and-forget — never throws.

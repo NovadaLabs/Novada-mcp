@@ -292,6 +292,8 @@ export interface DevApiPostOptions {
    * accepted too; a caller that draws a conclusion from an EMPTY answer must not take one for it.
    */
   requireSuccessCode?: boolean;
+  /** Send exactly one request: a reply that is normally retried fails the call instead. */
+  singleAttempt?: boolean;
 }
 
 /**
@@ -314,7 +316,7 @@ export async function devApiPost<T = unknown>(
   const url = path.startsWith("http") ? path : `${DEVELOPER_API_BASE}${path.startsWith("/") ? "" : "/"}${path}`;
   // V-F1: under a fetch policy only the wallet reads are reachable (fetch-policy.ts POLICY_ACCOUNT_API_PATHS).
   refuseAccountApiUnderFetchPolicy(url);
-  const retryEligible = !isWritePath(path);
+  const retryEligible = !isWritePath(path) && !opts.singleAttempt;
 
   for (let attempt = 0; ; attempt++) {
     // Rebuild the multipart form fresh on every attempt — a form-data instance

@@ -111,6 +111,7 @@ const SENTRY_SUPPRESS_CODES: ReadonlySet<string> = new Set<string>([
   NovadaErrorCode.INVALID_PARAMS,
   NovadaErrorCode.PRODUCT_UNAVAILABLE,
   NovadaErrorCode.INVALID_API_KEY,
+  NovadaErrorCode.INSUFFICIENT_BALANCE,
   NovadaErrorCode.PROXY_AUTH_FAILURE,
 ]);
 
@@ -202,6 +203,7 @@ import {
 // derivation (see tests/tools/scrape-group-derivation.test.ts there). Used below to
 // derive SCRAPE_TOOLS (resume-hint wall-clock messaging) without hand-listing names.
 import { PLATFORM_SCRAPER_TOOLS } from "../vendor/novada-mcp/tools/platform_scrapers.js";
+import { startLowCreditNotice, CLAIM_SECONDS } from "../vendor/novada-mcp/tools/low_credit_notice.js";
 import {
   // novada_setup: auth-free pre-quota handler stays in mcp.ts (not routed via dispatch)
   novadaSetup,
@@ -1308,6 +1310,13 @@ async function maybeGetFirstRunNoticeHosted(token: string): Promise<string | nul
 }
 
 /**
+ * Takes this API key's hour for the low-credit notice: true for the one call that may read the Capture
+ * balance. SET NX, so calls on any instance share it. A KV error propagates: the caller then does not read.
+ */
+const claimCreditHour = async (tokenHash: string): Promise<boolean> =>
+  (await kv.set(`lowcredit:${tokenHash}`, 1, { nx: true, ex: CLAIM_SECONDS })) !== null;
+
+/**
  * Extracts the caller's API key — HEADER ONLY (Claude Directory connector review,
  * 2026-10). Previously this also read a URL-carried credential via three distinct
  * carriers: the `/:key/mcp` path segment, and the `?pathKey=`/`?apikey=`/`?api_key=`/
@@ -2110,6 +2119,7 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
       // derived from core.ts's TOOLS) plus core's HIDDEN_ALIASES (backward-compat names).
       // It throws Error("Unknown tool: <name>") for anything not in its switch.
       // withWallClock races the Promise against the 56s wall-clock budget.
+      const lowCreditNotice = startLowCreditNotice(name, apiKey, () => claimCreditHour(ctx.tokenHash), { balanceNotices: policy.balanceNotices });
       const result = await withWallClock(
         name,
         // TOW2-240: pass visibleToolNames so dispatch can suppress agent_instructions
@@ -2165,6 +2175,9 @@ function buildServer(apiKey: string, env: Env, ctx: { token: string; tokenHash: 
       // than inlined, so this class of bug has an executed-call regression
       // test, not a source-text grep.
       await scheduleToolEvent({ outcome: classifyDispatchOutcome(result) });
+      // Its own block, like the first-run notice. After the telemetry row, so a wait for it is not tool latency.
+      const lowCredits = await lowCreditNotice(result);
+      if (lowCredits) content.push({ type: "text" as const, text: lowCredits });
       return { content };
     } catch (error) {
       // Alert-gating (noise reduction): handled transient/user errors record a

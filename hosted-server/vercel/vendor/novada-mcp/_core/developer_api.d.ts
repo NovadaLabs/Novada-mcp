@@ -45,6 +45,8 @@ export interface DevApiPostOptions {
      * accepted too; a caller that draws a conclusion from an EMPTY answer must not take one for it.
      */
     requireSuccessCode?: boolean;
+    /** Send exactly one request: a reply that is normally retried fails the call instead. */
+    singleAttempt?: boolean;
 }
 /**
  * POST to a developer-api endpoint and unwrap the standard `{code, msg, data}`

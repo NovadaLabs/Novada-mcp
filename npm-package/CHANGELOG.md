@@ -8,6 +8,37 @@ All notable changes are recorded here in reverse chronological order.
 
 ---
 
+## [0.9.61] — 2026-12-30
+
+The search, scrape, brand-monitoring and fact-checking tools now say when your scraping credits are running low, and a call that gets nothing done because they are used up says so instead of advising a retry. Traffic is shown in decimal units, as plans are sold, so a 10 GB plan reads 10.0 GB; the wallet no longer gets a "running low" or "used up" notice. Tool names and counts are unchanged.
+
+### Added
+- **Tools that spend scraping credits say when the credits are running low (local and hosted `/mcp`).** `novada_search`, `novada_scrape`, the dedicated `novada_scrape_*` tools, `novada_ai_monitor` and `novada_verify` add one line after their result when fewer than 10 are left, with the amount and a link. It is a separate text block, so a JSON result still parses.
+  - To know the balance they read it at most once per hour per API key; every other call makes the same requests as before. The read runs beside the tool and can hold a finished result for at most half a second. If it fails or takes too long there is no line, and the next read is an hour later. On the hosted server the hour is kept in the shared store; when the store does not answer, the balance is not read. The local server keeps it in the memory of its process: a restart starts it again, and two clients that each run the local server with the same key each make their own read.
+  - There is no line on a failed call or on a `novada_ai_monitor` result in which every search failed, for a balance of 0, or when the balance could not be read. At 0, a call that needs credits fails with the insufficient-balance error and its top-up link, in each of these tools (see Fixed). The ChatGPT app and `/claude/mcp` show no line and make no read.
+
+### Changed
+- **Traffic is shown in decimal units (local, hosted `/mcp` and the ChatGPT app).** 1 GB is now 1,000,000,000 bytes, as plans are sold, so a 10 GB plan reads "10.0 GB" instead of "9.3 GB". The same plan therefore shows a larger number than before (about 7% for amounts in GB, about 5% in MB); the traffic itself has not changed. This applies to `novada_account` (including `balance_human` and `balance_mb` in the JSON), `novada_setup`, `novada_proxy` and `novada_proxy_account_list`. "Running low" is still below 3 GB, now in the same decimal unit. The amounts on the traffic-usage card (`section="traffic"`) arrive from the API in MB and go through the same formatter; whether the API's own MB is decimal is not confirmed.
+- **The wallet no longer produces a "running low" or "used up" notice.** Customers who pay by card keep a wallet near 0, so the notice was noise. In `novada_account` with `section="balance"`, which shows only the wallet, the JSON has no `notices` key any more. `novada_setup` shows the wallet line as it did before 0.9.60.
+- **Links in the notices carry `utm_source=mcp&utm_medium=alert`**, so that visits from a notice can be counted, and each notice ends with its link. Other links are unchanged.
+
+### Fixed
+- **A call in which nothing succeeded and at least one part was refused for the balance now reports the insufficient balance (local, hosted `/mcp` and the ChatGPT app).** Until now `novada_verify`, `novada_ai_monitor` and `novada_research` advised a retry or called it a service issue; `novada_extract`, `novada_crawl`, `novada_monitor` and `novada_site_copy` gave a general failure when a page render was refused for the balance; `novada_search` did so when its first engine was down and the others were refused. In that case they now fail with the insufficient-balance error and top-up link that `novada_scrape` gives. A partial success and any other failure keep their text.
+  - SDK: `extract()` throws this error when a page render is refused for the balance and nothing else could read the page; it used to resolve with the failure text as the result.
+- **Hosted: an insufficient balance is no longer sent to our error monitor.** It is a handled condition for the account owner, not a server error; unexpected errors are still reported.
+
+### Known limits
+- `novada_research` does not carry the low-credits line, although every call draws on both the wallet-funded traffic and the scraping credits: the tool registry lists it as "mixed", the same as tools that do not always spend credits. `novada_extract`, `novada_crawl`, `novada_site_copy` and `novada_monitor`, also "mixed", spend scraping credits only when a page needs it and do not carry the line either.
+- In auto mode, when the plain fetch succeeds but the page needs rendering and the render is refused for the balance, the call is a partial success. `novada_extract` gives the plain page with the refused render as a detail under its hints; `novada_monitor` and `novada_site_copy` use the plain page and do not mention the refusal.
+- `novada_site_copy` creates its output folder before it reads the pages, so a call that fails for an insufficient balance can leave an empty folder.
+- `novada_setup` can still show its older "Capture balance: 0.00 … Top up Capture" line when the balance arrives as an object with a 0 in it.
+- The plans JSON of `novada_account` has a `balance_unverified_reason` field (`"check_failed"`) when a Capture balance of 0 could not be double-checked.
+
+### Monitoring (repository only, not in the npm package)
+- The daily full-tools probe reports an expired, used-up or missing plan, or an insufficient balance, on its own test account as an account matter with advice to renew or top up, not as a fault of the server or the upstream API.
+
+---
+
 ## [0.9.60] — 2026-12-30
 
 `novada_account`, `novada_setup` and `novada_proxy` now say when a balance is running low, used up or about to expire, with a link for the user. The Capture (scraping) balance is read in the form the API sends it, and a 0 whose double-check could not be completed no longer leads to a top-up suggestion. On the hosted server, the page where you connect an app to Novada is redesigned; tool names and counts are unchanged.

@@ -1,7 +1,7 @@
 import { fetchViaProxy, fetchWithRender, extractMainContent, extractTitle, extractLinks, normalizeUrl, isContentLink } from "../utils/index.js";
 import { detectJsHeavyContent } from "./extract.js";
 import { TIMEOUTS } from "../config.js";
-import { makeNovadaError, NovadaErrorCode } from "../_core/errors.js";
+import { makeNovadaError, NovadaErrorCode, throwIfOutOfCredits } from "../_core/errors.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
 const CRAWL_CONCURRENCY = 3;
 /** Invoke a progress reporter without ever letting it break the crawl. */
@@ -13,7 +13,7 @@ async function reportProgress(onProgress, info) {
     }
     catch { /* progress is best-effort — never surface reporter failures */ }
 }
-async function fetchPage(url, apiKey, useRender = false) {
+async function fetchPage(url, apiKey, useRender = false, failures) {
     try {
         const response = useRender
             ? await fetchWithRender(url, apiKey, { tool: "crawl", timeout: TIMEOUTS.CRAWL_RENDER, maxRedirects: 3 })
@@ -22,7 +22,8 @@ async function fetchPage(url, apiKey, useRender = false) {
             return null;
         return { html: String(response.data), url };
     }
-    catch {
+    catch (err) {
+        failures?.push(err);
         return null;
     }
 }
@@ -210,6 +211,7 @@ export async function novadaCrawl(params, apiKey, onProgress) {
         throw makeNovadaError(NovadaErrorCode.INVALID_PARAMS, `Invalid URL: "${params.url}". URL must start with http:// or https://.`, `url:${params.url} failed URL parsing`);
     }
     let failedCount = 0;
+    const fetchFailures = [];
     let sparsePageCount = 0;
     // F4: track how many discovered links were rejected by path filters so we can
     // emit an accurate diagnostic instead of blaming "JavaScript SPA".
@@ -240,7 +242,7 @@ export async function novadaCrawl(params, apiKey, onProgress) {
         if (batch.length === 0)
             break;
         const useRender = renderMode === "render" || (renderMode === "auto" && renderDetected);
-        const pages = await Promise.all(batch.map((item) => fetchPage(item.url, apiKey, useRender)));
+        const pages = await Promise.all(batch.map((item) => fetchPage(item.url, apiKey, useRender, fetchFailures)));
         // Track whether each page was ultimately fetched with render
         const pageRendered = batch.map(() => useRender);
         // Auto-detect JS-heavy: if first batch static results show JS-heavy, switch to render
@@ -253,7 +255,7 @@ export async function novadaCrawl(params, apiKey, onProgress) {
                     .map((p, i) => (p !== null && detectJsHeavyContent(p.html)) ? i : -1)
                     .filter(i => i >= 0);
                 if (jsHeavyIndexes.length > 0) {
-                    const refetched = await Promise.all(jsHeavyIndexes.map(i => fetchPage(batch[i].url, apiKey, true)));
+                    const refetched = await Promise.all(jsHeavyIndexes.map(i => fetchPage(batch[i].url, apiKey, true, fetchFailures)));
                     jsHeavyIndexes.forEach((origIdx, j) => {
                         pages[origIdx] = refetched[j];
                         pageRendered[origIdx] = true;
@@ -319,6 +321,7 @@ export async function novadaCrawl(params, apiKey, onProgress) {
         }
     }
     if (results.length === 0) {
+        throwIfOutOfCredits(fetchFailures, sparsePageCount); // no page was read at all
         if (sparsePageCount > 0) {
             // Pages were fetched but all had sparse content — try a render diagnostic before throwing
             let renderHint = "";

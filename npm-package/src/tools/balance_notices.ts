@@ -2,31 +2,34 @@
 //
 // ONE rule table and ONE function. novada_account, novada_setup and novada_proxy all call
 // deriveBalanceNotices() with balance data they have ALREADY read; nothing here makes a request.
-// A new ledger is a new row in BALANCE_RULES, never a new branch in a renderer.
+// (The credit-spending tools use the same function through low_credit_notice.ts, which does read.)
+// A new ledger is a new row in BALANCE_RULES, never a new branch in a renderer. The wallet has no
+// row on purpose: customers who pay by card keep it near 0.
 //
 // A notice needs a positive reading. An error, a product that is not on the account, a missing
 // field, or a Capture value marked unverified is unknown, and an unknown is never a reason to ask
 // for money. An expired plan keeps its existing "expired" text and gets no notice from here.
 
-const GB = 1024 ** 3;
+/** Traffic is shown in decimal units, as it is sold: 1 GB = 1000 MB = 10⁹ bytes. */
+const GB = 1e9;
+const MB = 1e6;
 const HOUR_MS = 60 * 60 * 1000;
 
 // "Low" is decided on the amount as displayed, so a text never says "running low: 3.0 GB left".
 
-/** Below this many GB (1024³ bytes, the unit the balance tables show) a traffic plan is low. */
+/** Below this many GB (10⁹ bytes, the unit the balance tables show) a traffic plan is low. */
 const TRAFFIC_LOW_GB = 3;
 /** Below this many credits the scraping (Capture) balance is low. */
 const CAPTURE_LOW_CREDITS = 10;
-/** Below this amount the wallet is low, in whatever currency the dashboard shows. */
-const WALLET_LOW_AMOUNT = 10;
 /** A plan or IP that expires within this many hours is expiring. */
 const EXPIRING_WITHIN_HOURS = 72;
 
 // ─── Shared readers and formatters ───────────────────────────────────────────
 
-/** MB as shown in every balance table: GB from 1024 MB up. */
-export function mbToHuman(mb: number): string {
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(1)} MB`;
+/** THE traffic formatter, for every output that shows an amount of traffic: MB, and GB from 1000 MB (as displayed) up. */
+export function trafficToHuman(bytes: number, decimals = 1): string {
+  const mb = (bytes / MB).toFixed(decimals);
+  return Number(mb) >= 1000 ? `${(bytes / GB).toFixed(decimals)} GB` : `${mb} MB`;
 }
 
 /**
@@ -56,14 +59,16 @@ const balanceField = (raw: unknown): number | undefined => {
 
 // ─── Rule table ──────────────────────────────────────────────────────────────
 
+/** Marks a visit that came from a notice, so that orders placed after one can be counted. */
+const fromNotice = (url: string): string => `${url}${url.includes("?") ? "&" : "?"}utm_source=mcp&utm_medium=alert`;
+
 /** Where the user can buy or renew, per product. One place to change when product pages exist. */
 const PRODUCT_URLS = {
-  wallet: "https://dashboard.novada.com",
-  residential: "https://dashboard.novada.com",
-  isp: "https://dashboard.novada.com",
-  datacenter: "https://dashboard.novada.com",
-  capture: "https://dashboard.novada.com",
-  static: "https://dashboard.novada.com",
+  residential: fromNotice("https://dashboard.novada.com"),
+  isp: fromNotice("https://dashboard.novada.com"),
+  datacenter: fromNotice("https://dashboard.novada.com"),
+  capture: fromNotice("https://dashboard.novada.com"),
+  static: fromNotice("https://dashboard.novada.com"),
 } as const;
 
 export type NoticeProduct = keyof typeof PRODUCT_URLS;
@@ -73,8 +78,8 @@ interface AmountRule {
   label: string;
   /** "Scraping credits are …", "Residential proxy traffic is …" */
   verb: "is" | "are";
-  /** Unit of `read`, `lowBelow` and the notice's `remaining`; null = the API names none (wallet currency). */
-  unit: string | null;
+  /** Unit of `read`, `lowBelow` and the notice's `remaining`. */
+  unit: string;
   read: (raw: unknown) => number | undefined;
   /** Decimals the amount is displayed with (in `unit`). */
   decimals: number;
@@ -85,17 +90,16 @@ interface AmountRule {
   expiringWithinHours?: number;
 }
 
-/** `amount` with `decimals` places, or "less than 0.01" where that would print a positive amount as zero. */
-function showPositive(amount: number, decimals: number, prefix = ""): string {
-  const text = amount.toFixed(decimals);
-  return amount > 0 && Number(text) === 0 ? `less than ${prefix}${(10 ** -decimals).toFixed(decimals)}` : `${prefix}${text}`;
+/** `text` is a positive amount as displayed; where that reads as zero, "less than 0.01 <unit>" instead. */
+function neverZero(text: string, decimals: number, unit: string): string {
+  return parseFloat(text) === 0 ? `less than ${(10 ** -decimals).toFixed(decimals)} ${unit}` : text;
 }
 
 const trafficRule = (product: NoticeProduct, label: string): AmountRule => ({
   product, label, verb: "is", unit: "GB",
   read: (raw) => { const bytes = balanceField(raw); return bytes === undefined ? undefined : bytes / GB; },
   decimals: 1,
-  show: (gb) => (gb >= 1 ? mbToHuman(gb * 1024) : `${showPositive(gb * 1024, 1)} MB`),
+  show: (_gb, raw) => neverZero(trafficToHuman(balanceField(raw) ?? 0), 1, "MB"), // from the bytes, like the table
   lowBelow: TRAFFIC_LOW_GB,
   expiringWithinHours: EXPIRING_WITHIN_HOURS,
 });
@@ -105,16 +109,6 @@ const trafficRule = (product: NoticeProduct, label: string): AmountRule => ({
  * request count whose plan sizes are not known, so any threshold would be a guess.
  */
 const BALANCE_RULES: readonly AmountRule[] = [
-  {
-    product: "wallet", label: "Wallet balance", verb: "is", unit: null,
-    read: balanceField,
-    decimals: 2,
-    show: (amount, raw) => {
-      const currency = (raw as Record<string, unknown>).currency;
-      return `${showPositive(amount, 2, typeof currency === "string" ? currency : "")} (currency as shown in your dashboard)`;
-    },
-    lowBelow: WALLET_LOW_AMOUNT,
-  },
   trafficRule("residential", "Residential proxy traffic"),
   trafficRule("isp", "Rotating ISP proxy traffic"),
   trafficRule("datacenter", "Rotating datacenter proxy traffic"),
@@ -122,7 +116,7 @@ const BALANCE_RULES: readonly AmountRule[] = [
     product: "capture", label: "Scraping credits", verb: "are", unit: "credits",
     read: captureForNotice,
     decimals: 2,
-    show: (credits) => `${showPositive(credits, 2)} credits`,
+    show: (credits) => neverZero(`${credits.toFixed(2)} credits`, 2, "credits"),
     lowBelow: CAPTURE_LOW_CREDITS,
   },
 ];
@@ -139,7 +133,7 @@ export interface BalanceNotice {
   kind: NoticeKind;
   /** What is left, in `unit` (absent for static ISP). */
   remaining?: number;
-  /** Absent for the wallet: the API returns no currency. */
+  /** Absent when `remaining` is. */
   unit?: string;
   /** YYYY-MM-DD, UTC; the earliest one for static ISP. */
   expires_at?: string;
@@ -154,8 +148,6 @@ export interface BalanceNoticeOptions {
 
 /** Balance data a tool has already read. */
 export interface BalanceReadings {
-  /** The wallet endpoint's data: `{ balance, currency? }`. */
-  wallet?: unknown;
   /** plan_balance_all's `per_product`, raw balances included. */
   perProduct?: Readonly<Record<string, unknown>>;
 }
@@ -186,21 +178,21 @@ function amountNotice(rule: AmountRule, raw: unknown, now: number): BalanceNotic
   const low = amount !== undefined && amount > 0 && Number(amount.toFixed(rule.decimals)) < rule.lowBelow;
   if (!usedUp && !low && !expiring) return null;
 
+  // The link ends each sentence with nothing after it: a period would be copied into the tracked URL.
   const url = PRODUCT_URLS[rule.product];
   const left = amount === undefined ? "" : rule.show(amount, raw);
   const when = expiry === undefined ? "" : `${isoDate(expiry)} UTC (in about ${timeLeft(expiry - now)})`;
   const [kind, message]: [NoticeKind, string] = usedUp
-    ? ["used_up", `${rule.label} ${rule.verb} used up. Tell the user they can add more at ${url}.`]
+    ? ["used_up", `${rule.label} ${rule.verb} used up. Tell the user they can add more here: ${url}`]
     : low && expiring
-      ? ["low_and_expiring", `${rule.label} ${rule.verb} running low (${left} left) and the plan expires on ${when}. Tell the user they can add more or renew at ${url}.`]
+      ? ["low_and_expiring", `${rule.label} ${rule.verb} running low (${left} left) and the plan expires on ${when}. Tell the user they can add more or renew here: ${url}`]
       : low
-        ? ["low", `${rule.label} ${rule.verb} running low: ${left} left. Tell the user they can add more at ${url}.`]
-        : ["expiring", `The ${rule.label} plan expires on ${when}. Tell the user they can renew it at ${url}.`];
+        ? ["low", `${rule.label} ${rule.verb} running low: ${left} left. Tell the user they can add more here: ${url}`]
+        : ["expiring", `The ${rule.label} plan expires on ${when}. Tell the user they can renew it here: ${url}`];
   return {
     product: rule.product,
     kind,
-    ...(amount !== undefined ? { remaining: Number(amount.toPrecision(4)) } : {}),
-    ...(amount !== undefined && rule.unit ? { unit: rule.unit } : {}),
+    ...(amount !== undefined ? { remaining: Number(amount.toPrecision(4)), unit: rule.unit } : {}),
     ...(expiry !== undefined ? { expires_at: isoDate(expiry) } : {}),
     message,
     url,
@@ -227,7 +219,7 @@ function staticIpNotice(raw: unknown, now: number): BalanceNotice | null {
     product: STATIC_IP_RULE.product,
     kind: "expiring",
     expires_at: earliest,
-    message: `${count} static ISP ${n === 1 ? "IP expires" : "IPs expire"} within ${STATIC_IP_RULE.expiringWithinHours / 24} days (earliest ${earliest} UTC). Tell the user they can renew at ${url}.`,
+    message: `${count} static ISP ${n === 1 ? "IP expires" : "IPs expire"} within ${STATIC_IP_RULE.expiringWithinHours / 24} days (earliest ${earliest} UTC). Tell the user they can renew here: ${url}`,
     url,
   };
 }
@@ -242,7 +234,7 @@ function usableBalance(entry: unknown): unknown {
 /** At most one notice per product, in table order. `now` is injectable for tests. */
 export function deriveBalanceNotices(readings: BalanceReadings, now: number = Date.now()): BalanceNotice[] {
   const notices = BALANCE_RULES.map((rule) =>
-    amountNotice(rule, rule.product === "wallet" ? readings.wallet : usableBalance(readings.perProduct?.[rule.product]), now));
+    amountNotice(rule, usableBalance(readings.perProduct?.[rule.product]), now));
   notices.push(staticIpNotice(usableBalance(readings.perProduct?.static), now));
   return notices.filter((n): n is BalanceNotice => n !== null);
 }
@@ -252,12 +244,11 @@ export function deriveBalanceNotices(readings: BalanceReadings, now: number = Da
  * notices out: an empty list would read as "checked, nothing to report".
  */
 export function hasBalanceReading(readings: BalanceReadings): boolean {
-  if (balanceField(readings.wallet) !== undefined) return true;
   const entryRead = (product: NoticeProduct, isRead: (raw: unknown) => boolean): boolean => {
     const entry = readings.perProduct?.[product] as Record<string, unknown> | null | undefined;
     return entry?.status === "ok" && entry.balance_unverified !== true && isRead(entry.balance);
   };
-  return BALANCE_RULES.some((rule) => rule.product !== "wallet" && entryRead(rule.product, (raw) => rule.read(raw) !== undefined))
+  return BALANCE_RULES.some((rule) => entryRead(rule.product, (raw) => rule.read(raw) !== undefined))
     || entryRead("static", (raw) => {
       const page = (raw as { raw?: { list?: unknown; total?: unknown } } | null)?.raw;
       return Array.isArray(page?.list) || (page?.list === null && page.total === 0); // null = no IPs

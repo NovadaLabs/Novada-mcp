@@ -123,7 +123,8 @@
  *      never a failure and never affect the exit code — domain "-" puts
  *      them outside both `oursP0P1` and `backendCount` by construction.
  *   9. TEST-KEY CONFIG faults are NOT paged (2026-08-27). An INVALID_API_KEY
- *      or free-gateway-cap rejection means the shared NOVADA_TEST_KEY itself
+ *      or free-gateway-cap rejection, or (2026-12-30) an expired, used-up or
+ *      missing plan or balance on the probe account, means the shared NOVADA_TEST_KEY itself
  *      is unfunded/unprovisioned/over-cap — test-infra state, NOT a product
  *      regression (classifyFailure already labels these "not a code bug").
  *      Such rows are marked `configFault:true` and EXCLUDED from the exit-1
@@ -134,7 +135,7 @@
  *      (and a non-quiet DEGRADED line) so a silently-dead key that blinds the
  *      monitor is visible, never a misleading green. A real ①-mcp-code bug, a
  *      genuine HTTP-5xx/network ②-gateway fault, or a MISSING tool STILL pages
- *      — configFault is set ONLY on the two test-key signals, never on a real
+ *      — configFault is set ONLY on those test-key/account signals, never on a real
  *      server/network ②-gateway fault.
  */
 
@@ -724,6 +725,15 @@ const INVALID_API_KEY_RE = /invalid_api_key/i;
 // swallow it.
 const FREE_CAP_RE = /free gateway cap reached|free_gateway_cap_reached/i;
 
+// The probe account's own plan is expired, used up or missing, or its balance is: a correct answer
+// about that account, not a fault of ours or of the upstream. Each pattern matches only at the START
+// of the error text (no "m" flag: a later line can be quoted page content) — (proxy_preflight.ts's refusal sentence; the INSUFFICIENT_BALANCE code). PRODUCT_UNAVAILABLE
+// alone is NOT enough: refused static-IP actions, failed approvals and code 11006 carry it too.
+const ACCOUNT_STATE_RES = [
+  /^Error \[PRODUCT_UNAVAILABLE\]: Your [\w ]+ proxy plan is (?:EXPIRED|EXHAUSTED|not provisioned on this account)/,
+  /^Error \[INSUFFICIENT_BALANCE\]:/,
+];
+
 // Patterns for errors that are OURS to fix (schema/validation/logic bugs in
 // this repo's tool wrappers) — checked BEFORE the generic backend-signal
 // pattern, since a validation error can otherwise superficially resemble one
@@ -761,6 +771,10 @@ const BACKEND_SIGNAL_RE =
  *      allowed to swallow it into ③-backend — it is billing/test-infra to
  *      fix (top up the key or fix the gateway paid-exemption), never a code
  *      bug and never a backend outage.
+ *   2b. ACCOUNT_STATE_RES (2026-12-30) -> ②-gateway/config (P0/P1), configFault:
+ *      the probe account's own plan is expired / used up / not provisioned, or
+ *      its balance is insufficient. Before the flaky and upstream rules for the
+ *      same reason as 2 (the balance error's advice contains "upstream").
  *   3. Known-flaky backend platform (TOW2-305) -> ③-backend, P3 — ALWAYS,
  *      including when the specific failure mode is a stuck/still-processing
  *      task after one poll (fixed 2026-07-24: previously the
@@ -830,6 +844,15 @@ function classifyFailure(probe, res, { stillProcessingAfterPoll = false, expectT
       // code bug or a backend outage, so it must not fail the run.
       configFault: true,
       note: "test key over the hosted free-gateway cap — billing/config state (top up the key or fix the gateway paid-exemption), NOT a code bug and NOT paged (configFault)",
+    };
+  }
+
+  if (ACCOUNT_STATE_RES.some((re) => re.test(msg))) {
+    return {
+      domain: "②-gateway",
+      severity: isCore ? "P0" : "P1",
+      configFault: true, // see the INVALID_API_KEY branch above
+      note: "probe account's plan or balance is used up, expired or not provisioned — account state, NOT a code bug, NOT an upstream outage and NOT paged (configFault)",
     };
   }
 
@@ -922,6 +945,9 @@ function adviceFor(row) {
     }
     if (typeof row.note === "string" && row.note.includes("free-gateway cap")) {
       return "Test key over the hosted free-gateway cap — top up the key or fix the gateway paid-exemption, not a code bug.";
+    }
+    if (typeof row.note === "string" && row.note.includes("probe account's plan or balance")) {
+      return "Probe account — renew the plan or top up the balance named in the error (dashboard.novada.com), then re-run; not a code bug, not an upstream outage.";
     }
     return "Ours — check hosted-server Vercel function health, timeout budget, and streaming behavior.";
   }

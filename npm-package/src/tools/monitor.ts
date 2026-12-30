@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { z } from "zod";
 import { novadaExtract } from "./extract.js";
-import { redactSecrets, sanitizeServerMsg, LINE_TERMINATOR_CHARS, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
+import { redactSecrets, sanitizeServerMsg, LINE_TERMINATOR_CHARS, throwIfOutOfCredits, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
 // G-2: monitor.ts uses wrapUntrustedInline, NOT the multi-line wrapUntrused the other
 // 9 tools share — see the content_preview comments in formatFirstCheck/formatChanged/
 // formatJson below. wrapUntrusted's `\n`-joined delimiter would reintroduce exactly the
@@ -414,6 +414,7 @@ export async function novadaMonitor(params: MonitorParams, apiKey?: string): Pro
       render: "auto",
     }, apiKey);
   } catch (err) {
+    throwIfOutOfCredits([err]);
     const message = err instanceof Error ? err.message : String(err);
     // TOW2-354: sanitizeServerMsg (not redactSecrets alone) — collapses ALL
     // Unicode line-terminator variants (see LINE_TERMINATOR_CHARS) so an

@@ -333,10 +333,7 @@ export async function novadaAccountSummary(
   delete plansOut.errors;
 
   // From the raw payloads: unwrapPlans has dropped the exact expiry time.
-  const readings = {
-    wallet: wallet.ok ? wallet.data?.data : undefined,
-    perProduct: plans.ok ? plans.data?.per_product : undefined,
-  };
+  const readings = { perProduct: plans.ok ? plans.data?.per_product : undefined };
   const notices = options.balanceNotices === false || !hasBalanceReading(readings) ? undefined : deriveBalanceNotices(readings);
 
   return JSON.stringify(

@@ -1,6 +1,6 @@
 import { submitSearchScrapeTask, resolveSearchResults } from "./search.js";
 import type { NovadaSearchResult } from "./types.js";
-import { NovadaError, NovadaErrorCode } from "../_core/errors.js";
+import { NovadaError, NovadaErrorCode, throwIfOutOfCredits } from "../_core/errors.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -30,6 +30,16 @@ interface BrandMention {
   /** M6: set when the underlying search failed for an auth reason (invalid key) —
    *  distinct from a transient timeout/service issue. */
   error_class?: "auth" | "transient";
+  /** What a failed search threw. */
+  error?: unknown;
+}
+
+/** The headline of both "every search failed" results below, which are not marked as errors. */
+const ALL_FAILED_RE = /^\*\*All (?:\d+ )?searches failed/m;
+
+/** Whether `result` is a novada_ai_monitor result in which every search failed. */
+export function aiMonitorAllSearchesFailed(result: string): boolean {
+  return ALL_FAILED_RE.test(result);
 }
 
 // ─── Model domains for site-scoped search ────────────────────────────────────
@@ -207,11 +217,14 @@ export async function novadaAiMonitor(params: AiMonitorParams, apiKey: string): 
           ? "Search failed: invalid or missing API key."
           : "Search timed out or failed for this query.",
         error_class: isAuth ? "auth" : "transient",
+        error: err,
       };
     }
   }
 
   const mentions = await Promise.all(queryTasks.map(t => runSingleQuery(t)));
+
+  throwIfOutOfCredits(mentions.map(m => m.error), mentions.filter(m => m.error_class === undefined).length);
 
   // Aggregate
   const allCompetitors = [...new Set(mentions.flatMap(m => m.competitor_mentions))];

@@ -582,6 +582,46 @@ async function main() {
     expect(ctl.every((r) => r.severity === "P1" && r.note.includes("[escalated")), "control: 4 non-throttled ③ platforms DO escalate to P1");
   }
 
+  // 2026-12-30: the state of the probe ACCOUNT (expired / used-up / missing plan, no balance) is
+  // configuration: never ours, never upstream, excluded from the exit code, with its own advice.
+  // The texts are the server's, with synthetic values.
+  console.log("\n[selftest] probe account state vs real faults");
+  {
+    const proxyProbe = PROBES.find((p) => p.name === "novada_proxy");
+    const searchProbe = PROBES.find((p) => p.name === "novada_search");
+    const flakyScraper = PROBES.find((p) => p.name === "novada_scrape_github");
+    const res = (message) => ({ ok: false, httpStatus: 200, timeMs: 1, text: null, error: { toolError: true, message } });
+    const plan = (reason) => res(`Error [PRODUCT_UNAVAILABLE]: Your Residential proxy plan is ${reason} — Novada will not route traffic for it. Ledger evidence: balance 0.0 MB, expiry 2026-01-05. Returning credentials would look valid but silently fail at connect time.\nfailure_class: permanent\nretry_recommended: false`);
+    const noBalance = res('Error [INSUFFICIENT_BALANCE]: Scraper error (code 11004): Insufficient balance\nfailure_class: permanent\nretry_recommended: false\nagent_instruction: "Your Novada balance for this product\'s ledger is insufficient — the upstream refused the request."');
+    const account = [
+      ["expired plan", proxyProbe, plan("EXPIRED"), "P1"],
+      ["used-up plan", proxyProbe, plan("EXHAUSTED (balance 0)"), "P1"],
+      ["plan not provisioned", proxyProbe, plan("not provisioned on this account"), "P1"],
+      ["no scraping credits, core tool", searchProbe, noBalance, "P0"],
+      ["no scraping credits, known-flaky platform", flakyScraper, noBalance, "P1"],
+    ];
+    for (const [what, probe, r, severity] of account) {
+      const c = classifyFailure(probe, r);
+      expect(c.domain === "②-gateway" && c.severity === severity && c.configFault === true, `${what} -> ②/${severity} configFault (got ${c.domain}/${c.severity}/${c.configFault})`);
+      const advice = adviceFor({ name: probe.name, status: "FAIL", ...c });
+      expect(/renew the plan or top up/.test(advice) && !/Vercel/.test(advice), `${what}: the advice says to renew or top up (got ${advice})`);
+    }
+    // Same code, not about the account's plan: unchanged.
+    const other = [
+      ["refused static-IP action", res("Error [PRODUCT_UNAVAILABLE]: action \"open\" is not available on the hosted endpoint.\nfailure_class: permanent"), "①-mcp-code"],
+      ["code 11006", res("Error [PRODUCT_UNAVAILABLE]: Scraper returned code 11006 for operation 'x'. Scraper API access is not activated.\nfailure_class: permanent"), "①-mcp-code"],
+      ["the refusal sentence quoted inside another error", res("Error [UNKNOWN]: unexpected reply: Your Residential proxy plan is EXPIRED"), "①-mcp-code"],
+      ["the balance code quoted inside another error", res("Error [UNKNOWN]: unexpected reply: INSUFFICIENT_BALANCE"), "①-mcp-code"],
+      ["the refusal as a later line, in quoted page content", res("## Extract Failed\nThe page said:\nError [PRODUCT_UNAVAILABLE]: Your Residential proxy plan is EXPIRED — Novada will not route traffic for it."), "①-mcp-code"],
+      ["the balance error as a later line, in quoted page content", res("## Extract Failed\nThe page said:\nError [INSUFFICIENT_BALANCE]: Insufficient balance"), "③-backend"],
+      ["a plain upstream error", res("Error [API_DOWN]: upstream error"), "③-backend"],
+    ];
+    for (const [what, r, domain] of other) {
+      const c = classifyFailure(proxyProbe, r);
+      expect(c.domain === domain && !c.configFault, `${what} -> stays ${domain} (got ${c.domain}/${c.configFault})`);
+    }
+  }
+
   console.log("\n[selftest] running the full pipeline (runAllProbes) against a stubbed, offline callTool/listTools...");
   const { results } = await runAllProbes(PROBES, {
     callToolFn: stubCallTool,

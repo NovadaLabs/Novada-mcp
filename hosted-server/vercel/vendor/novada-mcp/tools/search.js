@@ -6,7 +6,7 @@ import { SCRAPER_API_BASE, SCRAPER_DOWNLOAD_BASE, TIMEOUTS, toolCallDeadline } f
 import { saveOutput } from "../utils/output.js";
 import { telemetryHeaders } from "../utils/http.js";
 import { novadaExtract } from "./extract.js";
-import { classifyBusinessCode, makeNovadaError, NovadaError, NovadaErrorCode, sanitizeServerMsg, redactSecrets, serpCaptureFailedHint, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
+import { classifyBusinessCode, makeNovadaError, NovadaError, NovadaErrorCode, sanitizeServerMsg, redactSecrets, serpCaptureFailedHint, throwIfOutOfCredits, toolFailure, isToolFailure, stripToolFailureMark } from "../_core/errors.js";
 import { withSingleTransientRetry, submitRetryBudget } from "../_core/submit-retry.js";
 import { raceEngineFallbacks } from "../_core/search-fallback.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
@@ -678,12 +678,13 @@ export async function novadaSearch(params, apiKey, options) {
     const raceOtherEngines = async (excludeScraperName) => {
         const fallbackCfgs = Object.values(ENGINE_MAP).filter(cfg => cfg.scraper_name !== excludeScraperName);
         enginesTried.push(...fallbackCfgs.map(cfg => Object.entries(ENGINE_MAP).find(([, c]) => c === cfg)[0]));
+        const errors = [];
         const attempts = fallbackCfgs.map(cfg => ({
             label: cfg.scraper_name,
             run: () => runEngineSearch(cfg, submitRetryBudget(callDeadline).totalMs)
-                .then(r => r.results),
+                .then(r => r.results, (e) => { errors.push(e); throw e; }),
         }));
-        return raceEngineFallbacks(attempts);
+        return { ...await raceEngineFallbacks(attempts), errors, attempted: attempts.length };
     };
     const scraperNameToEngineKey = (scraperName) => {
         if (!scraperName)
@@ -750,6 +751,7 @@ export async function novadaSearch(params, apiKey, options) {
             // engines instead of surfacing the first hit.
             const outcome = await raceOtherEngines(engineCfg.scraper_name);
             if (outcome.results.length === 0) {
+                throwIfOutOfCredits(outcome.errors, outcome.attempted - outcome.errors.length); // an engine that found nothing did work
                 // Never a silent 0 after a genuine upstream error: either fallback
                 // results (handled below) or this honest, disclosed failure.
                 throw makeNovadaError(NovadaErrorCode.API_DOWN, `Search temporarily unavailable on every engine tried (${enginesTried.join(", ")}) — upstream issue: ${sanitizeServerMsg(msg).slice(0, 200)}`);

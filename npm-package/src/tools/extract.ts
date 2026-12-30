@@ -6,7 +6,7 @@ import type { FieldResult } from "../utils/index.js";
 import { matchHeadingSectionWithReason } from "../utils/fields.js";
 import { saveOutput } from "../utils/output.js";
 import type { ExtractParams } from "./types.js";
-import { makeNovadaError, NovadaErrorCode, redactSecrets, summarizeAggregateError, isBlockClassFetchFailure, toolFailure, isToolFailure, stripToolFailureMark, getToolFailureReason } from "../_core/errors.js";
+import { makeNovadaError, NovadaErrorCode, redactSecrets, summarizeAggregateError, isBlockClassFetchFailure, throwIfOutOfCredits, toolFailure, isToolFailure, stripToolFailureMark, getToolFailureReason } from "../_core/errors.js";
 import { getCached, setCached } from "../_core/session-cache.js";
 import type { CacheKeyInput } from "../_core/session-cache.js";
 import { detectBlockPage } from "../utils/http.js";
@@ -508,6 +508,7 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
       return `Error: ${message}\n${pmcHint ? `${fix} | ${pmcHint}` : fix}`;
     };
 
+    const thrown: unknown[] = [];
     const results = await Promise.all(
       urls.map((url, i) => {
         // Issue #42: batch mode never auto-escalates render="auto" (explicit render
@@ -554,6 +555,7 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
             return { i, url, content, ok: true, skip, instruction: skipInstruction(skip) };
           })
           .catch(err => {
+            thrown.push(err);
             const rawMessage = err instanceof Error ? err.message : String(err);
             const message = redactSecrets(rawMessage);
             const skip = runOpts.outcome.escalationSkipped;
@@ -571,6 +573,7 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
 
     const successful = results.filter(r => r.ok).length;
     const failed = results.length - successful;
+    throwIfOutOfCredits(thrown, successful);
 
     // NOV-670: Return a COMPACT inline summary so agents don't drown in 62k+ tokens
     // from concatenated full pages. Each item gets: url, ok/failed, title (extracted),
@@ -806,6 +809,7 @@ export async function novadaExtract(params: ExtractParams, apiKey?: string): Pro
   try {
     return await extractSingle({ ...params, url: urlList[0] }, apiKey);
   } catch (err) {
+    throwIfOutOfCredits([err]);
     const rawMessage = err instanceof Error ? err.message : String(err);
     const message = redactSecrets(rawMessage);
     const suggestedFix = getSuggestedFix(urlList[0], rawMessage, params.render);
@@ -3150,6 +3154,7 @@ async function extractSingleInner(
     // NOT a fresh local array — so a ceiling abort racing this call still sees
     // every tier that finished before the abort fired.
     const tierErrors: TierAttemptLog = tierAttemptLog;
+    const tierFailures: unknown[] = [];
     let ladderSucceeded = false;
     for (let i = 0; i < ladderPath.length; i++) {
       const tier = ladderPath[i];
@@ -3193,7 +3198,9 @@ async function extractSingleInner(
         const ownAdviceErr = blockPageErrorOf(err);
         if (ownAdviceErr && blockPageSkipsTierRetry(ownAdviceErr.blockPage)) throw err;
         tierErrors.push(`${tier}: ${summarizeAggregateError(err)?.causes.join(", ") ?? oneLineErr(err)} (${Date.now() - tierStartMs}ms)`);
+        tierFailures.push(err);
         if (!hasNextTier) {
+          throwIfOutOfCredits(tierFailures);
           // Issue #42: batch mode walked only its start tier. If the single-URL auto path
           // would have switched to another tier that could actually run here (a browser
           // only when one is configured), record which — one reason per failed tier — and

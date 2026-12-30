@@ -952,6 +952,19 @@ export function classifyBusinessCode(code, msg) {
         return NovadaErrorCode.INSUFFICIENT_BALANCE;
     return NovadaErrorCode.UNKNOWN;
 }
+/**
+ * For a tool that makes several billed calls inside and words their failures itself. When none of them
+ * succeeded and at least one was refused for an insufficient balance, that is the cause: throws that
+ * error as it is, so every tool gives the same top-up text instead of advising a retry. Otherwise does
+ * nothing. A call that worked and found nothing counts as succeeded.
+ */
+export function throwIfOutOfCredits(failures, succeeded = 0) {
+    if (succeeded > 0)
+        return;
+    const refused = failures.find((e) => e instanceof NovadaError && e.code === NovadaErrorCode.INSUFFICIENT_BALANCE);
+    if (refused)
+        throw refused;
+}
 // ─── Business code 10000 ("serp capture failed" / "result data not exist") ──
 //
 // Round 3 (S1-connector, item 3, live-verified 2026-10-13): novada_scrape_yandex

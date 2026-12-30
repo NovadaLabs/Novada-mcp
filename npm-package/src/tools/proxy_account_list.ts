@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { devApiPost, maskPasswords } from "../_core/developer_api.js";
+import { trafficToHuman } from "./balance_notices.js";
 
 const PRODUCT_CODES = ["1", "2", "3", "4", "7", "9"] as const;
 const STATUS_CODES = ["1", "-3"] as const;
@@ -82,12 +83,8 @@ const FLOW_PRODUCTS: Array<{ suffix: string; label: string }> = [
   { suffix: "browser", label: "browser" },
 ];
 
-/** Bytes → human units (MB when < 1 GB, else GB). Same divisor as account.ts mbToHuman (1024*1024) but 2 decimal places instead of 1. */
-function bytesToHuman(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
-  return `${mb.toFixed(2)} MB`;
-}
+/** The shared traffic formatter, with 2 decimal places instead of 1. */
+const bytesToHuman = (bytes: number): string => trafficToHuman(bytes, 2);
 
 interface ProductRow {
   used: string;

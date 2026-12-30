@@ -1,5 +1,5 @@
-/** MB as shown in every balance table: GB from 1024 MB up. */
-export declare function mbToHuman(mb: number): string;
+/** THE traffic formatter, for every output that shows an amount of traffic: MB, and GB from 1000 MB (as displayed) up. */
+export declare function trafficToHuman(bytes: number, decimals?: number): string;
 /**
  * The Capture (scraping credits) balance, from either shape: the live API returns a bare number;
  * `{ balance: <number> }` is accepted too. Undefined = not a readable balance, a negative bare number
@@ -8,12 +8,11 @@ export declare function mbToHuman(mb: number): string;
 export declare function parseCaptureBalance(raw: unknown): number | undefined;
 /** Where the user can buy or renew, per product. One place to change when product pages exist. */
 declare const PRODUCT_URLS: {
-    readonly wallet: "https://dashboard.novada.com";
-    readonly residential: "https://dashboard.novada.com";
-    readonly isp: "https://dashboard.novada.com";
-    readonly datacenter: "https://dashboard.novada.com";
-    readonly capture: "https://dashboard.novada.com";
-    readonly static: "https://dashboard.novada.com";
+    readonly residential: string;
+    readonly isp: string;
+    readonly datacenter: string;
+    readonly capture: string;
+    readonly static: string;
 };
 export type NoticeProduct = keyof typeof PRODUCT_URLS;
 export type NoticeKind = "used_up" | "low" | "expiring" | "low_and_expiring";
@@ -22,7 +21,7 @@ export interface BalanceNotice {
     kind: NoticeKind;
     /** What is left, in `unit` (absent for static ISP). */
     remaining?: number;
-    /** Absent for the wallet: the API returns no currency. */
+    /** Absent when `remaining` is. */
     unit?: string;
     /** YYYY-MM-DD, UTC; the earliest one for static ISP. */
     expires_at?: string;
@@ -35,8 +34,6 @@ export interface BalanceNoticeOptions {
 }
 /** Balance data a tool has already read. */
 export interface BalanceReadings {
-    /** The wallet endpoint's data: `{ balance, currency? }`. */
-    wallet?: unknown;
     /** plan_balance_all's `per_product`, raw balances included. */
     perProduct?: Readonly<Record<string, unknown>>;
 }

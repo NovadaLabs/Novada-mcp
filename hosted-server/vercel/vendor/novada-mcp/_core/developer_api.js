@@ -250,7 +250,7 @@ export async function devApiPost(path, body, opts = {}) {
     const url = path.startsWith("http") ? path : `${DEVELOPER_API_BASE}${path.startsWith("/") ? "" : "/"}${path}`;
     // V-F1: under a fetch policy only the wallet reads are reachable (fetch-policy.ts POLICY_ACCOUNT_API_PATHS).
     refuseAccountApiUnderFetchPolicy(url);
-    const retryEligible = !isWritePath(path);
+    const retryEligible = !isWritePath(path) && !opts.singleAttempt;
     for (let attempt = 0;; attempt++) {
         // Rebuild the multipart form fresh on every attempt — a form-data instance
         // is a one-shot stream and cannot be re-piped into a second axios request.
