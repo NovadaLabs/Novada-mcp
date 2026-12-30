@@ -107,6 +107,30 @@ jobs:
   # GitHub Actions jobs are independent unless one `needs:` the other (this one deliberately does
   # not — running in parallel, not sequentially after `build`, keeps overall CI wall-clock time
   # unchanged from before this fix).
+  # The image the Glama directory builds from npm-package/Dockerfile. From 2026-07 to 2026-12 that
+  # build failed without any signal here: `npm ci` ran the package's "prepare" script (the build)
+  # before the sources were copied. This job builds the image and checks the server in it starts.
+  docker-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t novada-mcp-image .
+
+      - name: The server in the image starts and lists its tools (no API key)
+        run: |
+          {
+            printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+            printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+            sleep 5
+          } | timeout 60 docker run --rm -i novada-mcp-image > /tmp/mcp-out.txt 2> /tmp/mcp-err.txt || true
+          tail -3 /tmp/mcp-err.txt
+          grep -q '"serverInfo"' /tmp/mcp-out.txt
+          grep -q '"novada_search"' /tmp/mcp-out.txt
+
   distribution:
     runs-on: ubuntu-latest
 
