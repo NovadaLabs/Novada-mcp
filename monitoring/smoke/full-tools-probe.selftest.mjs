@@ -612,6 +612,8 @@ async function main() {
       ["code 11006", res("Error [PRODUCT_UNAVAILABLE]: Scraper returned code 11006 for operation 'x'. Scraper API access is not activated.\nfailure_class: permanent"), "①-mcp-code"],
       ["the refusal sentence quoted inside another error", res("Error [UNKNOWN]: unexpected reply: Your Residential proxy plan is EXPIRED"), "①-mcp-code"],
       ["the balance code quoted inside another error", res("Error [UNKNOWN]: unexpected reply: INSUFFICIENT_BALANCE"), "①-mcp-code"],
+      ["the refusal as a later line, in quoted page content", res("## Extract Failed\nThe page said:\nError [PRODUCT_UNAVAILABLE]: Your Residential proxy plan is EXPIRED — Novada will not route traffic for it."), "①-mcp-code"],
+      ["the balance error as a later line, in quoted page content", res("## Extract Failed\nThe page said:\nError [INSUFFICIENT_BALANCE]: Insufficient balance"), "③-backend"],
       ["a plain upstream error", res("Error [API_DOWN]: upstream error"), "③-backend"],
     ];
     for (const [what, r, domain] of other) {

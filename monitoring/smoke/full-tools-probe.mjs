@@ -726,12 +726,12 @@ const INVALID_API_KEY_RE = /invalid_api_key/i;
 const FREE_CAP_RE = /free gateway cap reached|free_gateway_cap_reached/i;
 
 // The probe account's own plan is expired, used up or missing, or its balance is: a correct answer
-// about that account, not a fault of ours or of the upstream. Each pattern is the FIRST line of the
-// error (proxy_preflight.ts's refusal sentence; the INSUFFICIENT_BALANCE code). PRODUCT_UNAVAILABLE
+// about that account, not a fault of ours or of the upstream. Each pattern matches only at the START
+// of the error text (no "m" flag: a later line can be quoted page content) — (proxy_preflight.ts's refusal sentence; the INSUFFICIENT_BALANCE code). PRODUCT_UNAVAILABLE
 // alone is NOT enough: refused static-IP actions, failed approvals and code 11006 carry it too.
 const ACCOUNT_STATE_RES = [
-  /^Error \[PRODUCT_UNAVAILABLE\]: Your [\w ]+ proxy plan is (?:EXPIRED|EXHAUSTED|not provisioned on this account)/m,
-  /^Error \[INSUFFICIENT_BALANCE\]:/m,
+  /^Error \[PRODUCT_UNAVAILABLE\]: Your [\w ]+ proxy plan is (?:EXPIRED|EXHAUSTED|not provisioned on this account)/,
+  /^Error \[INSUFFICIENT_BALANCE\]:/,
 ];
 
 // Patterns for errors that are OURS to fix (schema/validation/logic bugs in
