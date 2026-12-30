@@ -303,6 +303,57 @@ describe("novada_setup", () => {
     expect(await novadaSetup({}, KEY)).not.toContain("Notices");
   });
 
+  it("the wallet line says 'enough to start testing' unless the wallet is low", async () => {
+    const line = async (wallet: number, options?: { balanceNotices?: boolean }) => {
+      serve({ ...HEALTHY, wallet });
+      return (await novadaSetup({}, KEY, undefined, options)).split("\n").find((l) => l.startsWith("> Wallet balance:"));
+    };
+    expect(await line(4.2)).toContain("Wallet balance: 4.20 (currency as shown in your dashboard). ·");
+    expect(await line(10)).toContain("Wallet balance: 10.00 (currency as shown in your dashboard) — enough to start testing. ·");
+    expect(await line(4.2, { balanceNotices: false })).toContain("enough to start testing");
+  });
+
+  describe("the Capture notice comes from the read the balance line shows", () => {
+    /** Capture answers per novada_setup's two reads: [first read, re-read, activity] each. */
+    const twoReads = (first: { balance: number; checks: "ok" | "fail" }, second: { balance: number; checks: "ok" | "fail" }) => {
+      serve(HEALTHY);
+      const served = vi.mocked(devApiPost).getMockImplementation()!;
+      let current = first;
+      let reads = 0;
+      vi.mocked(devApiParallel).mockImplementation(async (calls) => calls.map((c) => {
+        if (c.key === "capture") current = reads++ === 0 ? first : second;
+        return { key: c.key, ok: true, data: c.key === "capture" ? current.balance : (HEALTHY as unknown as Record<string, unknown>)[c.key] };
+      }) as never);
+      vi.mocked(devApiPost).mockImplementation(async (path, ...rest) => {
+        if (path === "/v1/capture/get_balance" || path === "/v1/capture/logs") {
+          if (current.checks === "fail") throw new Error("HTTP 503");
+          return path === "/v1/capture/logs" ? { list: [], total: 0 } : current.balance;
+        }
+        return served(path, ...rest);
+      });
+    };
+
+    it("unverified line, confirmed second read → no notice", async () => {
+      twoReads({ balance: 0, checks: "fail" }, { balance: 0, checks: "ok" });
+      const text = await novadaSetup({}, KEY);
+      expect(text).toContain("Capture balance: read as 0 but not verified");
+      expect(text).toContain("capture=exhausted"); // the second read did confirm it
+      expect(text).not.toContain("Scraping credits");
+    });
+    it("confirmed zero line, low second read → the line speaks, no notice", async () => {
+      twoReads({ balance: 0, checks: "ok" }, { balance: 6.4, checks: "ok" });
+      const text = await novadaSetup({}, KEY);
+      expect(text).toContain("Top up Capture at");
+      expect(text).not.toContain("Scraping credits");
+    });
+    it("low line, funded second read → the notice matches the line", async () => {
+      twoReads({ balance: 6.4, checks: "ok" }, { balance: 85, checks: "ok" });
+      const text = await novadaSetup({}, KEY);
+      expect(text).toContain("Capture balance: 6.40");
+      expect(bullets(text)).toEqual([`- Scraping credits are running low: 6.40 credits left. Tell the user they can add more at ${URL}.`]);
+    });
+  });
+
   it("at 0, wallet and Capture are announced once: by the balance line, not again as a notice", async () => {
     serve({ ...HEALTHY, wallet: 0, capture: 0, residential: { balance: 0, expire_time: FAR } });
     const text = await novadaSetup({}, KEY);
