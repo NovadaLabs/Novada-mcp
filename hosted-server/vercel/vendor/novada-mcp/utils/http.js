@@ -1,6 +1,7 @@
 import https from "https";
 import crypto from "crypto";
 import axios, { AxiosError } from "axios";
+import { classifyBusinessCode, makeNovadaError, NovadaErrorCode } from "../_core/errors.js";
 import { WEB_UNBLOCKER_BASE, JS_DETECTION_THRESHOLD, TIMEOUTS, VERSION } from "../config.js";
 import { getResidentialProxyCredentials, resolveProxyCredentials, getWebUnblockerKey } from "./credentials.js";
 import { assertUrlSafe, safeLookup } from "./ssrf.js";
@@ -553,6 +554,12 @@ export async function fetchWithRender(url, scraperApiKey, options = {}) {
                         throw new Error(`Web Unblocker not activated (code=5001) — render/js modes unavailable on this account. ` +
                             `Activate at https://dashboard.novada.com/overview/web-unblocker/ or use render=static. ` +
                             `Retrying will not help.`);
+                    }
+                    // Same for a refusal for an insufficient balance: typed, so the tools can report it as the cause.
+                    for (const body of [resp.data, resp.data?.data]) {
+                        if (body?.code && classifyBusinessCode(Number(body.code), typeof body.msg === "string" ? body.msg : undefined) === NovadaErrorCode.INSUFFICIENT_BALANCE) {
+                            throw makeNovadaError(NovadaErrorCode.INSUFFICIENT_BALANCE, `Web Unblocker error (code ${Number(body.code)}): Insufficient balance`, `code ${Number(body.code)}`, Number(body.code));
+                        }
                     }
                     if (resp.data?.code === 0 && resp.data?.data?.html) {
                         if (!__noLog)

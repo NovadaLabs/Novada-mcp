@@ -202,6 +202,13 @@ export declare const BUSINESS_CODE_MAP: ReadonlyArray<{
  */
 export declare function classifyBusinessCode(code: number, msg?: string): NovadaErrorCode;
 /**
+ * For a tool that makes several billed calls inside and words their failures itself. When none of them
+ * succeeded and at least one was refused for an insufficient balance, that is the cause: throws that
+ * error as it is, so every tool gives the same top-up text instead of advising a retry. Otherwise does
+ * nothing. A call that worked and found nothing counts as succeeded.
+ */
+export declare function throwIfOutOfCredits(failures: readonly unknown[], succeeded?: number): void;
+/**
  * Per-platform agent_instruction hint for upstream business code 10000. See the
  * table's doc comment above for the class rule this implements; `requestParams`
  * (the operation params the caller sent) selects a variant row, see SERP_CAPTURE_VARIANT_ROWS.

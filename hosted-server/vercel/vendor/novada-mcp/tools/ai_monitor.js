@@ -1,5 +1,5 @@
 import { submitSearchScrapeTask, resolveSearchResults } from "./search.js";
-import { NovadaError, NovadaErrorCode } from "../_core/errors.js";
+import { NovadaError, NovadaErrorCode, throwIfOutOfCredits } from "../_core/errors.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
 /** The headline of both "every search failed" results below, which are not marked as errors. */
 const ALL_FAILED_RE = /^\*\*All (?:\d+ )?searches failed/m;
@@ -162,15 +162,12 @@ export async function novadaAiMonitor(params, apiKey) {
                     ? "Search failed: invalid or missing API key."
                     : "Search timed out or failed for this query.",
                 error_class: isAuth ? "auth" : "transient",
-                ...(err instanceof NovadaError && err.code === NovadaErrorCode.INSUFFICIENT_BALANCE ? { balance_error: err } : {}),
+                error: err,
             };
         }
     }
     const mentions = await Promise.all(queryTasks.map(t => runSingleQuery(t)));
-    // No credits: not a service issue. Same error as novada_search gives.
-    const balanceError = mentions.find(m => m.balance_error)?.balance_error;
-    if (balanceError && mentions.every(m => m.error_class !== undefined))
-        throw balanceError;
+    throwIfOutOfCredits(mentions.map(m => m.error), mentions.filter(m => m.error_class === undefined).length);
     // Aggregate
     const allCompetitors = [...new Set(mentions.flatMap(m => m.competitor_mentions))];
     const sentimentCounts = { positive: 0, neutral: 0, negative: 0, not_found: 0 };

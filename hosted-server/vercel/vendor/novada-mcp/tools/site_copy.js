@@ -4,7 +4,7 @@ import { detectJsHeavyContent, deriveTitleFromMarkdown, bodyLooksLikeHtml } from
 import { compilePatterns, shouldCrawlUrl } from "./crawl.js";
 import { SITE_COPY_HARD_MAX } from "./types.js";
 import { TIMEOUTS, RUNTIME } from "../config.js";
-import { makeNovadaError, NovadaErrorCode } from "../_core/errors.js";
+import { makeNovadaError, NovadaErrorCode, throwIfOutOfCredits } from "../_core/errors.js";
 import { wrapUntrusted } from "../utils/untrusted.js";
 const SITE_COPY_CONCURRENCY = 3;
 /** Uncapped marker for extractMainContent — returns full clean markdown (no 3000-char crawl cap). */
@@ -111,7 +111,7 @@ function isMarkdownPassthroughContentType(contentType, body) {
  * JS-rendered shell, so the JS-heavy auto-escalation is skipped once that's decided,
  * matching extract.ts's early-return behavior for the same content-type.
  */
-async function fetchSitePage(url, apiKey, renderMode) {
+async function fetchSitePage(url, apiKey, renderMode, failures) {
     const useRender = renderMode === "render";
     try {
         const resp = useRender
@@ -140,7 +140,8 @@ async function fetchSitePage(url, apiKey, renderMode) {
         }
         return { body, isMarkdown: false };
     }
-    catch {
+    catch (err) {
+        failures.push(err);
         return null;
     }
 }
@@ -276,6 +277,7 @@ export async function novadaSiteCopy(params, apiKey) {
     const dir = await resolveSiteCopyDir(baseHostname, params.project);
     const pages = [];
     let failedCount = 0;
+    const fetchFailures = [];
     const usedSlugs = new Set();
     /**
      * Derive a unique, already-sanitized slug for a URL from its path (fallback to host).
@@ -323,7 +325,7 @@ export async function novadaSiteCopy(params, apiKey) {
             // in the same batch never collide on a filename.
             const slug = slugFor(url);
             try {
-                const page = await fetchSitePage(url, apiKey, params.render);
+                const page = await fetchSitePage(url, apiKey, params.render, fetchFailures);
                 if (!page) {
                     failedCount++;
                     pages.push({ url, file: "", title: "", word_count: 0, depth, bytes: 0, status: "failed" });
@@ -367,6 +369,7 @@ export async function novadaSiteCopy(params, apiKey) {
             }
         }));
     }
+    throwIfOutOfCredits(fetchFailures, pages.length - failedCount);
     // ── manifest.json ──────────────────────────────────────────────────────────
     const manifest = {
         root: params.url,
