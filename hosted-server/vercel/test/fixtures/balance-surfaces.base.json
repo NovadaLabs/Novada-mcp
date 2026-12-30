@@ -1,0 +1,2942 @@
+{
+ "default healthy novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "fetch /v1/proxy_account/list",
+   "fetch /v1/proxy_account/list"
+  ]
+ },
+ "default healthy novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default healthy novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default healthy novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default healthy novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default healthy novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default healthy novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default healthy novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "default low novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default low novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default low novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default low novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default low novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default low novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default low novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default low novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "default used_up novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default used_up novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default used_up novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default used_up novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default used_up novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default used_up novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default used_up novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default used_up novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "default expired novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default expired novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default expired novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default expired novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default expired novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default expired novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default expired novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default expired novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "default unread novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default unread novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default unread novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default unread novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default unread novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default unread novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default unread novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "default unread novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "default capture_zero_contradicted novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_contradicted novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_contradicted novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_contradicted novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_contradicted novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_contradicted novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_contradicted novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_contradicted novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "default capture_zero_confirmed novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_confirmed novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_confirmed novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_confirmed novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_confirmed novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_confirmed novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_confirmed novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_confirmed novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "default capture_zero_reread_failed novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_reread_failed novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_reread_failed novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_reread_failed novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_reread_failed novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_reread_failed novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_reread_failed novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_reread_failed novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "default capture_zero_activity_failed novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_activity_failed novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_activity_failed novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_activity_failed novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_activity_failed novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_activity_failed novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_activity_failed novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_activity_failed novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "default capture_zero_both_failed novada_account summary card": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_both_failed novada_account summary json": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_both_failed novada_account plans card": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_both_failed novada_account plans json": {
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_both_failed novada_account balance card": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_both_failed novada_account balance json": {
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "default capture_zero_both_failed novada_setup": {
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "default capture_zero_both_failed novada_proxy residential": {
+  "requests": [
+   "/v1/residential_flow/balance"
+  ]
+ },
+ "openai healthy novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 120.50 *(currency as shown in your dashboard)*\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ✅ active | 85.25 credits | — |\n| Static ISP | ✅ active | — | — |\n\n**Recent capture:** 1 log entries\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai healthy novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"wallet\": {\n    \"balance\": 120.5,\n    \"currency\": null,\n    \"balance_human\": \"120.50\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [],\n    \"not_provisioned\": [],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"active\",\n        \"balance_mb\": 40960,\n        \"balance_human\": \"40.0 GB\",\n        \"expires_at\": \"2026-07-10\"\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"active\",\n        \"balance_mb\": 12288,\n        \"balance_human\": \"12.0 GB\",\n        \"expires_at\": \"2026-06-30\"\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"active\",\n        \"balance_mb\": 9216,\n        \"balance_human\": \"9.0 GB\",\n        \"expires_at\": \"2026-06-25\"\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"active\",\n        \"balance_human\": \"85.25 credits\",\n        \"expires_at\": null\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 1,\n  \"errors\": [],\n  \"agent_instruction\": \"Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai healthy novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n6 active / 0 expired\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ✅ active | 85.25 credits | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai healthy novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"summary\": {\n    \"active_products\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [],\n    \"unavailable_products\": [],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 42949672960,\n        \"expire_time\": 1783684800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-07-10\",\n      \"exhausted\": false,\n      \"balance_human\": \"40.0 GB\"\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 12884901888,\n        \"expire_time\": 1782820800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-30\",\n      \"exhausted\": false,\n      \"balance_human\": \"12.0 GB\"\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 9663676416,\n        \"expire_time\": 1782388800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-25\",\n      \"exhausted\": false,\n      \"balance_human\": \"9.0 GB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 85.25,\n      \"exhausted\": false,\n      \"balance_human\": \"85.25 credits\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 1,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 1\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1782129600,\n              \"released_at\": 0,\n              \"create_time\": 1779537600,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 1\n        }\n      }\n    }\n  },\n  \"agent_instruction\": \"Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\\\"balance\\\").\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai healthy novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai healthy novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai healthy novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "openai low novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 4.20 *(currency as shown in your dashboard)*\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 1.5 GB | 2026-07-05 |\n| ISP | ✅ active | 20.0 GB | 2026-06-13 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 512.0 MB | 2026-06-11 |\n| Capture | ✅ active | 6.40 credits | — |\n| Static ISP | ✅ active | — | — |\n\n**Recent capture:** 1 log entries\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai low novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"wallet\": {\n    \"balance\": 4.2,\n    \"currency\": null,\n    \"balance_human\": \"4.20\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [],\n    \"not_provisioned\": [],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"active\",\n        \"balance_mb\": 1536,\n        \"balance_human\": \"1.5 GB\",\n        \"expires_at\": \"2026-07-05\"\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"active\",\n        \"balance_mb\": 20480,\n        \"balance_human\": \"20.0 GB\",\n        \"expires_at\": \"2026-06-13\"\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"active\",\n        \"balance_mb\": 512,\n        \"balance_human\": \"512.0 MB\",\n        \"expires_at\": \"2026-06-11\"\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"active\",\n        \"balance_human\": \"6.40 credits\",\n        \"expires_at\": null\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 1,\n  \"errors\": [],\n  \"agent_instruction\": \"Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai low novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n6 active / 0 expired\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 1.5 GB | 2026-07-05 |\n| ISP | ✅ active | 20.0 GB | 2026-06-13 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 512.0 MB | 2026-06-11 |\n| Capture | ✅ active | 6.40 credits | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai low novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"summary\": {\n    \"active_products\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [],\n    \"unavailable_products\": [],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 1610612736,\n        \"expire_time\": 1783252800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-07-05\",\n      \"exhausted\": false,\n      \"balance_human\": \"1.5 GB\"\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 21474836480,\n        \"expire_time\": 1781308800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-13\",\n      \"exhausted\": false,\n      \"balance_human\": \"20.0 GB\"\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 536870912,\n        \"expire_time\": 1781200800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-11\",\n      \"exhausted\": false,\n      \"balance_human\": \"512.0 MB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 6.4,\n      \"exhausted\": false,\n      \"balance_human\": \"6.40 credits\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 4,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 4\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1781272800,\n              \"released_at\": 0,\n              \"create_time\": 1778680800,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            },\n            {\n              \"id\": 12,\n              \"ip\": \"192.0.2.12\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1781344800,\n              \"released_at\": 0,\n              \"create_time\": 1778752800,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            },\n            {\n              \"id\": 13,\n              \"ip\": \"192.0.2.13\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1781236800,\n              \"released_at\": 0,\n              \"create_time\": 1778644800,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 1,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            },\n            {\n              \"id\": 14,\n              \"ip\": \"192.0.2.14\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1781870400,\n              \"released_at\": 0,\n              \"create_time\": 1779278400,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 4\n        }\n      }\n    }\n  },\n  \"agent_instruction\": \"Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\\\"balance\\\").\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai low novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**4.20** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai low novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 4.2\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai low novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "openai used_up novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 0.00 *(currency as shown in your dashboard)*\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ⚠️ exhausted | 0.0 MB | 2026-07-05 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n**Recent capture:** 0 log entries\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai used_up novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"wallet\": {\n    \"balance\": 0,\n    \"currency\": null,\n    \"balance_human\": \"0.00\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [],\n    \"not_provisioned\": [],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"exhausted\",\n        \"balance_mb\": 0,\n        \"balance_human\": \"0.0 MB\",\n        \"expires_at\": \"2026-07-05\"\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"active\",\n        \"balance_mb\": 12288,\n        \"balance_human\": \"12.0 GB\",\n        \"expires_at\": \"2026-06-30\"\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"active\",\n        \"balance_mb\": 9216,\n        \"balance_human\": \"9.0 GB\",\n        \"expires_at\": \"2026-06-25\"\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"exhausted\",\n        \"balance_human\": \"0.00 credits\",\n        \"expires_at\": null\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 0,\n  \"errors\": [],\n  \"agent_instruction\": \"Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai used_up novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n6 active / 0 expired\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ⚠️ exhausted | 0.0 MB | 2026-07-05 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai used_up novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"summary\": {\n    \"active_products\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [],\n    \"unavailable_products\": [],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"expire_time\": 1783252800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-07-05\",\n      \"exhausted\": true,\n      \"balance_human\": \"0.0 MB\"\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 12884901888,\n        \"expire_time\": 1782820800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-30\",\n      \"exhausted\": false,\n      \"balance_human\": \"12.0 GB\"\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 9663676416,\n        \"expire_time\": 1782388800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-25\",\n      \"exhausted\": false,\n      \"balance_human\": \"9.0 GB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 0,\n      \"exhausted\": true,\n      \"balance_human\": \"0.00 credits\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 1,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 1\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1782129600,\n              \"released_at\": 0,\n              \"create_time\": 1779537600,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 1\n        }\n      }\n    }\n  },\n  \"agent_instruction\": \"Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\\\"balance\\\").\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai used_up novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**0.00** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai used_up novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 0\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai used_up novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "openai expired novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 120.50 *(currency as shown in your dashboard)*\n\n> ⚠️ **EXPIRED PLANS: isp, datacenter** — renew at https://dashboard.novada.com\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ⚠️ EXPIRED | 0.0 MB | 2026-06-05 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ⚠️ EXPIRED | 2.0 GB | 2026-06-10 |\n| Capture | ✅ active | 85.25 credits | — |\n| Static ISP | ✅ active | — | — |\n\n**Recent capture:** 1 log entries\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai expired novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"wallet\": {\n    \"balance\": 120.5,\n    \"currency\": null,\n    \"balance_human\": \"120.50\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"residential\",\n      \"mobile\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [\n      \"isp\",\n      \"datacenter\"\n    ],\n    \"not_provisioned\": [],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"active\",\n        \"balance_mb\": 40960,\n        \"balance_human\": \"40.0 GB\",\n        \"expires_at\": \"2026-07-10\"\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"expired\",\n        \"balance_mb\": 0,\n        \"balance_human\": \"0.0 MB\",\n        \"expires_at\": \"2026-06-05\"\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"expired\",\n        \"balance_mb\": 2048,\n        \"balance_human\": \"2.0 GB\",\n        \"expires_at\": \"2026-06-10\"\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"active\",\n        \"balance_human\": \"85.25 credits\",\n        \"expires_at\": null\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 1,\n  \"errors\": [],\n  \"agent_instruction\": \"Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai expired novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n4 active / 2 expired\n\n> ⚠️ **EXPIRED: isp, datacenter** — renew at https://dashboard.novada.com\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ⚠️ EXPIRED | 0.0 MB | 2026-06-05 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ⚠️ EXPIRED | 2.0 GB | 2026-06-10 |\n| Capture | ✅ active | 85.25 credits | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai expired novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"summary\": {\n    \"active_products\": [\n      \"residential\",\n      \"mobile\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [\n      \"isp\",\n      \"datacenter\"\n    ],\n    \"unavailable_products\": [],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 42949672960,\n        \"expire_time\": 1783684800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-07-10\",\n      \"exhausted\": false,\n      \"balance_human\": \"40.0 GB\"\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"expire_time\": 1780660800\n      },\n      \"expired\": true,\n      \"expires_at_human\": \"2026-06-05\",\n      \"exhausted\": true,\n      \"balance_human\": \"0.0 MB\"\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 2147483648,\n        \"expire_time\": 1781089200\n      },\n      \"expired\": true,\n      \"expires_at_human\": \"2026-06-10\",\n      \"exhausted\": false,\n      \"balance_human\": \"2.0 GB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 85.25,\n      \"exhausted\": false,\n      \"balance_human\": \"85.25 credits\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 1,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 1\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1782129600,\n              \"released_at\": 0,\n              \"create_time\": 1779537600,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 1\n        }\n      }\n    }\n  },\n  \"agent_instruction\": \"Products isp, datacenter have EXPIRED plans (balance=0, expired=true). Master wallet currency still available — call novada_account(section=\\\"balance\\\"). To restock, the user needs to purchase a new plan at https://dashboard.novada.com.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai expired novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai expired novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai expired novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "openai unread novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 120.50 *(currency as shown in your dashboard)*\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ⛔ error | — | — |\n| ISP | ⛔ not provisioned | — | — |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 5.0 GB | — |\n| Capture | ✅ active | 85.25 credits | — |\n| Static ISP | ✅ active | — | — |\n\n**Recent capture:** 1 log entries\n\n**Issues:**\n- residential: service error (check API key or contact support)\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai unread novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"wallet\": {\n    \"balance\": 120.5,\n    \"currency\": null,\n    \"balance_human\": \"120.50\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [],\n    \"not_provisioned\": [\n      \"isp\"\n    ],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"error\",\n        \"balance_human\": null,\n        \"expires_at\": null\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"not_provisioned\",\n        \"balance_human\": null,\n        \"expires_at\": null\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"active\",\n        \"balance_mb\": 5120,\n        \"balance_human\": \"5.0 GB\",\n        \"expires_at\": null\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"active\",\n        \"balance_human\": \"85.25 credits\",\n        \"expires_at\": null\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 1,\n  \"errors\": [\n    {\n      \"product\": \"residential\",\n      \"message\": \"service error\"\n    }\n  ],\n  \"agent_instruction\": \"Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai unread novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n4 active / 0 expired\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ⛔ error | — | — |\n| ISP | ⛔ not provisioned | — | — |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 5.0 GB | — |\n| Capture | ✅ active | 85.25 credits | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai unread novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"partial\",\n  \"summary\": {\n    \"active_products\": [\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [],\n    \"unavailable_products\": [\n      \"isp\"\n    ],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"error\",\n      \"error\": \"Developer-api returned HTTP 503. Treat as transient — retry after 30s.\"\n    },\n    \"isp\": {\n      \"status\": \"error\",\n      \"error\": \"Developer-api rejected request (code=11009): Failed to obtain user information\",\n      \"unavailable\": true\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 5368709120\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"5.0 GB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 85.25,\n      \"exhausted\": false,\n      \"balance_human\": \"85.25 credits\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 1,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 1\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1782129600,\n              \"released_at\": 0,\n              \"create_time\": 1779537600,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 1\n        }\n      }\n    }\n  },\n  \"errors\": [\n    {\n      \"product\": \"residential\",\n      \"error\": \"Developer-api returned HTTP 503. Treat as transient — retry after 30s.\"\n    }\n  ],\n  \"agent_instruction\": \"Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\\\"balance\\\").\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3"
+  ]
+ },
+ "openai unread novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai unread novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai unread novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "openai capture_zero_contradicted novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 120.50 *(currency as shown in your dashboard)*\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ❓ unverified (possible transient balance read) | 0.00 credits (unverified) | — |\n| Static ISP | ✅ active | — | — |\n\n**Recent capture:** 1 log entries\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_contradicted novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"wallet\": {\n    \"balance\": 120.5,\n    \"currency\": null,\n    \"balance_human\": \"120.50\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [],\n    \"not_provisioned\": [],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"active\",\n        \"balance_mb\": 40960,\n        \"balance_human\": \"40.0 GB\",\n        \"expires_at\": \"2026-07-10\"\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"active\",\n        \"balance_mb\": 12288,\n        \"balance_human\": \"12.0 GB\",\n        \"expires_at\": \"2026-06-30\"\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"active\",\n        \"balance_mb\": 9216,\n        \"balance_human\": \"9.0 GB\",\n        \"expires_at\": \"2026-06-25\"\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"unverified\",\n        \"balance_human\": \"0.00 credits (unverified — possible transient balance read; verify at dashboard.novada.com)\",\n        \"expires_at\": null,\n        \"balance_unverified\": true\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 1,\n  \"errors\": [],\n  \"agent_instruction\": \"Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_contradicted novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n6 active / 0 expired\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ❓ unverified (possible transient balance read) | 0.00 credits (unverified) | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_contradicted novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"summary\": {\n    \"active_products\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [],\n    \"unavailable_products\": [],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 42949672960,\n        \"expire_time\": 1783684800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-07-10\",\n      \"exhausted\": false,\n      \"balance_human\": \"40.0 GB\"\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 12884901888,\n        \"expire_time\": 1782820800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-30\",\n      \"exhausted\": false,\n      \"balance_human\": \"12.0 GB\"\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 9663676416,\n        \"expire_time\": 1782388800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-25\",\n      \"exhausted\": false,\n      \"balance_human\": \"9.0 GB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 0,\n      \"balance_unverified\": true,\n      \"balance_human\": \"0.00 credits — UNVERIFIED (recent capture activity detected; likely a transient balance-read glitch — verify at dashboard.novada.com)\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 1,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 1\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1782129600,\n              \"released_at\": 0,\n              \"create_time\": 1779537600,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 1\n        }\n      }\n    }\n  },\n  \"agent_instruction\": \"Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\\\"balance\\\"). NOTE: the Capture balance endpoint read 0 twice, but recent capture activity contradicts it (known intermittent backend glitch) — do NOT report Capture as exhausted or push a top-up; tell the user to verify the real balance at https://dashboard.novada.com.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_contradicted novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_contradicted novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_contradicted novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "openai capture_zero_confirmed novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 120.50 *(currency as shown in your dashboard)*\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n**Recent capture:** 0 log entries\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_confirmed novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"wallet\": {\n    \"balance\": 120.5,\n    \"currency\": null,\n    \"balance_human\": \"120.50\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [],\n    \"not_provisioned\": [],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"active\",\n        \"balance_mb\": 40960,\n        \"balance_human\": \"40.0 GB\",\n        \"expires_at\": \"2026-07-10\"\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"active\",\n        \"balance_mb\": 12288,\n        \"balance_human\": \"12.0 GB\",\n        \"expires_at\": \"2026-06-30\"\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"active\",\n        \"balance_mb\": 9216,\n        \"balance_human\": \"9.0 GB\",\n        \"expires_at\": \"2026-06-25\"\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"exhausted\",\n        \"balance_human\": \"0.00 credits\",\n        \"expires_at\": null\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 0,\n  \"errors\": [],\n  \"agent_instruction\": \"Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_confirmed novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n6 active / 0 expired\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_confirmed novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"summary\": {\n    \"active_products\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [],\n    \"unavailable_products\": [],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 42949672960,\n        \"expire_time\": 1783684800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-07-10\",\n      \"exhausted\": false,\n      \"balance_human\": \"40.0 GB\"\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 12884901888,\n        \"expire_time\": 1782820800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-30\",\n      \"exhausted\": false,\n      \"balance_human\": \"12.0 GB\"\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 9663676416,\n        \"expire_time\": 1782388800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-25\",\n      \"exhausted\": false,\n      \"balance_human\": \"9.0 GB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 0,\n      \"exhausted\": true,\n      \"balance_human\": \"0.00 credits\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 1,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 1\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1782129600,\n              \"released_at\": 0,\n              \"create_time\": 1779537600,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 1\n        }\n      }\n    }\n  },\n  \"agent_instruction\": \"Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\\\"balance\\\").\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_confirmed novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_confirmed novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_confirmed novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "openai capture_zero_reread_failed novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 120.50 *(currency as shown in your dashboard)*\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n**Recent capture:** 0 log entries\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_reread_failed novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"wallet\": {\n    \"balance\": 120.5,\n    \"currency\": null,\n    \"balance_human\": \"120.50\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [],\n    \"not_provisioned\": [],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"active\",\n        \"balance_mb\": 40960,\n        \"balance_human\": \"40.0 GB\",\n        \"expires_at\": \"2026-07-10\"\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"active\",\n        \"balance_mb\": 12288,\n        \"balance_human\": \"12.0 GB\",\n        \"expires_at\": \"2026-06-30\"\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"active\",\n        \"balance_mb\": 9216,\n        \"balance_human\": \"9.0 GB\",\n        \"expires_at\": \"2026-06-25\"\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"exhausted\",\n        \"balance_human\": \"0.00 credits\",\n        \"expires_at\": null\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 0,\n  \"errors\": [],\n  \"agent_instruction\": \"Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_reread_failed novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n6 active / 0 expired\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_reread_failed novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"summary\": {\n    \"active_products\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [],\n    \"unavailable_products\": [],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 42949672960,\n        \"expire_time\": 1783684800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-07-10\",\n      \"exhausted\": false,\n      \"balance_human\": \"40.0 GB\"\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 12884901888,\n        \"expire_time\": 1782820800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-30\",\n      \"exhausted\": false,\n      \"balance_human\": \"12.0 GB\"\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 9663676416,\n        \"expire_time\": 1782388800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-25\",\n      \"exhausted\": false,\n      \"balance_human\": \"9.0 GB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 0,\n      \"exhausted\": true,\n      \"balance_human\": \"0.00 credits\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 1,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 1\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1782129600,\n              \"released_at\": 0,\n              \"create_time\": 1779537600,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 1\n        }\n      }\n    }\n  },\n  \"agent_instruction\": \"Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\\\"balance\\\").\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_reread_failed novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_reread_failed novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_reread_failed novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "openai capture_zero_activity_failed novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 120.50 *(currency as shown in your dashboard)*\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n**Issues:**\n- capture_recent: service error (check API key or contact support)\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_activity_failed novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"partial\",\n  \"wallet\": {\n    \"balance\": 120.5,\n    \"currency\": null,\n    \"balance_human\": \"120.50\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [],\n    \"not_provisioned\": [],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"active\",\n        \"balance_mb\": 40960,\n        \"balance_human\": \"40.0 GB\",\n        \"expires_at\": \"2026-07-10\"\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"active\",\n        \"balance_mb\": 12288,\n        \"balance_human\": \"12.0 GB\",\n        \"expires_at\": \"2026-06-30\"\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"active\",\n        \"balance_mb\": 9216,\n        \"balance_human\": \"9.0 GB\",\n        \"expires_at\": \"2026-06-25\"\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"exhausted\",\n        \"balance_human\": \"0.00 credits\",\n        \"expires_at\": null\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 0,\n  \"errors\": [\n    {\n      \"product\": \"capture_recent\",\n      \"message\": \"service error\"\n    }\n  ],\n  \"agent_instruction\": \"Partial fetch — some sections errored. See sections.*.error for details. Call the individual tools directly to retry just the failing sections.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_activity_failed novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n6 active / 0 expired\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_activity_failed novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"summary\": {\n    \"active_products\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [],\n    \"unavailable_products\": [],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 42949672960,\n        \"expire_time\": 1783684800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-07-10\",\n      \"exhausted\": false,\n      \"balance_human\": \"40.0 GB\"\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 12884901888,\n        \"expire_time\": 1782820800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-30\",\n      \"exhausted\": false,\n      \"balance_human\": \"12.0 GB\"\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 9663676416,\n        \"expire_time\": 1782388800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-25\",\n      \"exhausted\": false,\n      \"balance_human\": \"9.0 GB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 0,\n      \"exhausted\": true,\n      \"balance_human\": \"0.00 credits\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 1,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 1\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1782129600,\n              \"released_at\": 0,\n              \"create_time\": 1779537600,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 1\n        }\n      }\n    }\n  },\n  \"agent_instruction\": \"Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\\\"balance\\\").\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_activity_failed novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_activity_failed novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_activity_failed novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "openai capture_zero_both_failed novada_account summary card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Novada Account\n\n**Wallet:** 120.50 *(currency as shown in your dashboard)*\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n**Issues:**\n- capture_recent: service error (check API key or contact support)\n\n*Checked: 2026-06-10T12:00:00Z*\n\n*account: key …6789 · as of 2026-06-10T12:00:00.000Z*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_both_failed novada_account summary json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"partial\",\n  \"wallet\": {\n    \"balance\": 120.5,\n    \"currency\": null,\n    \"balance_human\": \"120.50\"\n  },\n  \"plans\": {\n    \"active\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired\": [],\n    \"not_provisioned\": [],\n    \"per_product\": {\n      \"residential\": {\n        \"name\": \"Residential\",\n        \"status\": \"active\",\n        \"balance_mb\": 40960,\n        \"balance_human\": \"40.0 GB\",\n        \"expires_at\": \"2026-07-10\"\n      },\n      \"isp\": {\n        \"name\": \"ISP\",\n        \"status\": \"active\",\n        \"balance_mb\": 12288,\n        \"balance_human\": \"12.0 GB\",\n        \"expires_at\": \"2026-06-30\"\n      },\n      \"mobile\": {\n        \"name\": \"Mobile\",\n        \"status\": \"active\",\n        \"balance_human\": \"0/0 req\",\n        \"expires_at\": null\n      },\n      \"datacenter\": {\n        \"name\": \"Datacenter\",\n        \"status\": \"active\",\n        \"balance_mb\": 9216,\n        \"balance_human\": \"9.0 GB\",\n        \"expires_at\": \"2026-06-25\"\n      },\n      \"capture\": {\n        \"name\": \"Capture\",\n        \"status\": \"exhausted\",\n        \"balance_human\": \"0.00 credits\",\n        \"expires_at\": null\n      },\n      \"static\": {\n        \"name\": \"Static ISP\",\n        \"status\": \"active\",\n        \"balance_human\": \"—\",\n        \"expires_at\": null\n      }\n    }\n  },\n  \"capture_recent_count\": 0,\n  \"errors\": [\n    {\n      \"product\": \"capture_recent\",\n      \"message\": \"service error\"\n    }\n  ],\n  \"agent_instruction\": \"Partial fetch — some sections errored. See sections.*.error for details. Call the individual tools directly to retry just the failing sections.\",\n  \"account_identity\": \"key …6789 · as of 2026-06-10T12:00:00.000Z\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/logs",
+   "/v1/wallet/balance",
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_both_failed novada_account plans card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Plan Balances\n\n6 active / 0 expired\n\n| Plan | Status | Balance | Expires |\n|------|--------|---------|---------|\n| Residential | ✅ active | 40.0 GB | 2026-07-10 |\n| ISP | ✅ active | 12.0 GB | 2026-06-30 |\n| Mobile | ✅ active | 0/0 req | — |\n| Datacenter | ✅ active | 9.0 GB | 2026-06-25 |\n| Capture | ⚠️ exhausted | 0.00 credits | — |\n| Static ISP | ✅ active | — | — |\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_both_failed novada_account plans json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"summary\": {\n    \"active_products\": [\n      \"residential\",\n      \"isp\",\n      \"mobile\",\n      \"datacenter\",\n      \"capture\",\n      \"static\"\n    ],\n    \"expired_products\": [],\n    \"unavailable_products\": [],\n    \"all_plans_expired\": false\n  },\n  \"per_product\": {\n    \"residential\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 42949672960,\n        \"expire_time\": 1783684800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-07-10\",\n      \"exhausted\": false,\n      \"balance_human\": \"40.0 GB\"\n    },\n    \"isp\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 12884901888,\n        \"expire_time\": 1782820800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-30\",\n      \"exhausted\": false,\n      \"balance_human\": \"12.0 GB\"\n    },\n    \"mobile\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 0,\n        \"times\": 0,\n        \"total\": 0,\n        \"used\": 0\n      },\n      \"exhausted\": false,\n      \"balance_human\": \"0/0 req\"\n    },\n    \"datacenter\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"balance\": 9663676416,\n        \"expire_time\": 1782388800\n      },\n      \"expired\": false,\n      \"expires_at_human\": \"2026-06-25\",\n      \"exhausted\": false,\n      \"balance_human\": \"9.0 GB\"\n    },\n    \"capture\": {\n      \"status\": \"ok\",\n      \"balance\": 0,\n      \"exhausted\": true,\n      \"balance_human\": \"0.00 credits\"\n    },\n    \"static\": {\n      \"status\": \"ok\",\n      \"balance\": {\n        \"billing_model\": \"per_ip_lifecycle\",\n        \"active_ip_count\": 1,\n        \"expired_ip_count\": 0,\n        \"released_ip_count\": 0,\n        \"region_breakdown\": {\n          \"de-fra\": 1\n        },\n        \"raw\": {\n          \"list\": [\n            {\n              \"id\": 11,\n              \"ip\": \"192.0.2.11\",\n              \"port\": \"8886/8887\",\n              \"duration\": 2592000,\n              \"region\": \"de-fra\",\n              \"expire_time\": 1782129600,\n              \"released_at\": 0,\n              \"create_time\": 1779537600,\n              \"country\": \"Germany-fra\",\n              \"status\": 1,\n              \"remark\": \"\",\n              \"type\": 0,\n              \"auto_renew\": 0,\n              \"account\": \"<PROXY_USER>\",\n              \"password\": \"***\",\n              \"country_code\": \"de\"\n            }\n          ],\n          \"page\": 1,\n          \"limit\": 200,\n          \"total\": 1\n        }\n      }\n    }\n  },\n  \"agent_instruction\": \"Per-product balances. Each balance includes derived expired/expires_at_human fields. For master wallet (currency) use novada_account(section=\\\"balance\\\").\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/residential_flow/balance",
+   "/v1/isp_flow/balance",
+   "/v1/mobile_flow/mobile_flow_balance",
+   "/v1/dc_flow/balance",
+   "/v1/capture/get_balance",
+   "/v1/static_house/list status=1",
+   "/v1/static_house/list status=2",
+   "/v1/static_house/list status=3",
+   "/v1/capture/get_balance",
+   "/v1/capture/logs"
+  ]
+ },
+ "openai capture_zero_both_failed novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*\n\n*Use `section=plans` for per-product MB quotas.*\n\n---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_both_failed novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  },\n  \"agent_instruction\": \"Wallet balance reflects your master wallet. For per-product (residential/isp/mobile/datacenter/static/capture) sub-balances call novada_plan_balance_all.\"\n}"
+    },
+    {
+     "type": "text",
+     "text": "---\ngateway: no charge for this call"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "openai capture_zero_both_failed novada_proxy_account_list": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "Validation failed for novada_proxy_account_list:\n  product: product must be a string, not a number — use '1' not 1\n\nagent_instruction: Check the tool's inputSchema for required fields and valid types. Call list_tools to see the schema for novada_proxy_account_list."
+    }
+   ],
+   "isError": true
+  },
+  "requests": []
+ },
+ "claude healthy novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude healthy novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude low novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**4.20** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude low novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 4.2\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude used_up novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**0.00** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude used_up novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 0\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude expired novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude expired novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude unread novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude unread novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_contradicted novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_contradicted novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_confirmed novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_confirmed novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_reread_failed novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_reread_failed novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_activity_failed novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_activity_failed novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_both_failed novada_account balance card": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "## Wallet Balance\n\n**120.50** available *(currency as shown in your dashboard)*"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ },
+ "claude capture_zero_both_failed novada_account balance json": {
+  "result": {
+   "content": [
+    {
+     "type": "text",
+     "text": "{\n  \"status\": \"ok\",\n  \"data\": {\n    \"balance\": 120.5\n  }\n}"
+    }
+   ]
+  },
+  "requests": [
+   "/v1/wallet/balance"
+  ]
+ }
+}
