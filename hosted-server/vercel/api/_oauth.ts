@@ -945,15 +945,16 @@ export function renderConsentPage(p: {
   // An app no table recognises: where the code goes is the only trustworthy fact about it.
   const destination = app.kind === "unknown" ? ` It will send you back to <strong>${redirectHost}</strong>.` : "";
   const declaredName = app.kind === "unknown" ? displayClientName(p.clientName ?? "", QUOTED_NAME_DISPLAY_CHARS) : "";
-  const aboutApp = app.kind === "local" ? "This app says it runs on this computer. Continue only if you just started connecting from it."
-    : declaredName ? `This app registered itself as “${escapeHtml(declaredName)}”.`
+  // The loopback line is a warning the user must see before pasting a key: body text, never muted.
+  const aboutLine = app.kind === "local"
+    ? `\n      <p class="center">This app says it runs on this computer. Continue only if you just started connecting from it, and never share the address of the page that opens next.</p>`
+    : declaredName ? `\n      <p class="muted center">This app registered itself as “${escapeHtml(declaredName)}”.</p>`
     : "";
-  const aboutLine = aboutApp ? `\n      <p class="muted center">${aboutApp}</p>` : "";
   const goBack: Readonly<Record<AppKind, string>> = {
     web: `>After connecting you'll go back to ${redirectHost}.`,
     unknown: `>After connecting you'll go back to ${redirectHost}.`,
     native: `>After connecting you'll go back to the ${appMid} app.`,
-    local: ` title="${redirectHost}">After connecting you'll go back to the app on this computer. Never share the address of the page that opens next.`,
+    local: ` title="${redirectHost}">After connecting you'll go back to an address on this computer.`,
   };
   const errorBlock = p.error
     ? `\n        <p class="error" id="api_key_error" role="alert">${escapeHtml(CONSENT_ERROR_TEXT[p.error])}</p>`

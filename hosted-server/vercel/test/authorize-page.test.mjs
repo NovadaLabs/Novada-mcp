@@ -20,8 +20,8 @@ const CURSOR_CB = "cursor://anysphere.cursor-mcp/oauth/callback";
 const LOOPBACK_CB = "http://localhost:4747/cb";
 const OTHER_CB = "https://evil.example/cb";
 const HOST = "https://mcp.novada.com";
-const LOCAL_LINE = "This app says it runs on this computer. Continue only if you just started connecting from it.";
-const LOCAL_FOOTER = "After connecting you'll go back to the app on this computer. Never share the address of the page that opens next.";
+const LOCAL_LINE = "This app says it runs on this computer. Continue only if you just started connecting from it, and never share the address of the page that opens next.";
+const LOCAL_FOOTER = "After connecting you'll go back to an address on this computer.";
 const SURFACE_RESOURCE = `${HOST}/claude/mcp`;
 
 function makeDeps(verdict = { valid: true, verified: true }) {
@@ -115,7 +115,7 @@ test("app label: the ChatGPT hosts are the openai surface's own list, not a seco
 // ─── Default state ───────────────────────────────────────────────────────────
 for (const [redirectUri, app, host] of [
   [CLAUDE_CB, "Claude", "claude.ai"], [CHATGPT_CB, "ChatGPT", "chatgpt.com"],
-  [CURSOR_CB, "Cursor", "the Cursor app"], [LOOPBACK_CB, "Your AI app", "the app on this computer"], [OTHER_CB, "Your AI app", "evil.example"],
+  [CURSOR_CB, "Cursor", "the Cursor app"], [LOOPBACK_CB, "Your AI app", "an address on this computer"], [OTHER_CB, "Your AI app", "evil.example"],
 ]) {
   test(`consent page, default endpoint, ${redirectUri.split("/", 3).join("/")}: every text of the default state`, async () => {
     const { res, html } = await getPage({ redirectUri });
@@ -130,7 +130,7 @@ for (const [redirectUri, app, host] of [
     const aboveForm = html.slice(0, html.indexOf("<form"));
     assert.equal(aboveForm.includes(`It will send you back to <strong>${host}</strong>.`), redirectUri === OTHER_CB);
     assert.equal(aboveForm.includes("<strong>"), redirectUri === OTHER_CB);
-    assert.equal(aboveForm.includes(`<p class="muted center">${LOCAL_LINE}</p>`), redirectUri === LOOPBACK_CB);
+    assert.equal(aboveForm.includes(`<p class="center">${LOCAL_LINE}</p>`), redirectUri === LOOPBACK_CB);
     assert.ok(!visible(html).includes("cursor://") && !visible(html).includes("localhost"), "no app or loopback address in the visible text");
     const text = visible(html);
     for (const t of [
@@ -642,7 +642,7 @@ test("local app: name clean-up, 40-character cap, icon letter, and the unnamed f
   }
   for (const name of [undefined, "", "  ", "\u200b\u202e", "“”"]) {
     const html = page(LOCAL[1], name);
-    assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>") && html.includes(`<p class="muted center">${LOCAL_LINE}</p>`), JSON.stringify(name));
+    assert.ok(html.includes("<h1>Connect your AI app to Novada</h1>") && html.includes(`<p class="center">${LOCAL_LINE}</p>`), JSON.stringify(name));
     assert.ok(visible(html).includes("Your AI app will use") && visible(html).includes(LOCAL_FOOTER));
     assert.doesNotMatch(visible(html), /localhost|send you back|registered itself/);
   }
@@ -697,7 +697,15 @@ test("the page never asserts that an app is on this computer; only loopback page
     for (const extra of [{}, { error: "empty" }]) {
       const html = page(redirectUri, "Some Client", extra);
       assert.doesNotMatch(html, /An app on this computer/);
-      assert.equal(html.includes("Never share the address"), LOCAL.includes(redirectUri), redirectUri);
+      assert.doesNotMatch(html, /the app on this computer/);
+      const local = LOCAL.includes(redirectUri);
+      assert.equal(html.split("never share the address").length - 1, local ? 1 : 0, redirectUri);
+      if (!local) continue;
+      // the warning is body text (the page's plain <p> plus centring) and comes before the key field
+      const at = html.indexOf(`<p class="center">${LOCAL_LINE}</p>`);
+      assert.ok(at > 0 && at < html.indexOf('id="api_key"'), "above the key field, not muted");
+      assert.match(html, /\n    \.center \{ text-align: center; \}\n/, "centring is all its class does");
+      assert.match(html, /<p class="muted center last" title="[^"]+">After connecting you'll go back to an address on this computer\.<\/p>/);
     }
   }
 });
