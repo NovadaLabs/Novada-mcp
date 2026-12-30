@@ -10,6 +10,7 @@
 // that goes wrong here reaches the caller.
 import { devApiPost } from "../_core/developer_api.js";
 import { isToolFailure } from "../_core/errors.js";
+import { aiMonitorAllSearchesFailed } from "./ai_monitor.js";
 import { deriveBalanceNotices } from "./balance_notices.js";
 import { FLOW_BALANCE_ENDPOINTS } from "./plan_balance_all.js";
 import { LEDGER_TOOL_NAMES } from "./registry.js";
@@ -63,7 +64,7 @@ export function startLowCreditNotice(tool, apiKey, claimHour, options = {}) {
         return async () => null;
     const read = readLowNotice(apiKey, claimHour);
     return async (result) => {
-        if (isToolFailure(result))
+        if (isToolFailure(result) || (tool === "novada_ai_monitor" && aiMonitorAllSearchesFailed(result)))
             return null;
         let timer;
         const giveUp = new Promise((resolve) => { timer = setTimeout(() => resolve(null), NOTICE_GRACE_MS); });

@@ -129,6 +129,9 @@ async function runSearchQuery(query, apiKey) {
         return { results, failed: false };
     }
     catch (err) {
+        if (err instanceof NovadaError && err.code === NovadaErrorCode.INSUFFICIENT_BALANCE) {
+            return { results: [], failed: true, balanceError: err };
+        }
         return { results: [], failed: true, entitlement: isEntitlementError(err) };
     }
 }
@@ -235,6 +238,10 @@ export async function novadaVerify(params, apiKey) {
     // correct retry path. Now the activation verdict fires only on a real
     // auth/entitlement signal; a transient flake is reported as retryable.
     if (queryResults.every(r => r.failed && r.results.length === 0)) {
+        // No credits: neither a retry nor an activation helps. Same error as novada_search gives.
+        const balanceError = queryResults.find(r => r.balanceError)?.balanceError;
+        if (balanceError)
+            throw balanceError;
         const isEntitlement = queryResults.some(r => r.entitlement);
         if (isEntitlement) {
             return toolFailure([
