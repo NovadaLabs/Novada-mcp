@@ -556,8 +556,10 @@ export async function fetchWithRender(url, scraperApiKey, options = {}) {
                             `Retrying will not help.`);
                     }
                     // Same for a refusal for an insufficient balance: typed, so the tools can report it as the cause.
+                    // The code alone decides; the message only counts when no page came back with it.
+                    const hasPage = Boolean(resp.data?.data?.html);
                     for (const body of [resp.data, resp.data?.data]) {
-                        if (body?.code && classifyBusinessCode(Number(body.code), typeof body.msg === "string" ? body.msg : undefined) === NovadaErrorCode.INSUFFICIENT_BALANCE) {
+                        if (body?.code && classifyBusinessCode(Number(body.code), !hasPage && typeof body.msg === "string" ? body.msg : undefined) === NovadaErrorCode.INSUFFICIENT_BALANCE) {
                             throw makeNovadaError(NovadaErrorCode.INSUFFICIENT_BALANCE, `Web Unblocker error (code ${Number(body.code)}): Insufficient balance`, `code ${Number(body.code)}`, Number(body.code));
                         }
                     }
