@@ -26,7 +26,7 @@ import { z } from "zod";
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaPlanBalanceAll } from "./plan_balance_all.js";
 import { novadaCaptureLogs } from "./capture_logs.js";
-import { deriveBalanceNotices, parseCaptureBalance, type BalanceNoticeOptions } from "./balance_notices.js";
+import { deriveBalanceNotices, hasBalanceReading, parseCaptureBalance, type BalanceNoticeOptions } from "./balance_notices.js";
 
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 
@@ -294,6 +294,8 @@ export async function novadaAccountSummary(
   );
   if (allExpired) headline.push(`⚠️ ALL plans expired — buy at dashboard.novada.com`);
 
+  /** The ledger whose top-up `agent_instruction` already asks for. */
+  let topUpStatedFor: "capture" | undefined;
   // ─── Agent instruction ──────────────────────────────────────────────────
   let agent_instruction = "Account snapshot — Wallet and Capture are SEPARATE ledgers (see headline for both); plans are per-product MB quotas funded by wallet purchases; recent capture activity is included.";
   if (allExpired && walletBalance && walletBalance > 0) {
@@ -302,6 +304,7 @@ export async function novadaAccountSummary(
     // THE G-12 incident shape: Wallet is funded but Capture (the ledger that
     // funds search/scrape/render) is $0 — do not let this read as generic
     // "you're fine" just because Wallet has money.
+    topUpStatedFor = "capture";
     agent_instruction = `Capture balance is 0.00 — novada_search, novada_scrape (+ every platform scraper), novada_verify, novada_ai_monitor, and the JS-render/Browser escalation inside novada_extract/crawl/research/site_copy/monitor will fail with insufficient funds even though Wallet has ${typeof walletSection.currency === "string" ? walletSection.currency : ""}${walletBalance!.toFixed(2)}. Wallet and Capture are DIFFERENT ledgers — top up Capture specifically at https://dashboard.novada.com; Wallet funds do not cover it.`;
   } else if (!wallet.ok || !plans.ok || !capture.ok) {
     agent_instruction = "Partial fetch — some sections errored. See sections.*.error for details. Call the individual tools directly to retry just the failing sections.";
@@ -330,10 +333,11 @@ export async function novadaAccountSummary(
   delete plansOut.errors;
 
   // From the raw payloads: unwrapPlans has dropped the exact expiry time.
-  const notices = options.balanceNotices === false ? undefined : deriveBalanceNotices({
+  const readings = {
     wallet: wallet.ok ? wallet.data?.data : undefined,
     perProduct: plans.ok ? plans.data?.per_product : undefined,
-  });
+  };
+  const notices = options.balanceNotices === false || !hasBalanceReading(readings) ? undefined : deriveBalanceNotices(readings);
 
   return JSON.stringify(
     {
@@ -348,6 +352,7 @@ export async function novadaAccountSummary(
       ...(errors.length ? { errors } : {}),
       agent_instruction,
       ...(notices ? { notices } : {}),
+      ...(topUpStatedFor ? { top_up_stated_for: topUpStatedFor } : {}),
     },
     null,
     2,

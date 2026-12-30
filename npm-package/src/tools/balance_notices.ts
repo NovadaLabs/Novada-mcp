@@ -11,6 +11,8 @@
 const GB = 1024 ** 3;
 const HOUR_MS = 60 * 60 * 1000;
 
+// "Low" is decided on the amount as displayed, so a text never says "running low: 3.0 GB left".
+
 /** Below this many GB (1024³ bytes, the unit the balance tables show) a traffic plan is low. */
 const TRAFFIC_LOW_GB = 3;
 /** Below this many credits the scraping (Capture) balance is low. */
@@ -63,16 +65,26 @@ interface AmountRule {
   /** Unit of `read`, `lowBelow` and the notice's `remaining`; null = the API names none (wallet currency). */
   unit: string | null;
   read: (raw: unknown) => number | undefined;
+  /** Decimals the amount is displayed with (in `unit`). */
+  decimals: number;
+  /** The amount in words; a positive amount is never shown as zero. */
   show: (amount: number, raw: unknown) => string;
   lowBelow: number;
   /** Omitted when the API exposes no expiry for this ledger. */
   expiringWithinHours?: number;
 }
 
+/** `amount` with `decimals` places, or "less than 0.01" where that would print a positive amount as zero. */
+function showPositive(amount: number, decimals: number, prefix = ""): string {
+  const text = amount.toFixed(decimals);
+  return amount > 0 && Number(text) === 0 ? `less than ${prefix}${(10 ** -decimals).toFixed(decimals)}` : `${prefix}${text}`;
+}
+
 const trafficRule = (product: NoticeProduct, label: string): AmountRule => ({
   product, label, verb: "is", unit: "GB",
   read: (raw) => { const bytes = balanceField(raw); return bytes === undefined ? undefined : bytes / GB; },
-  show: (gb) => mbToHuman(gb * 1024),
+  decimals: 1,
+  show: (gb) => (gb >= 1 ? mbToHuman(gb * 1024) : `${showPositive(gb * 1024, 1)} MB`),
   lowBelow: TRAFFIC_LOW_GB,
   expiringWithinHours: EXPIRING_WITHIN_HOURS,
 });
@@ -85,9 +97,10 @@ const BALANCE_RULES: readonly AmountRule[] = [
   {
     product: "wallet", label: "Wallet balance", verb: "is", unit: null,
     read: balanceField,
+    decimals: 2,
     show: (amount, raw) => {
       const currency = (raw as Record<string, unknown>).currency;
-      return `${typeof currency === "string" ? currency : ""}${amount.toFixed(2)} (currency as shown in your dashboard)`;
+      return `${showPositive(amount, 2, typeof currency === "string" ? currency : "")} (currency as shown in your dashboard)`;
     },
     lowBelow: WALLET_LOW_AMOUNT,
   },
@@ -97,7 +110,8 @@ const BALANCE_RULES: readonly AmountRule[] = [
   {
     product: "capture", label: "Scraping credits", verb: "are", unit: "credits",
     read: parseCaptureBalance,
-    show: (credits) => `${credits.toFixed(2)} credits`,
+    decimals: 2,
+    show: (credits) => `${showPositive(credits, 2)} credits`,
     lowBelow: CAPTURE_LOW_CREDITS,
   },
 ];
@@ -158,7 +172,7 @@ function amountNotice(rule: AmountRule, raw: unknown, now: number): BalanceNotic
   const amount = rule.read(raw);
   const expiring = expiry !== undefined && rule.expiringWithinHours !== undefined && isWithin(expiry, now, rule.expiringWithinHours);
   const usedUp = amount !== undefined && amount <= 0;
-  const low = amount !== undefined && amount > 0 && amount < rule.lowBelow;
+  const low = amount !== undefined && amount > 0 && Number(amount.toFixed(rule.decimals)) < rule.lowBelow;
   if (!usedUp && !low && !expiring) return null;
 
   const url = PRODUCT_URLS[rule.product];
@@ -220,6 +234,23 @@ export function deriveBalanceNotices(readings: BalanceReadings, now: number = Da
     amountNotice(rule, rule.product === "wallet" ? readings.wallet : usableBalance(readings.perProduct?.[rule.product]), now));
   notices.push(staticIpNotice(usableBalance(readings.perProduct?.static), now));
   return notices.filter((n): n is BalanceNotice => n !== null);
+}
+
+/**
+ * Whether at least one ledger the rules cover was read. When none was, a result must leave its
+ * notices out: an empty list would read as "checked, nothing to report".
+ */
+export function hasBalanceReading(readings: BalanceReadings): boolean {
+  if (balanceField(readings.wallet) !== undefined) return true;
+  const entryRead = (product: NoticeProduct, isRead: (raw: unknown) => boolean): boolean => {
+    const entry = readings.perProduct?.[product] as Record<string, unknown> | null | undefined;
+    return entry?.status === "ok" && entry.balance_unverified !== true && isRead(entry.balance);
+  };
+  return BALANCE_RULES.some((rule) => rule.product !== "wallet" && entryRead(rule.product, (raw) => rule.read(raw) !== undefined))
+    || entryRead("static", (raw) => {
+      const page = (raw as { raw?: { list?: unknown; total?: unknown } } | null)?.raw;
+      return Array.isArray(page?.list) || (page?.list === null && page.total === 0); // null = no IPs
+    });
 }
 
 /** Markdown block for the card outputs; no lines when there is nothing to say. */

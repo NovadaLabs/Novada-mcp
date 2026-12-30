@@ -45,7 +45,9 @@ const TRAFFIC = [
 
 describe.each(TRAFFIC)("%s", (product, label) => {
   it.each([
-    [0, "used_up"], [1, "low"], [3 * GB - 1, "low"], [3 * GB, null], [3 * GB + 1, null],
+    [0, "used_up"], [1, "low"], [3 * GB, null], [3 * GB + 1, null],
+    // decided on the amount as displayed: 2.9 GB is low, 3.0 GB is not
+    [Math.floor(2.949 * GB), "low"], [Math.floor(2.95 * GB), "low"], [Math.ceil(2.95 * GB), null], [3 * GB - 1, null],
   ])("%d bytes, far expiry → %s", (bytes, kind) => {
     expect(kinds({ [product]: ok({ balance: bytes, expire_time: FAR }) })).toEqual(kind ? [`${product}:${kind}`] : []);
   });
@@ -84,7 +86,7 @@ it.each([[1, "1 hour"], [HOUR, "1 hour"], [2 * HOUR, "2 hours"], [48 * HOUR - 1,
   });
 
 describe("scraping credits and wallet", () => {
-  const RULES = [[0, "used_up"], [0.01, "low"], [9.99, "low"], [10, null], [10.01, null]] as const;
+  const RULES = [[0, "used_up"], [0.01, "low"], [9.99, "low"], [9.994, "low"], [9.996, null], [10, null], [10.01, null]] as const;
   it.each(RULES)("%d credits → %s", (n, kind) => {
     expect(kinds({ capture: ok(n) })).toEqual(kind ? [`capture:${kind}`] : []);
   });
@@ -97,6 +99,14 @@ describe("scraping credits and wallet", () => {
     expect(plans({ capture: ok(0) })[0].message).toBe(`Scraping credits are used up. Tell the user they can add more at ${URL}.`);
     expect(deriveBalanceNotices({ wallet: { balance: 4.2 } }, NOW)).toEqual([{ product: "wallet", kind: "low", remaining: 4.2, url: URL,
       message: `Wallet balance is running low: 4.20 (currency as shown in your dashboard) left. Tell the user they can add more at ${URL}.` }]);
+  });
+  it("a positive amount is never shown as zero", () => {
+    const left = (n: { message: string }) => n.message.match(/running low: (.*) left\./)?.[1];
+    expect(plans({ isp: ok({ balance: 1, expire_time: FAR }), capture: ok(0.004) }).map(left)).toEqual(["less than 0.1 MB", "less than 0.01 credits"]);
+    expect(plans({ isp: ok({ balance: 60_000, expire_time: FAR }) }).map(left)).toEqual(["0.1 MB"]);
+    for (const [currency, text] of [[undefined, "less than 0.01"], ["$", "less than $0.01"]]) {
+      expect(deriveBalanceNotices({ wallet: { balance: 0.001, currency } }, NOW).map(left)).toEqual([`${text} (currency as shown in your dashboard)`]);
+    }
   });
   it("parseCaptureBalance reads the live bare number and the object shape, nothing else", () => {
     expect([12.5, 0, { balance: 3 }, "12", { balance: "3" }, {}, null, undefined, NaN].map(parseCaptureBalance))
@@ -217,6 +227,63 @@ describe("novada_account", () => {
     const json = JSON.parse(await account("balance", "json")) as Record<string, unknown>;
     expect(json.status).toBe("unavailable");
     expect(json).not.toHaveProperty("notices");
+  });
+
+  describe("nothing could be read → no notices key and no block, instead of an empty list", () => {
+    const failing = () => vi.mocked(devApiParallel).mockImplementation(async (calls) => calls.map((c) => ({ key: c.key, ok: false, error: "HTTP 503" })) as never);
+    const failPosts = (...paths: string[]) => {
+      const served = vi.mocked(devApiPost).getMockImplementation()!;
+      vi.mocked(devApiPost).mockImplementation(async (path, ...rest) => { if (paths.includes(path)) throw new Error("HTTP 503"); return served(path, ...rest); });
+    };
+
+    it("balance: a wallet reply without a number", async () => {
+      vi.mocked(devApiPost).mockResolvedValue({});
+      expect(JSON.parse(await account("balance", "json"))).not.toHaveProperty("notices");
+    });
+
+    it("plans: every plan fails; one readable plan brings the array back", async () => {
+      failing();
+      failPosts("/v1/static_house/list");
+      expect(JSON.parse(await account("plans", "json"))).not.toHaveProperty("notices");
+      expect(await account("plans", "card")).not.toContain("Notices");
+      serve({ ...LOW, static: [] });
+      failing(); // the static list answers: no IPs
+      expect((JSON.parse(await account("plans", "json")) as { notices: unknown }).notices).toEqual([]);
+    });
+
+    it("plans: only Mobile, or only an unverified Capture, was asked for", async () => {
+      const run = async (product: string) => JSON.parse(await novadaAccount(validateAccountParams({ section: "plans", format: "json", products: [product] }), KEY)) as object;
+      expect(await run("mobile")).not.toHaveProperty("notices");
+      serve({ ...LOW, capture: 0 });
+      failPosts("/v1/capture/logs");
+      expect(await run("capture")).not.toHaveProperty("notices");
+    });
+
+    it("summary: wallet and plans both fail; the wallet alone brings the array back", async () => {
+      failing();
+      failPosts("/v1/static_house/list", "/v1/wallet/balance");
+      expect(JSON.parse(await account("summary", "json"))).not.toHaveProperty("notices");
+      serve({ ...HEALTHY });
+      failing();
+      failPosts("/v1/static_house/list");
+      expect((JSON.parse(await account("summary", "json")) as { notices: unknown }).notices).toEqual([]);
+    });
+  });
+
+  it("summary at a confirmed Capture 0: the JSON asks once, in agent_instruction; the card, which has none, in its notice", async () => {
+    const CAPTURE = "Scraping credits are used up.";
+    const json = async () => JSON.parse(await account("summary", "json")) as { agent_instruction: string; notices: Array<{ product: string }> };
+    serve({ ...LOW, capture: 0 });
+    const funded = await json();
+    expect(funded.agent_instruction).toContain("top up Capture specifically");
+    expect(funded.notices.map((n) => n.product)).toEqual(["wallet", "residential", "isp", "datacenter", "static"]);
+    expect(funded).not.toHaveProperty("top_up_stated_for");
+    expect(await account("summary", "card")).toContain(CAPTURE);
+    // wallet empty: agent_instruction says nothing about Capture, so the notice stays
+    serve({ ...LOW, capture: 0, wallet: 0 });
+    const empty = await json();
+    expect(empty.agent_instruction).not.toContain("top up Capture");
+    expect(empty.notices.map((n) => n.product)).toContain("capture");
   });
 
   it("dispatch hands the switch on: on by default, off when the caller says so", async () => {
