@@ -26,6 +26,7 @@ import { z } from "zod";
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaPlanBalanceAll } from "./plan_balance_all.js";
 import { novadaCaptureLogs } from "./capture_logs.js";
+import { parseCaptureBalance } from "./balance_notices.js";
 
 // ─── Schema & Types ──────────────────────────────────────────────────────────
 
@@ -257,16 +258,16 @@ export async function novadaAccountSummary(
   // ─── G-12 (b): name BOTH ledgers in the human-readable headline ───────────
   // plan_balance_all already includes "capture" as one of its 6 products (it's
   // where the JSON payload's numeric capture balance actually lives —
-  // sections.plans.per_product.capture.balance.balance), but the headline used
+  // sections.plans.per_product.capture.balance), but the headline used
   // to surface ONLY Wallet + an aggregate active/expired COUNT — never the
   // Capture NUMBER itself. Pull it out into its own headline segment so an
   // agent sees both balances at a glance, not buried two levels deep in JSON.
   const captureProduct = plansSection.per_product?.capture;
-  const captureBalanceNum =
-    captureProduct?.status === "ok" && captureProduct.balance && typeof captureProduct.balance === "object"
-      ? (captureProduct.balance as Record<string, unknown>).balance
+  // An unverified 0 is not a balance: it must not reach the "Capture is 0, top up" text below.
+  const captureBalance =
+    captureProduct?.status === "ok" && !captureProduct.balance_unverified
+      ? parseCaptureBalance(captureProduct.balance)
       : undefined;
-  const captureBalance = typeof captureBalanceNum === "number" ? captureBalanceNum : undefined;
 
   const headline: string[] = [];
   if (walletBalance !== undefined) {

@@ -1,6 +1,7 @@
 import { z, ZodError } from "zod";
 import { novadaWalletBalance } from "./wallet_balance.js";
 import { novadaPlanBalanceAll, validatePlanBalanceAllParams } from "./plan_balance_all.js";
+import { parseCaptureBalance } from "./balance_notices.js";
 import { NovadaError, NovadaErrorCode } from "../_core/errors.js";
 import { VERSION } from "../config.js";
 
@@ -93,12 +94,16 @@ async function fetchCaptureLine(
   try {
     const raw = await novadaPlanBalanceAll({ products: ["capture"] } as never, effectiveKey);
     const parsed = JSON.parse(raw) as {
-      per_product?: Record<string, { status?: string; balance?: unknown; unavailable?: boolean }>;
+      per_product?: Record<string, PerProductEntry>;
     };
     const entry = parsed?.per_product?.capture;
-    if (entry?.status === "ok" && entry.balance && typeof entry.balance === "object") {
-      const b = (entry.balance as Record<string, unknown>).balance;
-      if (typeof b === "number") {
+    if (entry?.status === "ok" && entry.balance_unverified) {
+      // A 0 nothing confirms: no number for the machine block, no top-up text.
+      return { line: ` · Capture balance: read as 0 but not verified — check it at ${URL_DASHBOARD}`, balance: undefined };
+    }
+    if (entry?.status === "ok") {
+      const b = parseCaptureBalance(entry.balance);
+      if (b !== undefined) {
         const line = b > 0
           ? ` · Capture balance: ${b.toFixed(2)} (separate ledger — funds novada_search/novada_scrape/render escalation; top up separately at ${URL_DASHBOARD} if this hits 0)`
           : ` · Capture balance: 0.00 — novada_search/novada_scrape/render calls will fail even though Wallet may still have funds; these are DIFFERENT ledgers. Top up Capture at ${URL_DASHBOARD}`;
@@ -133,14 +138,16 @@ const PRODUCT_STATUS_ICON: Record<ProductStatus, string> = {
 /** Shape of one plan_balance_all per_product entry (subset setup consumes). */
 interface PerProductEntry {
   status?: string;
+  balance?: unknown;
   error?: string;
   unavailable?: boolean;
   expired?: boolean;
   expires_at_human?: string;
   exhausted?: boolean;
   balance_human?: string;
-  /** Capture zero-balance guard flag (plan_balance_all.ts) — suspect 0 contradicted by recent activity. */
+  /** Capture zero-balance guard flag (plan_balance_all.ts) — a 0 that is contradicted or could not be checked. */
   balance_unverified?: boolean;
+  balance_unverified_reason?: string;
 }
 
 interface ProductReadiness {
@@ -164,7 +171,12 @@ function deriveProductStatus(entry: PerProductEntry): { status: ProductStatus; d
     // before `exhausted` so it shadows any stale exhaustion signal (plan_
     // balance_all sets exactly one of the two, but order here is the backstop).
     if (entry.balance_unverified) {
-      return { status: "unverified", detail: "balance read 0 but recent activity contradicts it — likely transient; verify at dashboard.novada.com" };
+      return {
+        status: "unverified",
+        detail: entry.balance_unverified_reason === "check_failed"
+          ? "balance read 0 but that could not be confirmed; verify at dashboard.novada.com"
+          : "balance read 0 but recent activity contradicts it — likely transient; verify at dashboard.novada.com",
+      };
     }
     if (entry.exhausted) return { status: "exhausted", detail: entry.balance_human ?? "" };
     return { status: "active", detail: entry.balance_human ?? "" };

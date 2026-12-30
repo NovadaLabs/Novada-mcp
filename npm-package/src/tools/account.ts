@@ -21,6 +21,7 @@ import { novadaWalletUsageRecord } from "./wallet_usage_record.js";
 import { novadaPlanBalanceAll } from "./plan_balance_all.js";
 import { novadaTrafficDaily } from "./traffic_daily.js";
 import { novadaHealth } from "./health.js";
+import { mbToHuman } from "./balance_notices.js";
 import { NovadaError, NovadaErrorCode, sanitizeServerMsg } from "../_core/errors.js";
 
 // ─── Schema & Types ──────────────────────────────────────────────────────────
@@ -153,12 +154,6 @@ function planIcon(
   if (unverified) return "❓ unverified (possible transient balance read)";
   if (exhausted) return "⚠️ exhausted";
   return "✅ active";
-}
-
-/** MB → human units: shows GB when ≥ 1024 */
-function mbToHuman(mb: number): string {
-  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
-  return `${mb.toFixed(1)} MB`;
 }
 
 /**

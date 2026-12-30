@@ -49,7 +49,7 @@ afterEach(() => {
 describe("novadaSetup — shows BOTH Wallet and Capture balances in one call", () => {
   it("appends a Capture balance line alongside the Wallet line when Capture is funded", async () => {
     mockedPlanBalance.mockResolvedValue(
-      JSON.stringify({ status: "ok", per_product: { capture: { status: "ok", balance: { balance: 49.03 } } } }),
+      JSON.stringify({ status: "ok", per_product: { capture: { status: "ok", balance: 49.03 } } }),
     );
 
     const result = await novadaSetup({} as never, "sk-test-KEY1234");
@@ -65,7 +65,7 @@ describe("novadaSetup — shows BOTH Wallet and Capture balances in one call", (
 
   it("THE G-12 INCIDENT SHAPE: Wallet has funds but Capture is $0.00 — must NOT read as a simple 'top up' with no ledger distinction", async () => {
     mockedPlanBalance.mockResolvedValue(
-      JSON.stringify({ status: "ok", per_product: { capture: { status: "ok", balance: { balance: 0 } } } }),
+      JSON.stringify({ status: "ok", per_product: { capture: { status: "ok", balance: 0 } } }),
     );
 
     const result = await novadaSetup({} as never, "sk-test-KEY1234");

@@ -5,7 +5,7 @@
  *
  * Finding (G-security-billing.md, G-12): plan_balance_all's payload already
  * carries the Capture NUMBER two levels deep at
- * sections.plans.per_product.capture.balance.balance, but the human-readable
+ * sections.plans.per_product.capture.balance, but the human-readable
  * headline used to show Wallet + an aggregate active/expired COUNT only —
  * never the Capture number itself. This file proves the headline now shows
  * both, and that the exact "wallet-$0-but-capture-funded" (and its inverse,
@@ -52,7 +52,7 @@ function planBalancePayload(opts: {
     per_product:
       opts.captureBalance === undefined
         ? {}
-        : { capture: { status: "ok", balance: { balance: opts.captureBalance } } },
+        : { capture: { status: "ok", balance: opts.captureBalance } },
   });
 }
 
