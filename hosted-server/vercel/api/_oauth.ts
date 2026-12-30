@@ -269,6 +269,12 @@ export const REDIRECT_URI_REJECTION = Object.freeze({
   instruction: `Register redirect URIs that are ${ACCEPTED_REDIRECT_FORMS}. A native-app callback must be exactly the listed URI — only a ?query may follow it; no other host, path, port, user:password@, #fragment or spaces. Every other app URI and scheme (myapp://, javascript:, data:, file:) is rejected — a native app whose callback is not on the list should use a loopback redirect such as http://127.0.0.1:<port>/callback.`,
 });
 
+/** The loopback redirects the policy accepts: plain HTTP to exactly localhost or 127.0.0.1. Registration
+ *  and the consent page's "app on this computer" wording both use this one definition. */
+function isLoopbackRedirect(url: URL): boolean {
+  return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+}
+
 /**
  * Redirect-URI policy: HTTPS on any host (Firecrawl parity), plain HTTP
  * strictly on localhost / 127.0.0.1 loopback, or a native-app callback pinned
@@ -285,9 +291,7 @@ export function validateRedirectUri(uri: string): boolean {
   }
   if (url.hash !== "") return false;
   if (url.protocol === "https:") return true;
-  if (url.protocol === "http:") {
-    return url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  }
+  if (url.protocol === "http:") return isLoopbackRedirect(url);
   const row = nativeSchemeRow(url);
   if (!row) return false;
   // Pinned callback (R4-1): the parsed host and path are exactly the row's, AND
@@ -691,30 +695,47 @@ export function tidyPastedKey(raw: string): string {
 /** One recognised web app: the exact https hosts its OAuth callback uses. */
 export interface AppHostRule { readonly label: string; readonly hosts: readonly string[] }
 
+/**
+ * Where the authorization code goes, decided from the redirect URI alone:
+ *   web     — an https host of a recognised app        native — a NATIVE_REDIRECT_SCHEMES callback
+ *   local   — loopback: a program on the user's own computer        unknown — anywhere else
+ */
+export type AppKind = "web" | "native" | "local" | "unknown";
+
 /** An app's name as the pages write it: at the start of a sentence, inside one, and as an icon. */
-export interface AppLabel { readonly start: string; readonly mid: string; readonly letter: string }
+export interface AppLabel { readonly kind: AppKind; readonly start: string; readonly mid: string; readonly letter: string }
 
-/** Shown for every redirect URI no table recognises (loopback included). */
-export const UNKNOWN_APP: AppLabel = Object.freeze({ start: "Your AI app", mid: "your AI app", letter: "A" });
+/** An app the page cannot name. */
+const unnamedApp = (kind: AppKind): AppLabel => ({ kind, start: "Your AI app", mid: "your AI app", letter: "A" });
 
-/** A proper name reads the same everywhere. */
-const namedApp = (name: string): AppLabel => ({ start: name, mid: name, letter: name.slice(0, 1) });
+/** A proper name reads the same everywhere. The icon is its first letter or digit. */
+const namedApp = (kind: AppKind, name: string): AppLabel => {
+  const first = /[\p{L}\p{N}]/u.exec(name)?.[0].toUpperCase() ?? "A";
+  return { kind, start: name, mid: name, letter: [...first][0] };
+};
+
+const LOCAL_NAME_DISPLAY_CHARS = 40;
 
 /**
- * The app name the consent page shows, derived ONLY from the validated redirect URI — where the
- * authorization code really goes. client_name is self-declared at registration (any client can
- * call itself "Claude"), so it is deliberately not a parameter here. The https host is compared
- * exactly, port included; a native-app callback takes its row's `client`.
+ * The app the consent page names. The redirect URI — where the code really goes — decides; the
+ * https host is compared exactly, port included, and a native-app callback takes its row's
+ * `client`. client_name is self-declared at registration (any client can call itself "Claude"), so
+ * it names the app in ONE case only: a loopback redirect, where the code reaches nothing but a
+ * program on the user's own computer, and the page then says "An app on this computer".
  */
-export function appLabelFor(validatedRedirectUri: string, hostRules: readonly AppHostRule[] = []): AppLabel {
+export function appLabelFor(validatedRedirectUri: string, hostRules: readonly AppHostRule[] = [], clientName = ""): AppLabel {
   try {
     const url = new URL(validatedRedirectUri);
-    const name = url.protocol === "https:"
-      ? hostRules.find((r) => r.hosts.includes(url.host))?.label
-      : nativeSchemeRow(url)?.client;
-    return name === undefined ? UNKNOWN_APP : namedApp(name);
+    const native = nativeSchemeRow(url);
+    if (native) return namedApp("native", native.client);
+    if (isLoopbackRedirect(url)) {
+      const name = displayClientName(clientName, LOCAL_NAME_DISPLAY_CHARS);
+      return name ? namedApp("local", name) : unnamedApp("local");
+    }
+    const row = url.protocol === "https:" ? hostRules.find((r) => r.hosts.includes(url.host)) : undefined;
+    return row ? namedApp("web", row.label) : unnamedApp("unknown");
   } catch {
-    return UNKNOWN_APP;
+    return unnamedApp("unknown");
   }
 }
 
@@ -785,6 +806,9 @@ const PAGE_CSS = `
     .note { background: #e9f7ef; border: 1px solid #b5e0c6; border-radius: 10px; color: #14532d; padding: 0.65rem 0.8rem; }
     .center { text-align: center; }
     .last { margin-bottom: 0; }
+    summary { cursor: pointer; text-align: center; }
+    summary:focus-visible { outline: 3px solid #6c3fe0; outline-offset: 2px; }
+    details p { margin-top: 0.5rem; }
     .site { text-align: right; font-size: 0.825rem; margin: 0.9rem 0.25rem 0; }`;
 
 /**
@@ -853,15 +877,16 @@ ${p.main}
 `;
 }
 
-const CLIENT_NAME_DISPLAY_CHARS = 60;
+/** Cap where the name is only quoted ("registered itself as"). */
+const QUOTED_NAME_DISPLAY_CHARS = 60;
 /** A self-declared client_name as it may be displayed: one line, no control, bidirectional or
  *  zero-width characters (Unicode Cc, Cf), no quote-like character that could seem to end the
- *  quotation it is shown in, at most 60 characters. The stored name is unchanged. */
-function displayClientName(name: string): string {
+ *  quotation it is shown in, at most `maxChars` characters. The stored name is unchanged. */
+function displayClientName(name: string, maxChars: number): string {
   const clean = name.replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").replace(/\p{Cc}/gu, "")
     .replace(/[\p{Quotation_Mark}`´′″]/gu, "").replace(/ {2,}/g, " ").trim();
   const chars = [...clean];
-  return chars.length > CLIENT_NAME_DISPLAY_CHARS ? `${chars.slice(0, CLIENT_NAME_DISPLAY_CHARS - 1).join("")}…` : clean;
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("")}…` : clean;
 }
 
 /** "[App letter] ⇄ [N]" — letter blocks, never a vendor's logo. */
@@ -875,7 +900,8 @@ function renderAppIcons(app: AppLabel): string {
  * submitted key: an error is a class name, and the input is always rendered empty.
  */
 export function renderConsentPage(p: {
-  /** Self-declared at registration: shown only as "registered itself as", only for an unrecognised app. */
+  /** Self-declared at registration. appLabelFor() decides when it may name the app; for an
+   *  unrecognised app it is only quoted ("registered itself as"). */
   clientName?: string;
   redirectUri: string; clientId: string; codeChallenge: string;
   codeChallengeMethod: string; state?: string; scope?: string;
@@ -886,14 +912,11 @@ export function renderConsentPage(p: {
    *  makes no billing claim. Text and hidden field come from this one object, so they agree. */
   resource?: ConsentResource;
 }): string {
-  const app = appLabelFor(p.redirectUri, p.appHostRules);
+  const app = appLabelFor(p.redirectUri, p.appHostRules, p.clientName);
   const [appStart, appMid] = [escapeHtml(app.start), escapeHtml(app.mid)];
   let redirectHost: string;
   try {
-    const u = new URL(p.redirectUri);
-    // A native-app redirect opens an app, not a website: name it by scheme too
-    // (scheme://host), never by a bare host that reads like a site.
-    redirectHost = escapeHtml(nativeSchemeRow(u) ? `${u.protocol}//${u.host}` : u.host);
+    redirectHost = escapeHtml(new URL(p.redirectUri).host);
   } catch {
     redirectHost = escapeHtml(p.redirectUri);
   }
@@ -912,11 +935,18 @@ export function renderConsentPage(p: {
     ? `${appStart} will use your Novada account to read public web pages.`
     : `${appStart} will use your Novada account to search the web and collect web data. Calls bill to your Novada balance.`;
   // An app no table recognises: where the code goes is the only trustworthy fact about it.
-  const destination = app === UNKNOWN_APP ? ` It will send you back to <strong>${redirectHost}</strong>.` : "";
-  const declaredName = app === UNKNOWN_APP ? displayClientName(p.clientName ?? "") : "";
-  const selfDeclared = declaredName
-    ? `\n      <p class="muted center">This app registered itself as “${escapeHtml(declaredName)}”.</p>`
+  const destination = app.kind === "unknown" ? ` It will send you back to <strong>${redirectHost}</strong>.` : "";
+  const declaredName = app.kind === "unknown" ? displayClientName(p.clientName ?? "", QUOTED_NAME_DISPLAY_CHARS) : "";
+  const aboutApp = app.kind === "local" ? "An app on this computer."
+    : declaredName ? `This app registered itself as “${escapeHtml(declaredName)}”.`
     : "";
+  const aboutLine = aboutApp ? `\n      <p class="muted center">${aboutApp}</p>` : "";
+  const goBack: Readonly<Record<AppKind, string>> = {
+    web: `>After connecting you'll go back to ${redirectHost}.`,
+    unknown: `>After connecting you'll go back to ${redirectHost}.`,
+    native: `>After connecting you'll go back to the ${appMid} app.`,
+    local: ` title="${redirectHost}">After connecting you'll go back to the app on this computer.`,
+  };
   const errorBlock = p.error
     ? `\n        <p class="error" id="api_key_error" role="alert">${escapeHtml(CONSENT_ERROR_TEXT[p.error])}</p>`
     : "";
@@ -927,7 +957,7 @@ export function renderConsentPage(p: {
     title: `Connect ${app.mid} to Novada`,
     main: `${renderAppIcons(app)}
       <h1>Connect ${appMid} to Novada</h1>
-      <p class="lead">${description}${destination}</p>${selfDeclared}
+      <p class="lead">${description}${destination}</p>${aboutLine}
       <form method="POST" action="/authorize">
         <div class="label-row"><label for="api_key">Your ${escapeHtml(NOVADA_KEY_SOURCE.keyType)}</label><a href="${escapeHtml(NOVADA_KEY_SOURCE.url)}" target="_blank" rel="noopener noreferrer">Get my key ↗</a></div>
         <div class="key-row">
@@ -939,20 +969,21 @@ export function renderConsentPage(p: {
         <button class="primary" type="submit">Connect ${appMid}</button>
       </form>
       <p class="center">No account yet? <a href="${NOVADA_SITE_URL}" target="_blank" rel="noopener noreferrer">Create one free</a>.</p>
-      <p class="muted center last">After connecting you'll go back to ${redirectHost}.</p>`,
+      <p class="muted center last"${goBack[app.kind]}</p>`,
     script: CONSENT_SCRIPT,
   });
 }
 
 /** Page for /authorize requests that must NEVER redirect (unknown client, unregistered
- *  redirect_uri — open-redirect protection). `reason` and `message` are fixed texts: the
- *  specific cause, kept for support and for agents reading the page. */
+ *  redirect_uri — open-redirect protection). Fixed texts: `reason` is the visible short cause,
+ *  `message` the longer one for support and developers, folded away. */
 function renderExpiredPage(reason: string, message: string): string {
   return renderShell({
     title: "This page has expired — Novada",
     main: `      <h1>This page has expired</h1>
       <p class="center">Go back to your AI app and connect again — it opens a fresh page.</p>
-      <p class="muted center last">Details: ${escapeHtml(reason)}. ${escapeHtml(message)}</p>`,
+      <p class="muted center">Details: ${escapeHtml(reason)}.</p>
+      <details class="muted"><summary>Technical details</summary><p class="muted last">${escapeHtml(message)}</p></details>`,
   });
 }
 
@@ -1554,7 +1585,7 @@ export async function handleAuthorizeGet(url: URL, deps: OAuthDeps): Promise<Res
   //    attacker-controlled destinations and must not receive a redirect.
   if (!isRegisteredRedirect(client, redirectUri)) {
     return htmlResponse(400, renderExpiredPage(
-      "invalid redirect URI",
+      "redirect address not registered",
       "The redirect_uri does not exactly match any URI registered for this client. Update the client registration or fix the authorization request.",
     ));
   }
@@ -1641,7 +1672,7 @@ export async function handleAuthorizePost(request: Request, ip: string, deps: OA
   }
   if (!isRegisteredRedirect(client, redirectUri)) {
     return htmlResponse(400, renderExpiredPage(
-      "invalid redirect URI",
+      "redirect address not registered",
       "The redirect_uri does not exactly match any URI registered for this client. Update the client registration or fix the authorization request.",
     ));
   }
