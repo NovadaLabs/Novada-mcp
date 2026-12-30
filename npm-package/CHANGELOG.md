@@ -6,6 +6,18 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+### Added
+- **`novada_account`, `novada_setup` and `novada_proxy` say when a balance is running low, used up or about to expire (local and hosted `/mcp`).** Each notice names the product and what is left, and gives a link the user can follow.
+  - Low: under 3 GB on a residential, rotating ISP or rotating datacenter plan; under 10 scraping credits; a wallet balance under 10. Expiring: a traffic plan, or a static ISP IP with auto-renew off, that expires within 72 hours. One notice per product, also when a plan is both low and expiring.
+  - `novada_account` (sections `summary`, `plans`, `balance`) shows a `Notices` block in the card and a `notices` array in the JSON output; the array is empty when there is nothing to report. `novada_setup` shows the same block. `novada_proxy` adds one line under the ledger line.
+  - A balance that could not be read, or that is not confirmed, never produces a notice. Mobile plans have no notice yet. No tool makes an additional request for this.
+  - The ChatGPT app and `/claude/mcp` do not show these notices.
+
+### Fixed
+- **A Capture (scraping) balance is read in the form the API sends it.** `novada_setup` said "Capture balance: unavailable right now" for funded accounts; it now shows the balance. The existing warning for a Capture balance of 0 now appears in `novada_setup` and in the JSON output of `novada_account`, on every endpoint.
+- **A Capture balance of 0 is reported as "unverified" when it could not be double-checked.** A 0 is read again and compared with recent activity; if either check fails, the result no longer says "exhausted" or suggests a top-up. This applies on every endpoint.
+- **Hosted sign-in page: "Create one free" opens the sign-up page** (`https://dashboard.novada.com/sign-up/`), and more kinds of invisible characters are removed from the app name it shows.
+
 ### Changed
 - **Hosted (`mcp.novada.com`), server-only builds `0.9.59.t2-hosted` and `0.9.59.t3-hosted`: the page where you connect an app to Novada is redesigned.** It names the app you are connecting (Claude, ChatGPT or Cursor, recognised by the address you will be sent back to). An app that runs on your own computer, such as VS Code or Claude Code, is shown by the name it gives itself (unless that name starts with "Novada"). Above the key field, the page asks you to continue only if you just started connecting from that app, and never to share the address of the page that opens next. Any other client is "Your AI app", and the page states which address it will send you back to. The page also says what the app will use your account for, and links to the page your API key comes from. The key field is masked but is not a password field, so browsers do not offer to save the key; a button shows or hides what you pasted, and extra spaces, quotes or a leading `Bearer` around it are removed for you. If a key is not accepted, the reason appears under the field. For Cursor, the tab then opens Cursor and offers a button in case it does not open. A link from an app that is unknown or no longer registered shows "This page has expired", tells you to connect again and gives a short reason, with the technical explanation folded below it.
   - A sign-in made for a dedicated endpoint (`/claude/mcp`) now works only on that endpoint; on `/mcp` it gets a 401 that says to connect to the endpoint you signed in to or to sign in again. Sign-ins for `/mcp`, and those made before `0.9.59.t2-hosted`, work as before.
