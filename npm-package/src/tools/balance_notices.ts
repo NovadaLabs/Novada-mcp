@@ -76,6 +76,8 @@ export type NoticeProduct = keyof typeof PRODUCT_URLS;
 interface AmountRule {
   product: NoticeProduct;
   label: string;
+  /** Short product name, in "a new … plan". Set for traffic: what is unused carries over to a new plan of the same product. */
+  plan?: string;
   /** "Scraping credits are …", "Residential proxy traffic is …" */
   verb: "is" | "are";
   /** Unit of `read`, `lowBelow` and the notice's `remaining`. */
@@ -95,8 +97,8 @@ function neverZero(text: string, decimals: number, unit: string): string {
   return parseFloat(text) === 0 ? `less than ${(10 ** -decimals).toFixed(decimals)} ${unit}` : text;
 }
 
-const trafficRule = (product: NoticeProduct, label: string): AmountRule => ({
-  product, label, verb: "is", unit: "GB",
+const trafficRule = (product: NoticeProduct, plan: string): AmountRule => ({
+  product, plan, label: `${plan} proxy traffic`, verb: "is", unit: "GB",
   read: (raw) => { const bytes = balanceField(raw); return bytes === undefined ? undefined : bytes / GB; },
   decimals: 1,
   show: (_gb, raw) => neverZero(trafficToHuman(balanceField(raw) ?? 0), 1, "MB"), // from the bytes, like the table
@@ -109,9 +111,9 @@ const trafficRule = (product: NoticeProduct, label: string): AmountRule => ({
  * request count whose plan sizes are not known, so any threshold would be a guess.
  */
 const BALANCE_RULES: readonly AmountRule[] = [
-  trafficRule("residential", "Residential proxy traffic"),
-  trafficRule("isp", "Rotating ISP proxy traffic"),
-  trafficRule("datacenter", "Rotating datacenter proxy traffic"),
+  trafficRule("residential", "Residential"),
+  trafficRule("isp", "Rotating ISP"),
+  trafficRule("datacenter", "Rotating datacenter"),
   {
     product: "capture", label: "Scraping credits", verb: "are", unit: "credits",
     read: captureForNotice,
@@ -182,13 +184,16 @@ function amountNotice(rule: AmountRule, raw: unknown, now: number): BalanceNotic
   const url = PRODUCT_URLS[rule.product];
   const left = amount === undefined ? "" : rule.show(amount, raw);
   const when = expiry === undefined ? "" : `${isoDate(expiry)} UTC (in about ${timeLeft(expiry - now)})`;
+  const carryOver = `Tell the user the unused traffic is kept: it carries over when they buy a new ${rule.plan} plan here: ${url}`;
   const [kind, message]: [NoticeKind, string] = usedUp
     ? ["used_up", `${rule.label} ${rule.verb} used up. Tell the user they can add more here: ${url}`]
     : low && expiring
-      ? ["low_and_expiring", `${rule.label} ${rule.verb} running low (${left} left) and the plan expires on ${when}. Tell the user they can add more or renew here: ${url}`]
+      ? ["low_and_expiring", `${rule.label} ${rule.verb} running low (${left} left) and the plan expires on ${when}. ${carryOver}`]
       : low
         ? ["low", `${rule.label} ${rule.verb} running low: ${left} left. Tell the user they can add more here: ${url}`]
-        : ["expiring", `The ${rule.label} plan expires on ${when}. Tell the user they can renew it here: ${url}`];
+        : ["expiring", amount === undefined
+          ? `The ${rule.label} plan expires on ${when}. Tell the user they can renew it here: ${url}`
+          : `The ${rule.label} plan expires on ${when} with ${left} unused. ${carryOver}`];
   return {
     product: rule.product,
     kind,
