@@ -60,12 +60,12 @@ const PRODUCT_URLS = {
     capture: fromNotice("https://dashboard.novada.com"),
     static: fromNotice("https://dashboard.novada.com"),
 };
-/** `text` is a positive amount as displayed; where that reads as zero, "less than 0.01 <unit>" instead. */
+/** `text` is a positive amount as displayed; where that reads as zero, "less than 0.1 <unit>" instead. */
 function neverZero(text, decimals, unit) {
     return parseFloat(text) === 0 ? `less than ${(10 ** -decimals).toFixed(decimals)} ${unit}` : text;
 }
-const trafficRule = (product, label) => ({
-    product, label, verb: "is", unit: "GB",
+const trafficRule = (product, plan) => ({
+    product, plan, label: `${plan} proxy traffic`, verb: "is", unit: "GB",
     read: (raw) => { const bytes = balanceField(raw); return bytes === undefined ? undefined : bytes / GB; },
     decimals: 1,
     show: (_gb, raw) => neverZero(trafficToHuman(balanceField(raw) ?? 0), 1, "MB"), // from the bytes, like the table
@@ -77,14 +77,15 @@ const trafficRule = (product, label) => ({
  * request count whose plan sizes are not known, so any threshold would be a guess.
  */
 const BALANCE_RULES = [
-    trafficRule("residential", "Residential proxy traffic"),
-    trafficRule("isp", "Rotating ISP proxy traffic"),
-    trafficRule("datacenter", "Rotating datacenter proxy traffic"),
+    trafficRule("residential", "Residential"),
+    trafficRule("isp", "Rotating ISP"),
+    trafficRule("datacenter", "Rotating datacenter"),
     {
         product: "capture", label: "Scraping credits", verb: "are", unit: "credits",
         read: captureForNotice,
         decimals: 2,
-        show: (credits) => neverZero(`${credits.toFixed(2)} credits`, 2, "credits"),
+        // 1 credit = 1 US dollar
+        show: (credits) => `${Number(credits.toFixed(2)) === 0 ? "less than USD 0.01" : `USD ${credits.toFixed(2)}`} in scraping credits`,
         lowBelow: CAPTURE_LOW_CREDITS,
     },
 ];
@@ -117,13 +118,16 @@ function amountNotice(rule, raw, now) {
     const url = PRODUCT_URLS[rule.product];
     const left = amount === undefined ? "" : rule.show(amount, raw);
     const when = expiry === undefined ? "" : `${isoDate(expiry)} UTC (in about ${timeLeft(expiry - now)})`;
+    const carryOver = `Tell the user the unused traffic is kept: it carries over when they buy a new ${rule.plan} plan here: ${url}`;
     const [kind, message] = usedUp
         ? ["used_up", `${rule.label} ${rule.verb} used up. Tell the user they can add more here: ${url}`]
         : low && expiring
-            ? ["low_and_expiring", `${rule.label} ${rule.verb} running low (${left} left) and the plan expires on ${when}. Tell the user they can add more or renew here: ${url}`]
+            ? ["low_and_expiring", `${rule.label} ${rule.verb} running low (${left} left) and the plan expires on ${when}. ${carryOver}`]
             : low
                 ? ["low", `${rule.label} ${rule.verb} running low: ${left} left. Tell the user they can add more here: ${url}`]
-                : ["expiring", `The ${rule.label} plan expires on ${when}. Tell the user they can renew it here: ${url}`];
+                : ["expiring", amount === undefined
+                        ? `The ${rule.label} plan expires on ${when}. Tell the user they can renew it here: ${url}`
+                        : `The ${rule.label} plan expires on ${when} with ${left} unused. ${carryOver}`];
     return {
         product: rule.product,
         kind,
