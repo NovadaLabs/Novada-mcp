@@ -6,6 +6,12 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+---
+
+## [0.9.62] — 2026-12-31
+
+The notice for a traffic plan that is about to expire now says how much is unused and that it carries over to a new plan of the same product. Scraping credits in the notices are given in US dollars. Tool names and counts are unchanged.
+
 ### Changed
 - **The notice for an expiring traffic plan says what is unused and that it is kept (local and hosted `/mcp`).** For residential, rotating ISP and rotating datacenter plans, `novada_account`, `novada_setup` and `novada_proxy` now give the unused amount with the expiry date and say that it carries over when the user buys a new plan of the same product. A plan that is both low and expiring says the same. When the remaining amount is not known, the text is as before; a plan with nothing left still reads "used up". Which plans get a notice, and when, has not changed.
 - **Scraping credits in the notices are given in US dollars (local and hosted `/mcp`).** 1 credit is 1 US dollar, so the low-credits notice now reads "USD 6.40 in scraping credits left" instead of "6.40 credits left", also on the line that `novada_search`, `novada_scrape` and the other credit-spending tools add. The tables still read "6.40 credits", and the balance line of `novada_setup` and the JSON balance fields are unchanged.
