@@ -100,12 +100,16 @@ describe("scraping credits", () => {
   });
   it("the texts", () => {
     expect(plans({ capture: ok(6.4) })).toEqual([{ product: "capture", kind: "low", remaining: 6.4, unit: "credits", url: URL,
-      message: `Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: ${URL}` }]);
+      message: `Scraping credits are running low: USD 6.40 in scraping credits left. Tell the user they can add more here: ${URL}` }]);
     expect(plans({ capture: ok(0) })[0].message).toBe(`Scraping credits are used up. Tell the user they can add more here: ${URL}`);
   });
   it("a positive amount is never shown as zero", () => {
     const left = (n: { message: string }) => n.message.match(/running low: (.*) left\./)?.[1];
-    expect(plans({ isp: ok({ balance: 1, expire_time: FAR }), capture: ok(0.004) }).map(left)).toEqual(["less than 0.1 MB", "less than 0.01 credits"]);
+    expect(plans({ isp: ok({ balance: 1, expire_time: FAR }), capture: ok(0.004) }).map(left)).toEqual(["less than 0.1 MB", "less than USD 0.01 in scraping credits"]);
+    expect(plans({ capture: ok(0.004) })[0].message)
+      .toBe(`Scraping credits are running low: less than USD 0.01 in scraping credits left. Tell the user they can add more here: ${URL}`);
+    expect(plans({ capture: ok(0.005) }).concat(plans({ capture: ok(0.01) }), plans({ capture: ok(9.99) })).map(left))
+      .toEqual(["USD 0.01 in scraping credits", "USD 0.01 in scraping credits", "USD 9.99 in scraping credits"]);
     expect(plans({ isp: ok({ balance: 60_000, expire_time: FAR }) }).map(left)).toEqual(["0.1 MB"]);
   });
   it("parseCaptureBalance reads the live bare number and the object shape, nothing else", () => {
@@ -390,7 +394,7 @@ describe("novada_setup", () => {
       twoReads({ balance: 6.4, checks: "ok" }, { balance: 85, checks: "ok" });
       const text = await novadaSetup({}, KEY);
       expect(text).toContain("Capture balance: 6.40");
-      expect(bullets(text)).toEqual([`- Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: ${URL}`]);
+      expect(bullets(text)).toEqual([`- Scraping credits are running low: USD 6.40 in scraping credits left. Tell the user they can add more here: ${URL}`]);
     });
   });
 

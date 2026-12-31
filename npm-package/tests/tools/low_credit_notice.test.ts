@@ -12,7 +12,7 @@ import { LEDGER_TOOL_NAMES, TOOL_REGISTRY } from "../../src/tools/registry.js";
 
 const KEY = "sk-test-CREDIT01";
 const HOUR = 60 * 60 * 1000;
-const LOW = "Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: https://dashboard.novada.com?utm_source=mcp&utm_medium=alert";
+const LOW = "Scraping credits are running low: USD 6.40 in scraping credits left. Tell the user they can add more here: https://dashboard.novada.com?utm_source=mcp&utm_medium=alert";
 
 let requests: string[];
 let answer: () => unknown;
@@ -120,10 +120,10 @@ describe("one read per hour", () => {
 
 describe("what is said", () => {
   it.each([
-    [0.004, "less than 0.01 credits"], [0.01, "0.01 credits"], [9.99, "9.99 credits"], [9.994, "9.99 credits"],
-  ])("%d credits → %s left", async (data, left) => {
+    [0.004, "less than USD 0.01"], [0.01, "USD 0.01"], [9.99, "USD 9.99"], [9.994, "USD 9.99"],
+  ])("%d credits → %s in scraping credits left", async (data, left) => {
     answer = () => ({ code: 0, data });
-    expect(await run(claimInMemory())).toBe(LOW.replace("6.40 credits", left));
+    expect(await run(claimInMemory())).toBe(LOW.replace("USD 6.40", left));
   });
   it.each([
     ["10 credits", { code: 0, data: 10 }], ["displayed as 10.00", { code: 0, data: 9.996 }], ["zero", { code: 0, data: 0 }],

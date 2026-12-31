@@ -255,7 +255,7 @@ if (WRITE) {
 
   // ─── Tools that spend scraping credits ──────────────────────────────────────
 
-  const CREDITS_LOW = `Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: ${LINK}`;
+  const CREDITS_LOW = `Scraping credits are running low: USD 6.40 in scraping credits left. Tell the user they can add more here: ${LINK}`;
   const HOUR_KEY = `lowcredit:${createHash("sha256").update(FAKE_API_KEY).digest("hex")}`;
   const READ = "/v1/capture/get_balance";
   const newHour = () => kvCommand(srv.kvBase, ["del", HOUR_KEY]);

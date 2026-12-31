@@ -92,7 +92,7 @@ interface AmountRule {
   expiringWithinHours?: number;
 }
 
-/** `text` is a positive amount as displayed; where that reads as zero, "less than 0.01 <unit>" instead. */
+/** `text` is a positive amount as displayed; where that reads as zero, "less than 0.1 <unit>" instead. */
 function neverZero(text: string, decimals: number, unit: string): string {
   return parseFloat(text) === 0 ? `less than ${(10 ** -decimals).toFixed(decimals)} ${unit}` : text;
 }
@@ -118,7 +118,8 @@ const BALANCE_RULES: readonly AmountRule[] = [
     product: "capture", label: "Scraping credits", verb: "are", unit: "credits",
     read: captureForNotice,
     decimals: 2,
-    show: (credits) => neverZero(`${credits.toFixed(2)} credits`, 2, "credits"),
+    // 1 credit = 1 US dollar
+    show: (credits) => `${Number(credits.toFixed(2)) === 0 ? "less than USD 0.01" : `USD ${credits.toFixed(2)}`} in scraping credits`,
     lowBelow: CAPTURE_LOW_CREDITS,
   },
 ];
