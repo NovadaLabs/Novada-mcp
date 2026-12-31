@@ -6,6 +6,10 @@ All notable changes are recorded here in reverse chronological order.
 
 ## [Unreleased]
 
+### Changed
+- **The notice for an expiring traffic plan says what is unused and that it is kept (local and hosted `/mcp`).** For residential, rotating ISP and rotating datacenter plans, `novada_account`, `novada_setup` and `novada_proxy` now give the unused amount with the expiry date and say that it carries over when the user buys a new plan of the same product. A plan that is both low and expiring says the same. When the remaining amount is not known, the text is as before; a plan with nothing left still reads "used up". Which plans get a notice, and when, has not changed.
+- **Scraping credits in the notices are given in US dollars (local and hosted `/mcp`).** 1 credit is 1 US dollar, so the low-credits notice now reads "USD 6.40 in scraping credits left" instead of "6.40 credits left", also on the line that `novada_search`, `novada_scrape` and the other credit-spending tools add. The tables still read "6.40 credits", and the balance line of `novada_setup` and the JSON balance fields are unchanged.
+
 ---
 
 ## [0.9.61] — 2026-12-30
@@ -30,6 +34,8 @@ The search, scrape, brand-monitoring and fact-checking tools now say when your s
 ### Known limits
 - `novada_research` does not carry the low-credits line, although every call draws on both the wallet-funded traffic and the scraping credits: the tool registry lists it as "mixed", the same as tools that do not always spend credits. `novada_extract`, `novada_crawl`, `novada_site_copy` and `novada_monitor`, also "mixed", spend scraping credits only when a page needs it and do not carry the line either.
 - In auto mode, when the plain fetch succeeds but the page needs rendering and the render is refused for the balance, the call is a partial success. `novada_extract` gives the plain page with the refused render as a detail under its hints; `novada_monitor` and `novada_site_copy` use the plain page and do not mention the refusal.
+  - With `format="json"`, `novada_extract` does not name the balance when the page was detected as JavaScript-rendered: it only says that the render already failed. When the render was tried because the plain page had too little content, `escalation_error` does name it.
+  - `novada_crawl` drops a page whose render was refused and counts it as failed, without the reason. When no other page was read, it fails with the insufficient-balance error.
 - `novada_site_copy` creates its output folder before it reads the pages, so a call that fails for an insufficient balance can leave an empty folder.
 - `novada_setup` can still show its older "Capture balance: 0.00 … Top up Capture" line when the balance arrives as an object with a 0 in it.
 - The plans JSON of `novada_account` has a `balance_unverified_reason` field (`"check_failed"`) when a Capture balance of 0 could not be double-checked.
