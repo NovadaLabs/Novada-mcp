@@ -228,6 +228,9 @@ if (WRITE) {
     }
     const json = JSON.parse(textOf(await call("default", "low", acct("summary", "json"))));
     assert.deepEqual(json.notices.map((n) => `${n.product}:${n.kind}`), ["residential:low", "isp:expiring", "datacenter:low_and_expiring", "capture:low", "static:expiring"]);
+    const { isp, datacenter } = Object.fromEntries(json.notices.map((n) => [n.product, n.message]));
+    assert.equal(isp, `The Rotating ISP proxy traffic plan expires on 2026-06-13 UTC (in about 2 days) with 21.5 GB unused. Tell the user the unused traffic is kept: it carries over when they buy a new Rotating ISP plan here: ${LINK}`);
+    assert.equal(datacenter, `Rotating datacenter proxy traffic is running low (536.9 MB left) and the plan expires on 2026-06-11 UTC (in about 30 hours). Tell the user the unused traffic is kept: it carries over when they buy a new Rotating datacenter plan here: ${LINK}`);
     assert.deepEqual(JSON.parse(textOf(await call("default", "healthy", acct("summary", "json")))).notices, []);
     assert.doesNotMatch(textOf(await call("default", "healthy", acct("summary", "card"))), /Notices/);
     // a wallet of 4.20 ("low") or 0 ("used_up") is no reason for a notice
@@ -252,7 +255,7 @@ if (WRITE) {
 
   // ─── Tools that spend scraping credits ──────────────────────────────────────
 
-  const CREDITS_LOW = `Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: ${LINK}`;
+  const CREDITS_LOW = `Scraping credits are running low: USD 6.40 in scraping credits left. Tell the user they can add more here: ${LINK}`;
   const HOUR_KEY = `lowcredit:${createHash("sha256").update(FAKE_API_KEY).digest("hex")}`;
   const READ = "/v1/capture/get_balance";
   const newHour = () => kvCommand(srv.kvBase, ["del", HOUR_KEY]);

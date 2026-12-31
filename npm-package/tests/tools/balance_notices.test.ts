@@ -38,12 +38,12 @@ const ip = (expire_time: unknown, auto_renew: unknown) => ({ ip: "192.0.2.1", st
 const staticIps = (list: unknown[], total = list.length) => ok({ billing_model: "per_ip_lifecycle", active_ip_count: total, raw: { list, total } });
 
 const TRAFFIC = [
-  ["residential", "Residential proxy traffic"],
-  ["isp", "Rotating ISP proxy traffic"],
-  ["datacenter", "Rotating datacenter proxy traffic"],
+  ["residential", "Residential proxy traffic", "Residential"],
+  ["isp", "Rotating ISP proxy traffic", "Rotating ISP"],
+  ["datacenter", "Rotating datacenter proxy traffic", "Rotating datacenter"],
 ] as const;
 
-describe.each(TRAFFIC)("%s", (product, label) => {
+describe.each(TRAFFIC)("%s", (product, label, plan) => {
   it.each([
     [0, "used_up"], [1, "low"], [3 * GB, null], [3 * GB + 1, null],
     // decided on the amount as displayed: 2.9 GB is low, 3.0 GB is not
@@ -71,9 +71,17 @@ describe.each(TRAFFIC)("%s", (product, label) => {
     });
     const both = plans({ [product]: ok({ balance: GB / 2, expire_time: NOW_S + 30 * HOUR }) });
     expect(both.map((n) => [n.kind, n.message])).toEqual([["low_and_expiring",
-      `${label} is running low (500.0 MB left) and the plan expires on 2026-06-11 UTC (in about 30 hours). Tell the user they can add more or renew here: ${URL}`]]);
+      `${label} is running low (500.0 MB left) and the plan expires on 2026-06-11 UTC (in about 30 hours). Tell the user the unused traffic is kept: it carries over when they buy a new ${plan} plan here: ${URL}`]]);
     expect(plans({ [product]: ok({ balance: 20 * GB, expire_time: NOW_S + 60 * HOUR }) })[0].message)
-      .toBe(`The ${label} plan expires on 2026-06-13 UTC (in about 2 days). Tell the user they can renew it here: ${URL}`);
+      .toBe(`The ${label} plan expires on 2026-06-13 UTC (in about 2 days) with 20.0 GB unused. Tell the user the unused traffic is kept: it carries over when they buy a new ${plan} plan here: ${URL}`);
+    // the smallest amount is still something to carry over
+    expect(plans({ [product]: ok({ balance: 1, expire_time: NOW_S + 60 * HOUR }) })[0].message)
+      .toBe(`${label} is running low (less than 0.1 MB left) and the plan expires on 2026-06-13 UTC (in about 2 days). Tell the user the unused traffic is kept: it carries over when they buy a new ${plan} plan here: ${URL}`);
+    // amount not known: nothing is said about unused traffic
+    for (const raw of [{}, { balance: null }, { balance: "5" }]) {
+      expect(plans({ [product]: ok({ ...raw, expire_time: NOW_S + 60 * HOUR }) }).map((n) => [n.kind, n.message])).toEqual([["expiring",
+        `The ${label} plan expires on 2026-06-13 UTC (in about 2 days). Tell the user they can renew it here: ${URL}`]]);
+    }
     // used up and about to expire: still one notice
     expect(plans({ [product]: ok({ balance: 0, expire_time: NOW_S + HOUR }) }).map((n) => n.message))
       .toEqual([`${label} is used up. Tell the user they can add more here: ${URL}`]);
@@ -92,12 +100,16 @@ describe("scraping credits", () => {
   });
   it("the texts", () => {
     expect(plans({ capture: ok(6.4) })).toEqual([{ product: "capture", kind: "low", remaining: 6.4, unit: "credits", url: URL,
-      message: `Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: ${URL}` }]);
+      message: `Scraping credits are running low: USD 6.40 in scraping credits left. Tell the user they can add more here: ${URL}` }]);
     expect(plans({ capture: ok(0) })[0].message).toBe(`Scraping credits are used up. Tell the user they can add more here: ${URL}`);
   });
   it("a positive amount is never shown as zero", () => {
     const left = (n: { message: string }) => n.message.match(/running low: (.*) left\./)?.[1];
-    expect(plans({ isp: ok({ balance: 1, expire_time: FAR }), capture: ok(0.004) }).map(left)).toEqual(["less than 0.1 MB", "less than 0.01 credits"]);
+    expect(plans({ isp: ok({ balance: 1, expire_time: FAR }), capture: ok(0.004) }).map(left)).toEqual(["less than 0.1 MB", "less than USD 0.01 in scraping credits"]);
+    expect(plans({ capture: ok(0.004) })[0].message)
+      .toBe(`Scraping credits are running low: less than USD 0.01 in scraping credits left. Tell the user they can add more here: ${URL}`);
+    expect(plans({ capture: ok(0.005) }).concat(plans({ capture: ok(0.01) }), plans({ capture: ok(9.99) })).map(left))
+      .toEqual(["USD 0.01 in scraping credits", "USD 0.01 in scraping credits", "USD 9.99 in scraping credits"]);
     expect(plans({ isp: ok({ balance: 60_000, expire_time: FAR }) }).map(left)).toEqual(["0.1 MB"]);
   });
   it("parseCaptureBalance reads the live bare number and the object shape, nothing else", () => {
@@ -109,9 +121,9 @@ describe("scraping credits", () => {
 it("every notice ends with its tracked link, nothing after it", () => {
   const texts = [
     ...plans({ residential: ok({ balance: 0, expire_time: FAR }), isp: ok({ balance: GB, expire_time: FAR }), datacenter: ok({ balance: GB, expire_time: NOW_S + HOUR }), capture: ok(6.4), static: staticIps([ip(NOW_S + HOUR, 0)]) }),
-    ...plans({ residential: ok({ balance: 20 * GB, expire_time: NOW_S + HOUR }), capture: ok(0) }),
+    ...plans({ residential: ok({ balance: 20 * GB, expire_time: NOW_S + HOUR }), isp: ok({ expire_time: NOW_S + HOUR }), capture: ok(0) }),
   ];
-  expect(texts.map((n) => `${n.product}:${n.kind}`)).toEqual(["residential:used_up", "isp:low", "datacenter:low_and_expiring", "capture:low", "static:expiring", "residential:expiring", "capture:used_up"]);
+  expect(texts.map((n) => `${n.product}:${n.kind}`)).toEqual(["residential:used_up", "isp:low", "datacenter:low_and_expiring", "capture:low", "static:expiring", "residential:expiring", "isp:expiring", "capture:used_up"]);
   for (const n of texts) {
     expect(n.url).toBe(URL);
     expect(n.message.endsWith(` here: ${URL}`), n.message).toBe(true);
@@ -193,7 +205,7 @@ function serve(account: Account): void {
   });
 }
 
-const bullets = (text: string): string[] => text.split("\n").filter((l) => /^- .*Tell the user they can/.test(l));
+const bullets = (text: string): string[] => text.split("\n").filter((l) => /^- .*Tell the user /.test(l));
 const account = (section: string, format: string, options?: { balanceNotices?: boolean }) =>
   novadaAccount(validateAccountParams({ section, format }), KEY, options);
 
@@ -228,7 +240,7 @@ describe("novada_account", () => {
     for (const wallet of [0, 0.01, 4.2]) {
       serve({ ...HEALTHY, wallet });
       for (const section of ["summary", "plans", "balance"]) {
-        for (const format of ["card", "json"]) expect(await account(section, format), `${section} ${format}`).not.toMatch(/### Notices|Tell the user they can/);
+        for (const format of ["card", "json"]) expect(await account(section, format), `${section} ${format}`).not.toMatch(/### Notices|Tell the user /);
       }
     }
   });
@@ -342,7 +354,7 @@ describe("novada_setup", () => {
     serve({ ...HEALTHY, wallet });
     const text = await novadaSetup({}, KEY);
     expect(text).toContain(`> Wallet balance: ${shown} (currency as shown in your dashboard) — enough to start testing. ·`);
-    expect(text).not.toMatch(/### Notices|Tell the user they can/);
+    expect(text).not.toMatch(/### Notices|Tell the user /);
   });
 
   describe("the Capture notice comes from the read the balance line shows", () => {
@@ -382,7 +394,7 @@ describe("novada_setup", () => {
       twoReads({ balance: 6.4, checks: "ok" }, { balance: 85, checks: "ok" });
       const text = await novadaSetup({}, KEY);
       expect(text).toContain("Capture balance: 6.40");
-      expect(bullets(text)).toEqual([`- Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: ${URL}`]);
+      expect(bullets(text)).toEqual([`- Scraping credits are running low: USD 6.40 in scraping credits left. Tell the user they can add more here: ${URL}`]);
     });
   });
 
@@ -422,15 +434,15 @@ describe("novada_proxy", () => {
   });
 
   it("nothing when the plan is healthy, the switch is off, or the ledger was not read", async () => {
-    expect(await run({}, { balanceNotices: false })).not.toContain("Tell the user they can");
+    expect(await run({}, { balanceNotices: false })).not.toContain("Tell the user ");
     serve(HEALTHY);
-    expect(await run()).not.toContain("Tell the user they can");
+    expect(await run()).not.toContain("Tell the user ");
     serve(LOW);
     process.env.NOVADA_PROXY_USER = "fixture-user";
     process.env.NOVADA_PROXY_PASS = "fixture-pass";
     const direct = await run();
     expect(direct).toContain("no ledger was consulted");
-    expect(direct).not.toContain("Tell the user they can");
+    expect(direct).not.toContain("Tell the user ");
   });
 
   it("a live check refused with 402 already says top up: no second prompt", async () => {

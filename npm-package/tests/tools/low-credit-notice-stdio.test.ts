@@ -14,7 +14,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const STUB = path.join(ROOT, "tests", "support", "low-credit-upstream.mjs");
 const HOME = mkdtempSync(path.join(tmpdir(), "low-credit-"));
 const LOG = path.join(HOME, "upstream.log");
-const NOTICE = "Scraping credits are running low: 6.40 credits left. Tell the user they can add more here: https://dashboard.novada.com?utm_source=mcp&utm_medium=alert";
+const NOTICE = "Scraping credits are running low: USD 6.40 in scraping credits left. Tell the user they can add more here: https://dashboard.novada.com?utm_source=mcp&utm_medium=alert";
 const SEARCH = "/request";
 const READ = "/v1/capture/get_balance";
 
